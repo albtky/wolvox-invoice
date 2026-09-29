@@ -72,5 +72,7 @@ dotnet run --project src/Wolvox.Invoice.Cli -- compare-golden docs/examples/gold
 
 `--target test` → `.env` içindeki `WOLVOX_TEST_*` (WEB test şirketi); `--target prod` → `WOLVOX_*`.
 
-`plan` ve `compare-golden` yazma planını yalnızca üretir (DRY_RUN); WOLVOX'a yazan komut yoktur.
+`plan` ve `compare-golden` yazma planını yalnızca üretir (DRY_RUN). WOLVOX'a yazan tek CLI komutu `write-test`: yalnızca WEB test DB'sine, `.env` izinleri + `--confirm` ile.
+
+**Sunucuya kurulum (Windows servisi):** [docs/deployment-windows-service.md](docs/deployment-windows-service.md). Paket: `scripts\deploy\publish.ps1`; sunucuda `install-service.ps1` / `update-service.ps1` / `uninstall-service.ps1`.
 `show-invoice <id>` bir faturanın dolu alanlarını gösterir. `golden-request <id>` WOLVOX'ta kesilmiş bir faturadan eşdeğer istek dosyası üretir (`docs/diff/golden-<id>.json`, git dışı — gerçek cari verisi içerebilir). `docs/examples/` altındakiler yalnızca TEST_CARI verisi içerir.

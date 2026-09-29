@@ -1,0 +1,64 @@
+﻿<#
+  Kurulu servisi yeni paketle gunceller. SUNUCUDA, YONETICI olarak, YENI paketin scripts\ klasorunden calistirin.
+
+  Yapilanlar: servisi durdur -> mevcut surumu yedekle (_backup\<zaman>) -> yeni dosyalari kopyala
+  (.env, data\, logs\ ASLA ezilmez) -> baslat -> /api/health; basarisizsa yedekten GERI DONER.
+  Guncellemeden once data\submissions.db de yedeklenir.
+
+  Kullanim:
+    powershell -ExecutionPolicy Bypass -File scripts\update-service.ps1 [-InstallDir C:\WolvoxInvoiceApi] [-ServiceName WolvoxInvoiceApi]
+#>
+param(
+    [string]$InstallDir = 'C:\WolvoxInvoiceApi',
+    [string]$ServiceName = 'WolvoxInvoiceApi'
+)
+$ErrorActionPreference = 'Stop'
+$pkg = Resolve-Path (Join-Path $PSScriptRoot '..')
+$keep = '.env', 'data', 'logs', '_backup'
+
+function Health($envFile) {
+    $line = Get-Content -LiteralPath $envFile | Where-Object { $_ -cmatch '^API_URLS=' } | Select-Object -First 1
+    $url = if ($line) { (($line -split '=', 2)[1] -split ';')[0].Trim().TrimEnd('/') } else { 'http://localhost:5080' }
+    for ($i = 0; $i -lt 30; $i++) {
+        try { $r = Invoke-WebRequest "$url/api/health" -UseBasicParsing -TimeoutSec 3; return "HTTP $($r.StatusCode) $($r.Content)" }
+        catch { if ($_.Exception.Response) { return "HTTP $([int]$_.Exception.Response.StatusCode)" } }
+        Start-Sleep -Seconds 2
+    }
+    return $null
+}
+
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $admin) { throw "Bu betik yonetici olarak calistirilmali." }
+if (-not (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue)) { throw "Servis kurulu degil: $ServiceName (install-service.ps1)" }
+
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$backup = Join-Path $InstallDir "_backup\$stamp"
+Write-Host "== Servis durduruluyor"
+Stop-Service -Name $ServiceName -Force
+Start-Sleep -Seconds 2
+
+Write-Host "== Yedek: $backup"
+New-Item -ItemType Directory -Force $backup | Out-Null
+Get-ChildItem -LiteralPath $InstallDir -Force | Where-Object { $_.Name -notin $keep } |
+    ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $backup -Recurse -Force }
+$db = Join-Path $InstallDir 'data\submissions.db'
+if (Test-Path $db) { Copy-Item $db (Join-Path $backup 'submissions.db') }
+
+Write-Host "== Yeni surum kopyalaniyor"
+Get-ChildItem -LiteralPath $pkg -Force | Where-Object { $_.Name -notin $keep } |
+    ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $InstallDir -Recurse -Force }
+
+Write-Host "== Baslatiliyor"
+Start-Service -Name $ServiceName
+$h = Health (Join-Path $InstallDir '.env')
+if ($h) { Write-Host "health: $h"; Write-Host "Guncelleme tamam. Yedek: $backup"; exit 0 }
+
+Write-Warning "Servis yanit vermedi -> ESKI SURUME DONULUYOR"
+Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 2
+Get-ChildItem -LiteralPath $backup -Force | Where-Object { $_.Name -ne 'submissions.db' } |
+    ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $InstallDir -Recurse -Force }
+Start-Service -Name $ServiceName
+$h2 = Health (Join-Path $InstallDir '.env')
+Write-Host "Geri donus sonrasi health: $h2"
+throw "Guncelleme basarisiz; eski surume donuldu. Loglar: $(Join-Path $InstallDir 'logs')"

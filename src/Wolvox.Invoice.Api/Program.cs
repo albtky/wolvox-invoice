@@ -26,8 +26,13 @@ var db = new WolvoxReadOnlyDb(WolvoxConnectionOptions.FromEnv(env, target));
 var storePath = Path.IsPathRooted(options.SubmissionDbPath) ? options.SubmissionDbPath : Path.Combine(root, options.SubmissionDbPath);
 var profilePath = Path.Combine(root, "config", "wolvox-default-zeros.json");
 
-var builder = WebApplication.CreateBuilder(args);
+// Windows servisi olarak çalışırken içerik kökü exe klasörüdür (System32 değil)
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = args, ContentRootPath = AppContext.BaseDirectory });
+builder.Host.UseWindowsService(o => o.ServiceName = "WolvoxInvoiceApi");
 builder.WebHost.UseUrls(env.GetValueOrDefault("API_URLS", "http://localhost:5080"));
+builder.Logging.AddProvider(new FileLoggerProvider(
+    Path.Combine(root, "logs"),
+    int.TryParse(env.GetValueOrDefault("LOG_RETENTION_DAYS"), out var keepDays) ? keepDays : 30));
 builder.Services.ConfigureHttpJsonOptions(o =>
 {
     o.SerializerOptions.PropertyNamingPolicy = InvoiceJson.Options.PropertyNamingPolicy;
