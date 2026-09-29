@@ -18,6 +18,18 @@ public sealed class ProcessingResult
     public List<string> Warnings { get; } = new();
     public CustomerRecord? Customer { get; set; }
     public CalculatedInvoice? Calculation { get; set; }
+
+    /// <summary>Aynı external_id + aynı içerik tekrar geldi; mevcut kaydın durumu döndürüldü (yeni işlem yok).</summary>
+    public bool Replayed { get; set; }
+}
+
+public enum ProcessMode
+{
+    /// <summary>Yeni istek: external_id rezerve edilir.</summary>
+    New,
+
+    /// <summary>Revizyon: WOLVOX'a yazılmamış kaydın isteği değiştirilir ve yeniden işlenir.</summary>
+    Revise,
 }
 
 /// <summary>
@@ -35,7 +47,10 @@ public sealed class InvoiceProcessor(
     private readonly CustomerMatcher _customerMatcher = new(customers);
     private readonly StockMatcher _stockMatcher = new(stocks);
 
-    public async Task<ProcessingResult> ProcessAsync(InvoiceRequest request, CancellationToken ct = default)
+    public async Task<ProcessingResult> ProcessAsync(InvoiceRequest request, CancellationToken ct = default) =>
+        await ProcessAsync(request, ProcessMode.New, ct);
+
+    public async Task<ProcessingResult> ProcessAsync(InvoiceRequest request, ProcessMode mode, CancellationToken ct = default)
     {
         var result = new ProcessingResult
         {
@@ -54,29 +69,59 @@ public sealed class InvoiceProcessor(
             return Fail(result, ErrorCodes.ValidationError, reserved: false, sw);
         }
 
-        // 2) Idempotency
-        ReserveResult reserve;
+        // 2) Idempotency / revizyon
+        var hash = SubmissionStore.HashRequest(request);
         try
         {
-            reserve = store.TryReserve(result.ExternalId, SubmissionStore.HashRequest(request));
+            if (mode == ProcessMode.Revise)
+            {
+                if (store.Get(result.ExternalId) is null)
+                {
+                    result.Errors.Add("external_id bulunamadı.");
+                    result.Status = InvoiceStatus.Failed;
+                    result.ErrorCode = ErrorCodes.NotFound;
+                    return result;
+                }
+                if (!store.ReplaceRequest(result.ExternalId, hash, InvoiceJson.Serialize(request)))
+                {
+                    var e = store.Get(result.ExternalId)!;
+                    result.Errors.Add($"Revizyon yapılamaz (durum: {e.Status}, WOLVOX fatura: {e.WolvoxInvoiceNo ?? "-"}). WOLVOX'a yazılmış faturalar WOLVOX'ta düzenlenmeli.");
+                    result.Status = e.Status;
+                    result.ErrorCode = ErrorCodes.RevisionNotAllowed;
+                    TryAudit(result, "revise", "REJECTED", ErrorCodes.RevisionNotAllowed, sw);
+                    return result;
+                }
+                TryAudit(result, "revise", "ACCEPTED", null, sw);
+            }
+            else
+            {
+                var reserve = store.TryReserve(result.ExternalId, hash, InvoiceJson.Serialize(request));
+                if (reserve.Outcome == ReserveOutcome.Duplicate)
+                {
+                    var e = reserve.Existing!;
+                    if (e.RequestHash == hash)
+                    {
+                        // Aynı istek tekrar geldi (ör. ağ hatası sonrası yeniden deneme): yeni işlem yapma, mevcut durumu dön
+                        result.Status = e.Status;
+                        result.ErrorCode = e.ErrorCode;
+                        result.Replayed = true;
+                        TryAudit(result, "reserve", "REPLAYED", null, sw);
+                        return result;
+                    }
+                    result.Errors.Add($"external_id farklı içerikle daha önce işlendi (durum: {e.Status}, WOLVOX fatura: {e.WolvoxInvoiceNo ?? "-"}). Değişiklik için revizyon kullanın.");
+                    result.Status = e.Status; // mevcut kaydın gerçek durumu (bu istek reddedildi, kayıt değişmedi)
+                    result.ErrorCode = ErrorCodes.DuplicateRequest;
+                    TryAudit(result, "reserve", "DUPLICATE", ErrorCodes.DuplicateRequest, sw);
+                    return result;
+                }
+                TryAudit(result, "reserve", reserve.Outcome.ToString().ToUpperInvariant(), null, sw);
+            }
         }
         catch (Exception ex)
         {
             result.Errors.Add($"Entegrasyon deposu erişilemiyor: {ex.GetType().Name}");
             return Fail(result, ErrorCodes.DbUnavailable, reserved: false, sw);
         }
-
-        if (reserve.Outcome == ReserveOutcome.Duplicate)
-        {
-            var e = reserve.Existing!;
-            result.Errors.Add($"external_id daha önce işlendi (durum: {e.Status}, WOLVOX fatura: {e.WolvoxInvoiceNo ?? "-"}).");
-            result.Status = InvoiceStatus.Failed;
-            result.ErrorCode = ErrorCodes.DuplicateRequest;
-            // Mevcut kaydın durumunu değiştirmiyoruz; yalnızca audit.
-            TryAudit(result, "reserve", "DUPLICATE", ErrorCodes.DuplicateRequest, sw);
-            return result;
-        }
-        TryAudit(result, "reserve", reserve.Outcome.ToString().ToUpperInvariant(), null, sw);
 
         try
         {

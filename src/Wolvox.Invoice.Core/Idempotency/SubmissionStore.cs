@@ -67,6 +67,72 @@ public sealed class SubmissionStore : IDisposable
             );
             CREATE INDEX IF NOT EXISTS ix_audit_external_id ON audit_log(external_id);
             """);
+        // Geçiş: onay sonradan geldiğinde plan kurabilmek için isteğin kendisi saklanır
+        if (!ColumnExists("submissions", "request_json"))
+            Exec("ALTER TABLE submissions ADD COLUMN request_json TEXT");
+    }
+
+    private bool ColumnExists(string table, string column)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = $"PRAGMA table_info({table})";
+        using var r = cmd.ExecuteReader();
+        while (r.Read()) if (string.Equals(r.GetString(1), column, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// WOLVOX'a yazılmamış bir kaydın isteğini değiştirir (revizyon). Yalnızca RECEIVED/READY/APPROVAL_REQUIRED/FAILED
+    /// durumlarında ve WOLVOX kimliği yoksa izin verilir; aksi halde false.
+    /// </summary>
+    public bool ReplaceRequest(string externalId, string requestHash, string requestJson)
+    {
+        lock (_gate)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = """
+                UPDATE submissions SET request_hash = $hash, request_json = $json, status = $received, error_code = NULL, updated_at = $now
+                WHERE external_id = $id AND wolvox_invoice_id IS NULL AND status IN ($s1, $s2, $s3, $s4)
+                """;
+            cmd.Parameters.AddWithValue("$id", externalId);
+            cmd.Parameters.AddWithValue("$hash", requestHash);
+            cmd.Parameters.AddWithValue("$json", requestJson);
+            cmd.Parameters.AddWithValue("$received", InvoiceStatus.Received.ToString());
+            cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+            cmd.Parameters.AddWithValue("$s1", InvoiceStatus.Received.ToString());
+            cmd.Parameters.AddWithValue("$s2", InvoiceStatus.Ready.ToString());
+            cmd.Parameters.AddWithValue("$s3", InvoiceStatus.ApprovalRequired.ToString());
+            cmd.Parameters.AddWithValue("$s4", InvoiceStatus.Failed.ToString());
+            return cmd.ExecuteNonQuery() == 1;
+        }
+    }
+
+    /// <summary>Durumu yalnızca beklenen durumlardan biriyse değiştirir (yarış koşullarına karşı).</summary>
+    public bool TryTransition(string externalId, InvoiceStatus to, params InvoiceStatus[] from)
+    {
+        lock (_gate)
+        {
+            using var cmd = _conn.CreateCommand();
+            var names = from.Select((_, i) => $"$f{i}").ToArray();
+            cmd.CommandText = $"UPDATE submissions SET status = $to, updated_at = $now WHERE external_id = $id AND status IN ({string.Join(", ", names)})";
+            cmd.Parameters.AddWithValue("$id", externalId);
+            cmd.Parameters.AddWithValue("$to", to.ToString());
+            cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+            for (var i = 0; i < from.Length; i++) cmd.Parameters.AddWithValue(names[i], from[i].ToString());
+            return cmd.ExecuteNonQuery() == 1;
+        }
+    }
+
+    /// <summary>Rezervasyon sırasında saklanan istek (JSON). Onay/retry bununla yapılır.</summary>
+    public string? GetRequestJson(string externalId)
+    {
+        lock (_gate)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "SELECT request_json FROM submissions WHERE external_id = $id";
+            cmd.Parameters.AddWithValue("$id", externalId);
+            return cmd.ExecuteScalar() as string;
+        }
     }
 
     public static SubmissionStore OpenFile(string path)
@@ -86,7 +152,7 @@ public sealed class SubmissionStore : IDisposable
     }
 
     /// <summary>external_id'yi atomik olarak rezerve eder.</summary>
-    public ReserveResult TryReserve(string externalId, string requestHash)
+    public ReserveResult TryReserve(string externalId, string requestHash, string? requestJson = null)
     {
         lock (_gate)
         {
@@ -97,9 +163,9 @@ public sealed class SubmissionStore : IDisposable
             if (existing is null)
             {
                 Exec("""
-                    INSERT INTO submissions(external_id, request_hash, status, created_at, updated_at)
-                    VALUES ($id, $hash, $status, $now, $now)
-                    """, tx, ("$id", externalId), ("$hash", requestHash), ("$status", InvoiceStatus.Received.ToString()), ("$now", now));
+                    INSERT INTO submissions(external_id, request_hash, request_json, status, created_at, updated_at)
+                    VALUES ($id, $hash, $json, $status, $now, $now)
+                    """, tx, ("$id", externalId), ("$hash", requestHash), ("$json", requestJson), ("$status", InvoiceStatus.Received.ToString()), ("$now", now));
                 tx.Commit();
                 return new(ReserveOutcome.Reserved, null);
             }
@@ -107,9 +173,9 @@ public sealed class SubmissionStore : IDisposable
             if (existing.Status == InvoiceStatus.Failed && existing.WolvoxInvoiceId is null)
             {
                 Exec("""
-                    UPDATE submissions SET request_hash = $hash, status = $status, error_code = NULL, updated_at = $now
+                    UPDATE submissions SET request_hash = $hash, request_json = COALESCE($json, request_json), status = $status, error_code = NULL, updated_at = $now
                     WHERE external_id = $id
-                    """, tx, ("$id", externalId), ("$hash", requestHash), ("$status", InvoiceStatus.Received.ToString()), ("$now", now));
+                    """, tx, ("$id", externalId), ("$hash", requestHash), ("$json", requestJson), ("$status", InvoiceStatus.Received.ToString()), ("$now", now));
                 tx.Commit();
                 return new(ReserveOutcome.RetryAllowed, existing);
             }

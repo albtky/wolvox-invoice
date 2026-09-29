@@ -15,6 +15,8 @@ public static class InvoiceJson
         AllowTrailingCommas = true,
         // Sayılar string olarak gelirse reddet: tutarlarda belirsizlik istemiyoruz.
         NumberHandling = JsonNumberHandling.Strict,
+        // Tanınmayan alan sessizce yok sayılmaz: kaynak sistem desteklenmeyen bir alan gönderirse 400 alır
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         WriteIndented = true,
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseUpper) },

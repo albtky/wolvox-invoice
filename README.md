@@ -47,6 +47,7 @@ src/
 │   ├── Processing/                   akış: RECEIVED → … → APPROVAL_REQUIRED
 │   └── Config/                       .env okuma, AUTO_INVOICE / DRY_RUN / ALLOW_DIRECT_DB_WRITE
 ├── Wolvox.Invoice.Adapters.Wolvox/   Firebird (FirebirdClient 10.x, WIN1254) salt okunur CARI/STOK aramaları
+├── Wolvox.Invoice.Api/               HTTP API v1 (docs/api.md)
 └── Wolvox.Invoice.Cli/               check-connection, process
 tests/Wolvox.Invoice.Tests/           xUnit
 scripts/discovery, scripts/diff       salt okunur şema keşfi ve DB diff araçları (PowerShell + isql)

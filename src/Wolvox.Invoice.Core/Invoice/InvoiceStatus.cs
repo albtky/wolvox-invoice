@@ -15,6 +15,9 @@ public enum InvoiceStatus
     EInvoicePending,
     Completed,
     Failed,
+
+    /// <summary>WOLVOX'a yazılmadan kaynak sistem tarafından iptal edildi.</summary>
+    Cancelled,
 }
 
 public static class ErrorCodes
@@ -26,6 +29,11 @@ public static class ErrorCodes
     public const string CustomerMismatch = "CUSTOMER_MISMATCH";
     public const string StockNotFound = "STOCK_NOT_FOUND";
     public const string TotalMismatch = "TOTAL_MISMATCH";
+
+    /// <summary>Kayıt WOLVOX'a yazılmış / gönderilmiş / iptal edilmiş; revizyon veya iptal yapılamaz.</summary>
+    public const string RevisionNotAllowed = "REVISION_NOT_ALLOWED";
+
+    public const string NotFound = "NOT_FOUND";
 
     /// <summary>Entegrasyonun kendi deposu (SQLite) erişilemiyor.</summary>
     public const string DbUnavailable = "DB_UNAVAILABLE";

@@ -33,16 +33,68 @@ public sealed class InvoiceProcessorTests : IDisposable
     }
 
     [Fact]
-    public async Task AyniExternalIdIkinciKez_DuplicateRequest()
+    public async Task AyniExternalIdFarkliIcerik_DuplicateRequest()
     {
         var p = Processor();
         await p.ProcessAsync(Request("ORDER-1"));
-        var second = await p.ProcessAsync(Request("ORDER-1"));
+        var second = await p.ProcessAsync(Request("ORDER-1", Item(price: 200)));
 
-        Assert.Equal(InvoiceStatus.Failed, second.Status);
+        Assert.Equal(InvoiceStatus.ApprovalRequired, second.Status); // mevcut kaydın durumu
         Assert.Equal(ErrorCodes.DuplicateRequest, second.ErrorCode);
         // İlk kaydın durumu bozulmamalı
         Assert.Equal(InvoiceStatus.ApprovalRequired, _store.Get("ORDER-1")!.Status);
+    }
+
+    [Fact]
+    public async Task AyniExternalIdAyniIcerik_MevcutDurumDoner()
+    {
+        var p = Processor();
+        await p.ProcessAsync(Request("ORDER-1B"));
+        var again = await p.ProcessAsync(Request("ORDER-1B"));
+
+        Assert.True(again.Replayed);
+        Assert.Null(again.ErrorCode);
+        Assert.Equal(InvoiceStatus.ApprovalRequired, again.Status);
+    }
+
+    [Fact]
+    public async Task Revizyon_YazilmamisKayitYenidenIslenir()
+    {
+        var p = Processor();
+        await p.ProcessAsync(Request("REV-1"));
+        var rev = await p.ProcessAsync(Request("REV-1", Item(price: 200)), ProcessMode.Revise);
+
+        Assert.Equal(InvoiceStatus.ApprovalRequired, rev.Status);
+        Assert.Equal(240m, rev.Calculation!.GrandTotal);
+        Assert.Contains("200", _store.GetRequestJson("REV-1"));
+    }
+
+    [Fact]
+    public async Task Revizyon_WolvoxaYazilmisKaydaYapilamaz()
+    {
+        var p = Processor();
+        await p.ProcessAsync(Request("REV-2"));
+        _store.MarkCreated("REV-2", 99999, "008999");
+        var rev = await p.ProcessAsync(Request("REV-2", Item(price: 200)), ProcessMode.Revise);
+
+        Assert.Equal(ErrorCodes.RevisionNotAllowed, rev.ErrorCode);
+        Assert.Equal(InvoiceStatus.Created, _store.Get("REV-2")!.Status);
+    }
+
+    [Fact]
+    public async Task Revizyon_BilinmeyenKayit()
+    {
+        var rev = await Processor().ProcessAsync(Request("YOK-1"), ProcessMode.Revise);
+        Assert.Equal(ErrorCodes.NotFound, rev.ErrorCode);
+    }
+
+    [Fact]
+    public void Iptal_YalnizcaYazilmamisKayit()
+    {
+        _store.TryReserve("CAN-1", "h");
+        _store.UpdateStatus("CAN-1", InvoiceStatus.ApprovalRequired);
+        Assert.True(_store.TryTransition("CAN-1", InvoiceStatus.Cancelled, InvoiceStatus.ApprovalRequired, InvoiceStatus.Ready));
+        Assert.False(_store.TryTransition("CAN-1", InvoiceStatus.Cancelled, InvoiceStatus.ApprovalRequired, InvoiceStatus.Ready));
     }
 
     [Fact]
@@ -134,8 +186,9 @@ public sealed class InvoiceProcessorTests : IDisposable
     {
         var p = Processor();
         var results = await Task.WhenAll(Enumerable.Range(0, 10).Select(_ => Task.Run(() => p.ProcessAsync(Request("RACE-1")))));
-        Assert.Equal(1, results.Count(r => r.Status == InvoiceStatus.ApprovalRequired));
-        Assert.Equal(9, results.Count(r => r.ErrorCode == ErrorCodes.DuplicateRequest));
+        // Yalnızca biri işlenir; diğer 9'u aynı içerik olduğu için "replay" döner (yeni işlem yok)
+        Assert.Equal(1, results.Count(r => !r.Replayed && r.Status == InvoiceStatus.ApprovalRequired));
+        Assert.Equal(9, results.Count(r => r.Replayed));
     }
 }
 
@@ -159,6 +212,13 @@ public class InvoiceJsonTests
         Assert.Equal(10m, r.Invoice.DiscountRate);
         Assert.Equal(100.00m, r.Items[0].UnitPrice);
         Assert.Equal(108.00m, r.Totals!.GrandTotal);
+    }
+
+    [Fact]
+    public void BilinmeyenAlanReddedilir()
+    {
+        const string json = """{ "external_id": "X", "invoice": { "type": "SALE", "yeni_alan": 1 }, "items": [] }""";
+        Assert.ThrowsAny<System.Text.Json.JsonException>(() => InvoiceJson.Deserialize(json));
     }
 
     [Fact]
