@@ -32,9 +32,13 @@ $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
 if (-not $admin) { throw "Bu betik yonetici olarak calistirilmali." }
 if (-not (Test-Path (Join-Path $pkg $exeName))) { throw "Paket klasorunde $exeName yok: $pkg" }
 if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) { throw "Servis zaten kurulu: $ServiceName (guncelleme icin update-service.ps1)" }
-$runtimes = & dotnet --list-runtimes 2>$null
-if (-not ($runtimes -match '^Microsoft\.AspNetCore\.App 8\.')) {
-    throw "ASP.NET Core Runtime 8 bulunamadi. Kilavuzdaki 'On kosullar' bolumune bakin."
+if (Test-Path (Join-Path $pkg 'SELF_CONTAINED.txt')) {
+    Write-Host "Paket runtime gomulu (self-contained): .NET kurulumu gerekmiyor."
+} else {
+    $runtimes = & dotnet --list-runtimes 2>$null
+    if (-not ($runtimes -match '^Microsoft\.AspNetCore\.App 8\.')) {
+        throw "ASP.NET Core Runtime 8 bulunamadi. Kilavuzdaki 'On kosullar' bolumune bakin (veya runtime gomulu paket kullanin)."
+    }
 }
 
 Step "Dosyalar kopyalaniyor -> $InstallDir"

@@ -27,7 +27,7 @@ Bu kılavuz, entegrasyon API'sini WOLVOX sunucusuna (veya aynı ağdaki bir Wind
 | Gereksinim | Not |
 |---|---|
 | Windows Server 2016+ / Windows 10+ (x64) | WOLVOX sunucusu ya da WOLVOX DB'ye yerel ağdan erişen bir makine |
-| **ASP.NET Core Runtime 8.0.x (x64)** | Microsoft'un .NET 8 indirme sayfasından "ASP.NET Core Runtime 8.0.x → Windows → x64 Installer". Kontrol: `dotnet --list-runtimes` çıktısında `Microsoft.AspNetCore.App 8.0.x` görünmeli. (Hosting Bundle / IIS gerekmez.) |
+| .NET runtime | **Varsayılan paket runtime gömülüdür** (paket kökünde `SELF_CONTAINED.txt`); sunucuya .NET kurmak **gerekmez**. Yalnızca `-FrameworkDependent` ile üretilmiş küçük paket için "ASP.NET Core Runtime 8.0.x (x64)" gerekir (kontrol: `dotnet --list-runtimes` → `Microsoft.AspNetCore.App 8.0.x`). IIS/Hosting Bundle gerekmez. |
 | Yönetici (Administrator) oturumu | Kurulum betikleri yönetici PowerShell'de çalışır |
 | Firebird erişimi | Servis makinesinden WOLVOX DB'ye `3050` portu. WOLVOX sunucusundaysa `localhost` kullanılır |
 | Güncel WOLVOX yedeği | Kurulumdan önce (servis yazmasa bile iyi pratik) |
@@ -40,6 +40,7 @@ Depo kökünde:
 powershell -ExecutionPolicy Bypass -File scripts\deploy\publish.ps1
 ```
 
+- Varsayılan: .NET runtime exe'nin içine gömülü (tek dosya, ~40–70 MB). Küçük paket için `-FrameworkDependent` (sunucuda runtime gerekir).
 - Önce tüm testler çalışır; başarısızsa paket üretilmez.
 - Çıktılar: `publish\WolvoxInvoiceApi\` ve `publish\WolvoxInvoiceApi-<tarih>.zip`
 - Pakette `.env`, `data\`, `logs\` ve gerçek veri **bulunmaz** (betik kontrol eder).
@@ -142,7 +143,7 @@ Tüm uç noktalar: `docs\api.md`.
 
 | Belirti | Olası neden / çözüm |
 |---|---|
-| Betik: "ASP.NET Core Runtime 8 bulunamadı" | 2. bölümdeki runtime'ı kurun |
+| Betik: "ASP.NET Core Runtime 8 bulunamadı" | Framework-dependent paket kullanılıyor: runtime'ı kurun ya da varsayılan (runtime gömülü) paketi kullanın |
 | Servis hemen duruyor | `.env` yok / `API_KEY` kısa → logs ve Olay Görüntüleyicisi. Kurulum klasöründe `.env` olmalı |
 | `health` → `wolvox: down` | Firebird adresi/portu (`3050`), kullanıcı/şifre, DB yolu, güvenlik duvarı. Test: `Test-NetConnection <host> -Port 3050` |
 | `health` → `store: down` | `data\` klasörüne servis hesabının yazma izni (`icacls C:\WolvoxInvoiceApi\data`) |
@@ -161,7 +162,7 @@ Servis silinir. `.env`, `data\` ve `logs\` korunur. `-RemoveFiles` ile program d
 ## 12. Kurulum kontrol listesi
 
 - [ ] WOLVOX yedeği alındı
-- [ ] ASP.NET Core Runtime 8 (x64) kuruldu
+- [ ] Paket runtime gömülü (`SELF_CONTAINED.txt` var) **veya** ASP.NET Core Runtime 8 (x64) kuruldu
 - [ ] Paket `publish.ps1` ile üretildi (testler geçti) ve sunucuya kopyalandı
 - [ ] `.env` dolduruldu: `API_KEY` rastgele, `DRY_RUN=true`, `ALLOW_DIRECT_DB_WRITE=false`, kısıtlı Firebird kullanıcısı
 - [ ] `install-service.ps1` çalıştı, servis **Running**

@@ -1,57 +1,39 @@
-# WOLVOX 9 Claude Skill Paketi
+# WOLVOX Fatura Entegrasyonu
 
-Bu paket, Claude Code ile AKINSOFT WOLVOX 9 fatura entegrasyonu geliştirirken kullanılmak üzere hazırlanmıştır.
+Kaynak sistemlerden (web sitesi, sipariş sistemi vb.) gelen faturaları doğrulayıp **AKINSOFT WOLVOX 9**'a yazan .NET 8 servisi.
 
-## Kurulum
+- Cari (VKN → TCKN → cari kodu) ve stok (stok kodu) eşleştirmesi WOLVOX üzerinden, **salt okunur**.
+- Tutarlar WOLVOX'un hesapladığı şekilde, yalnızca `decimal` ile yeniden hesaplanır; kaynak toplamıyla kuruş düzeyinde karşılaştırılır.
+- Aynı `external_id` hiçbir koşulda ikinci faturayı oluşturmaz.
+- Fatura WOLVOX'a ancak **onaydan sonra** yazılır; tek transaction, ardından geri okuma doğrulaması.
+- e-Fatura/e-Arşiv gönderimini WOLVOX yapar; servis faturayı "gönderilecek" durumunda bırakır.
 
-Bu ZIP içeriğini projenizin kök dizinine çıkarın.
+> **Durum:** WEB test şirketinde uçtan uca doğrulandı. **Production'a yazma henüz kapalı**; engeller ve hazırlık adımları [docs/production-readiness.md](docs/production-readiness.md) içinde.
 
-Beklenen yapı:
+## Nasıl çalışır?
 
-```text
-proje/
-├── CLAUDE.md
-├── .env.example
-├── .gitignore
-├── README.md
-├── .claude/
-│   └── skills/
-│       └── wolvox-invoice-automation/
-│           └── SKILL.md
-├── docs/
-├── scripts/
-└── src/
+```
+[Kaynak sistem]  ⇄  HTTP/JSON (X-Api-Key)  ⇄  [WolvoxInvoiceApi servisi]  ⇄  Firebird  ⇄  [WOLVOX DB]
 ```
 
-## Claude Code'a ilk komut
+1. Kaynak sistem faturayı `POST /api/v1/invoices` ile gönderir → doğrulanır, eşleştirilir, hesaplanır → **onay bekler**.
+2. Gerekirse `PUT` ile revize edilir veya `cancel` ile iptal edilir (WOLVOX'a yazılmadıysa).
+3. `approve` → WOLVOX'a yazılır → yanıtta WOLVOX fatura kimliği ve numarası döner.
 
-```text
-WOLVOX entegrasyonuna başla. CLAUDE.md ve ilgili WOLVOX skill dosyasını oku. Önce discovery aşamasını tamamla ve production veritabanına hiçbir yazma işlemi yapma.
-```
+Ayrıntı: [docs/api.md](docs/api.md) (uç noktalar, hata kodları, PHP örneği).
 
-## Not
+## Desteklenen fatura özellikleri
 
-`.env.example` dosyasını `.env` olarak kopyalayabilir, fakat gerçek şifre/API key/token değerlerini Git'e göndermemelisiniz.
+Satış faturası · çok satır · KDV %0/1/10/20 · kuruşlu tutar ve ondalıklı miktar · satır iskontosu **veya** fatura yüzde iskontosu · dolar takipli ya da dövizsiz · fatura notu · kapalı fatura (kasa tahsilatı) · e-Fatura senaryosu (temel/ticari) · kamu harcama birimi VKN.
 
-## Entegrasyon servisi (.NET 8)
+Henüz yok: e-Fatura/e-Arşiv sayacının otomatik seçimi, banka/POS tahsilatı, iade faturası, döviz cinsinden fatura, cari/stok otomatik oluşturma, e-belge durum takibi.
 
-Durum: **doğrulama fazı.** Servis faturayı doğrular, WOLVOX'ta cari ve stok eşleştirir, tutarları yeniden hesaplar ve `APPROVAL_REQUIRED` durumunda bırakır. **WOLVOX'a yazma kodu yok.** WOLVOX erişimi yalnızca READ ONLY transaction ile yapılıyor.
+## Geliştirici için hızlı başlangıç
 
-```text
-src/
-├── Wolvox.Invoice.Core/              WOLVOX'tan bağımsız çekirdek
-│   ├── Invoice/                      normalize model, durum makinesi, hata kodları, decimal tutar hesabı
-│   ├── Validation/                   yapısal doğrulama, VKN/TCKN kontrol hanesi
-│   ├── Customer/  Stock/             eşleştirme kuralları (VKN → TCKN → kod; stok yalnız stock_code)
-│   ├── Idempotency/                  SQLite: external_id rezervasyonu + audit log
-│   ├── Processing/                   akış: RECEIVED → … → APPROVAL_REQUIRED
-│   └── Config/                       .env okuma, AUTO_INVOICE / DRY_RUN / ALLOW_DIRECT_DB_WRITE
-├── Wolvox.Invoice.Adapters.Wolvox/   Firebird (FirebirdClient 10.x, WIN1254) salt okunur CARI/STOK aramaları
-├── Wolvox.Invoice.Api/               HTTP API v1 (docs/api.md)
-└── Wolvox.Invoice.Cli/               check-connection, process
-tests/Wolvox.Invoice.Tests/           xUnit
-scripts/discovery, scripts/diff       salt okunur şema keşfi ve DB diff araçları (PowerShell + isql)
-docs/                                 keşif raporları, fatura yazma modeli
+Gereksinimler: Windows, .NET 8 SDK, WOLVOX Firebird sunucusuna ağ erişimi. `.env.example` dosyasını `.env` olarak kopyalayıp doldurun. `.env` **Git'e girmez**; gerçek şifre/anahtar hiçbir dosyaya yazılmaz.
+
+```bash
+dotnet build WolvoxInvoice.sln
 ```
 
 ```bash
@@ -63,16 +45,32 @@ dotnet run --project src/Wolvox.Invoice.Cli -- check-connection --target test
 ```
 
 ```bash
-dotnet run --project src/Wolvox.Invoice.Cli -- process docs/examples/invoice-test-cari.json --target test
+dotnet run --project src/Wolvox.Invoice.Api
 ```
+
+Tüm CLI komutları, referans fatura ile doğrulama yöntemi, test yazımı prosedürü ve bilinen tuzaklar: [docs/development.md](docs/development.md).
+
+## Sunucuya kurulum
+
+Paket (runtime gömülü, sunucuya .NET kurmak gerekmez):
 
 ```bash
-dotnet run --project src/Wolvox.Invoice.Cli -- compare-golden docs/examples/golden-16028.json --golden 16028 --target test
+powershell -ExecutionPolicy Bypass -File scripts\deploy\publish.ps1
 ```
 
-`--target test` → `.env` içindeki `WOLVOX_TEST_*` (WEB test şirketi); `--target prod` → `WOLVOX_*`.
+Sunucuda Windows servisi olarak kurulum, güncelleme ve kaldırma: [docs/deployment-windows-service.md](docs/deployment-windows-service.md).
 
-`plan` ve `compare-golden` yazma planını yalnızca üretir (DRY_RUN). WOLVOX'a yazan tek CLI komutu `write-test`: yalnızca WEB test DB'sine, `.env` izinleri + `--confirm` ile.
+## Proje yapısı
 
-**Sunucuya kurulum (Windows servisi):** [docs/deployment-windows-service.md](docs/deployment-windows-service.md). Paket: `scripts\deploy\publish.ps1`; sunucuda `install-service.ps1` / `update-service.ps1` / `uninstall-service.ps1`.
-`show-invoice <id>` bir faturanın dolu alanlarını gösterir. `golden-request <id>` WOLVOX'ta kesilmiş bir faturadan eşdeğer istek dosyası üretir (`docs/diff/golden-<id>.json`, git dışı — gerçek cari verisi içerebilir). `docs/examples/` altındakiler yalnızca TEST_CARI verisi içerir.
+```text
+src/Wolvox.Invoice.Core/              WOLVOX'tan bağımsız çekirdek: model, doğrulama, eşleştirme, hesap, depo
+src/Wolvox.Invoice.Adapters.Wolvox/   Firebird: salt okunur aramalar, yazma planı, yazıcı, karşılaştırma
+src/Wolvox.Invoice.Api/               HTTP API v1 + Windows servisi
+src/Wolvox.Invoice.Cli/               geliştirme ve doğrulama araçları
+tests/Wolvox.Invoice.Tests/           birim testleri
+scripts/                              keşif, DB diff, API duman testi, dağıtım betikleri
+config/                               WOLVOX varsayılan değer profili
+docs/                                 mimari, API, kurulum, production hazırlığı, WOLVOX yazma modeli
+```
+
+Mimari: [docs/architecture.md](docs/architecture.md) · WOLVOX veri modeli ve kanıtlar: [docs/wolvox-invoice-write-model.md](docs/wolvox-invoice-write-model.md) · Şema: [docs/wolvox-schema.md](docs/wolvox-schema.md)
