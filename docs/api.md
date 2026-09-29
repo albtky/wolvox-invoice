@@ -2,7 +2,9 @@
 
 Kaynak sistemlerin (ör. PHP web sitesi) WOLVOX'a fatura göndermesi için HTTP/JSON servisi. Kod: `src/Wolvox.Invoice.Api`.
 
-> Durum (2026-09-30): API çalışıyor ve yerelde 18 uç nokta senaryosuyla sınandı. Onay (`approve`) `DRY_RUN` / yazma izni kapalıyken **yalnızca plan döner**, WOLVOX'a yazmaz. Yazma yalnızca `.env` izinleri + WEB test DB'si için açılır (bkz. `WriteGuard`). Production yazımı henüz kapalı.
+> Durum (2026-09-30): API çalışıyor ve yerelde 18 uç nokta senaryosuyla sınandı (`scripts/api/smoke-test.ps1`). Onay (`approve`) `DRY_RUN` / yazma izni kapalıyken **yalnızca plan döner**, WOLVOX'a yazmaz. Yazma yalnızca `.env` izinleri + WEB test DB'si için açılır (bkz. `WriteGuard`). Production yazımı henüz kapalı.
+>
+> **Uçtan uca yazım doğrulandı (WEB test şirketi):** `API-E2E-0001` → `POST /invoices` (202) → aynı istek tekrar (200 `replayed`) → `approve` → **`CREATED`, FATURA 16038 / 008699**, geri okuma temiz (401 eşleşme + 8 trigger) → ikinci `approve` 409. Yazma izni yalnızca test süresince açıldı.
 
 ## Mimari ve dağıtım
 

@@ -1,0 +1,14 @@
+{
+  "external_id": "API-E2E-0001",
+  "customer": { "code": "PBE1624" },
+  "invoice": {
+    "type": "SALE",
+    "currency": "TRY",
+    "description": "API UCTAN UCA TEST - SILINEBILIR"
+  },
+  "items": [
+    { "stock_code": "ST06042", "quantity": 1, "unit": "ADET", "unit_price": 100.00, "vat_rate": 20 },
+    { "stock_code": "ST06042", "quantity": 1, "unit": "ADET", "unit_price": 50.00,  "vat_rate": 20 }
+  ],
+  "totals": { "grand_total": 180.00 }
+}
