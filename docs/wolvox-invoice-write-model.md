@@ -227,6 +227,19 @@ Kod: `WolvoxPlanExecutor` + `WriteGuard` + `DefaultValueProfile`, CLI `write-tes
   - Düzenlenen satırda `DOVIZ_ALIS` doğru kaldı (48,9131); 16029'daki "alış = satış" durumu her düzenlemede oluşmuyor.
   - Not `ACIKLAMA_2`'ye **yeni satır** olarak eklendi (çok satırlı not destekleniyor).
 
+**İkinci test yazımı: 4 fatura (2026-09-30).** Toplu script: yazma iznini aç, sırayla yaz, ilk hatada dur, her durumda izni kapat. Tümü TEST_CARI, sayaç 22.
+
+| external_id | Yol | FATURA / No | Kayıt | Geri okuma |
+|---|---|---|---|---|
+| ENT-TEST-0002 | kapalı fatura (kasa PRODOS), dövizli | 16034 / 008695 | 8 | 330 eşleşme, 0 fark |
+| ENT-TEST-0003 | dövizsiz | 16035 / 008696 | 6 | 266 eşleşme, 0 fark |
+| ENT-TEST-0004 | satır iskontosu %5, kuruşlu, 2 satır (141,7053) | 16036 / 008697 | 9 | 407 eşleşme, 0 fark |
+| ENT-TEST-0005 | fatura iskontosu %10 (cari iskontosu), KDV 1/10/20 (297,90) | 16037 / 008698 | 12 | 534 eşleşme, 0 fark |
+
+`null-profile` ile WOLVOX referanslarına karşı: 16037 ↔ 16031 **0 fark**. 16034 ve 16036'da yalnızca `CARIHR.DVZ_ATUT(2)` 0 ↔ NULL (zararsız). **16035'te bulgu:** dövizsiz faturada başlık döviz toplamları (`TOPLAM_*_DVZ`, `HESAPLANAN_KDV_DVZ`) NULL yazılmıştı, WOLVOX 0 yazıyor. **Düzeltildi:** plan artık 0 yazıyor. 16035 test kaydı NULL olarak kaldı.
+
+**Referans faturaların durumu (2026-09-30):** Kullanıcı 16028–16032'yi WOLVOX'ta "sil" ile işaretledi (16031 ayrıca iptal). Kayıtlar DB'de duruyor (`SILINDI=1`); karşılaştırma araçları çalışıyor ve temel değerler birim testlerinde sabit. Silinen kapalı faturada `KASAHR` da `SILINDI=1` oluyor. `PlanComparer` artık `SILINDI/IPTAL/DEGISTIREN/DEGISTIRME_TARIHI` farklarını ayrı bir kategoride (`Lifecycle`) raporluyor.
+
 ## 10. İş kuralları (kullanıcı, 2026-09-30)
 
 - **Düzenleme yalnızca taslakta.** Fatura ancak e-belge olarak gönderilmemişken (`EFATURA_DURUM=1`, `EFATURA_GUID` boş) düzenlenebilir. Entegrasyon gönderilmiş/resmi faturaya hiçbir koşulda yazmaz.

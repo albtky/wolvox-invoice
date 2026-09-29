@@ -176,7 +176,8 @@ public class InvoicePlanBuilderTests
         var plan = Build(Request("TL-1"), tracking: false);
         var f = plan.RowsOf("FATURA").Single();
         Assert.Equal(0, Lit(f, "DOVIZ_KULLAN"));
-        Assert.Null(Lit(f, "TOPLAM_GENEL_DVZ"));
+        Assert.Equal(0m, Lit(f, "TOPLAM_GENEL_DVZ")); // WOLVOX dövizsiz faturada 0 yazıyor (NULL değil)
+        Assert.Equal(0m, Lit(f, "HESAPLANAN_KDV_DVZ"));
         Assert.DoesNotContain("DVZ_FIYATI", plan.RowsOf("FATURAHR").Single().Columns.Keys);
         Assert.DoesNotContain("DOVIZ_KULLAN", plan.RowsOf("STOKHR").Single().Columns.Keys);
         Assert.Single(plan.RowsOf("FATURA_KUR"));

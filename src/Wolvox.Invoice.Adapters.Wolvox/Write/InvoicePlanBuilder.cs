@@ -1,4 +1,4 @@
-using Wolvox.Invoice.Core.Invoice;
+﻿using Wolvox.Invoice.Core.Invoice;
 
 namespace Wolvox.Invoice.Adapters.Wolvox.Write;
 
@@ -122,12 +122,12 @@ public static class InvoicePlanBuilder
             .Set("TOPLAM_GENEL_KPB", calc.GrandTotal)
             .Set("MIKTAR1_TOPLAM", calc.Lines.Sum(l => l.Quantity))
             .Set("MIKTAR2_TOPLAM", calc.Lines.Sum(l => l.Quantity))
-            .Set("TOPLAM_ALT_DVZ", altDvz)
-            .Set("TOPLAM_ISK_DVZ", iskDvz)
-            .Set("TOPLAM_ARA_DVZ", araDvz)
-            .Set("TOPLAM_KDV_DVZ", kdvDvz)
-            .Set("HESAPLANAN_KDV_DVZ", kdvDvz)
-            .Set("TOPLAM_GENEL_DVZ", genelDvz)
+            .Set("TOPLAM_ALT_DVZ", altDvz ?? 0m)
+            .Set("TOPLAM_ISK_DVZ", iskDvz ?? 0m)
+            .Set("TOPLAM_ARA_DVZ", araDvz ?? 0m)
+            .Set("TOPLAM_KDV_DVZ", kdvDvz ?? 0m)
+            .Set("HESAPLANAN_KDV_DVZ", kdvDvz ?? 0m)
+            .Set("TOPLAM_GENEL_DVZ", genelDvz ?? 0m)
             // e-belge: gönderimi WOLVOX yapar; biz "gönderilecek" durumunda bırakırız
             .Set("EFATURA_DURUM", 1)
             .Set("EFATURA_TURU", cust.EInvoiceUsage)

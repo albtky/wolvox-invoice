@@ -3,7 +3,8 @@ using System.Text;
 
 namespace Wolvox.Invoice.Adapters.Wolvox.Write;
 
-public enum ColumnVerdict { Match, Mismatch, MissingInPlan, ExtraInPlan, TriggerSet }
+/// <summary>Lifecycle: faturanın sonradan düzenlenmesi/iptali/silinmesiyle değişen alanlar (planın konusu değil).</summary>
+public enum ColumnVerdict { Match, Mismatch, MissingInPlan, ExtraInPlan, TriggerSet, Lifecycle }
 
 public sealed record ColumnResult(string Table, int RowIndex, string Column, ColumnVerdict Verdict, string? Plan, string? Golden);
 
@@ -20,6 +21,12 @@ public static class PlanComparer
     {
         ["STOKHR"] = new() { "KPB_CMIK_M", "KPB_CFYT_M", "KPB_GMIK_M", "KPB_GFYT_M", "DVZ_CMIK_M", "DVZ_CFYT_M", "DVZ_GMIK_M", "DVZ_GFYT_M" },
         ["CARIHR"] = new() { "DVZ_BTUT2", "DVZ_ATUT2", "DOVIZ_ALIS2", "DOVIZ_SATIS2", "DOVIZ_BIRIMI2" },
+    };
+
+    /// <summary>Düzenleme / iptal / silme ile değişen kolonlar (her tabloda).</summary>
+    private static readonly HashSet<string> LifecycleColumns = new(StringComparer.Ordinal)
+    {
+        "DEGISTIREN", "DEGISTIRME_TARIHI", "SILINDI", "IPTAL",
     };
 
     public static IReadOnlyList<ColumnResult> Compare(WritePlan plan, GoldenInvoiceReader.GoldenInvoice golden, InvoiceCounter counter)
@@ -49,6 +56,8 @@ public static class PlanComparer
                     ColumnVerdict verdict;
                     if (!hasPlan && !IsEmpty(gv) && TriggerColumns.TryGetValue(table, out var tc) && tc.Contains(col))
                         verdict = ColumnVerdict.TriggerSet;
+                    else if (LifecycleColumns.Contains(col) && !IsEmpty(gv) && !ValuesEqual(pv, gv))
+                        verdict = ColumnVerdict.Lifecycle;
                     else if (IsEmpty(pv) && IsEmpty(gv))
                         verdict = ColumnVerdict.Match;
                     else if (IsEmpty(pv))
@@ -72,12 +81,18 @@ public static class PlanComparer
         sb.AppendLine();
         sb.AppendLine("Plan, referans faturanın ID'leri ve generator değerleriyle çözümlendi. NULL / boş / 0 eşdeğer kabul edildi.");
         sb.AppendLine();
-        sb.AppendLine("| Tablo | Satır | Eşleşen | Farklı | Planda eksik | Planda fazla | Trigger doldurur |");
-        sb.AppendLine("|---|---|---|---|---|---|---|");
+        sb.AppendLine("| Tablo | Satır | Eşleşen | Farklı | Planda eksik | Planda fazla | Trigger doldurur | Düzenleme/silme |");
+        sb.AppendLine("|---|---|---|---|---|---|---|---|");
         foreach (var grp in results.GroupBy(r => (r.Table, r.RowIndex)))
         {
             int C(ColumnVerdict v) => grp.Count(r => r.Verdict == v);
-            sb.AppendLine($"| {grp.Key.Table} | {grp.Key.RowIndex} | {C(ColumnVerdict.Match)} | {C(ColumnVerdict.Mismatch)} | {C(ColumnVerdict.MissingInPlan)} | {C(ColumnVerdict.ExtraInPlan)} | {C(ColumnVerdict.TriggerSet)} |");
+            sb.AppendLine($"| {grp.Key.Table} | {grp.Key.RowIndex} | {C(ColumnVerdict.Match)} | {C(ColumnVerdict.Mismatch)} | {C(ColumnVerdict.MissingInPlan)} | {C(ColumnVerdict.ExtraInPlan)} | {C(ColumnVerdict.TriggerSet)} | {C(ColumnVerdict.Lifecycle)} |");
+        }
+        var lifecycle = results.Where(r => r.Verdict == ColumnVerdict.Lifecycle).ToList();
+        if (lifecycle.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine($"Not: referans fatura sonradan düzenlenmiş/iptal edilmiş/silinmiş ({string.Join(", ", lifecycle.Select(r => r.Column).Distinct())}).");
         }
         var w = warnings.ToList();
         if (w.Count > 0)

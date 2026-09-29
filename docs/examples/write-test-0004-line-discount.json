@@ -1,0 +1,14 @@
+{
+  "external_id": "ENT-TEST-0004",
+  "customer": { "code": "PBE1624" },
+  "invoice": {
+    "type": "SALE",
+    "currency": "TRY",
+    "description": "ENTEGRASYON TEST - SATIR ISKONTOSU KURUSLU - SILINEBILIR"
+  },
+  "items": [
+    { "stock_code": "ST06042", "quantity": 3,   "unit": "ADET", "unit_price": 33.335, "vat_rate": 10, "discount_rate": 5 },
+    { "stock_code": "ST06042", "quantity": 2.5, "unit": "ADET", "unit_price": 12.40,  "vat_rate": 20 }
+  ],
+  "totals": { "grand_total": 141.71 }
+}

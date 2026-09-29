@@ -1,0 +1,14 @@
+{
+  "external_id": "ENT-TEST-0003",
+  "customer": { "code": "PBE1624" },
+  "invoice": {
+    "type": "SALE",
+    "currency": "TRY",
+    "description": "ENTEGRASYON TEST - DOVIZSIZ - SILINEBILIR",
+    "currency_tracking": false
+  },
+  "items": [
+    { "stock_code": "ST06042", "quantity": 2, "unit": "ADET", "unit_price": 75.00, "vat_rate": 10 }
+  ],
+  "totals": { "grand_total": 165.00 }
+}

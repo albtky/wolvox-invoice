@@ -1,0 +1,16 @@
+{
+  "external_id": "ENT-TEST-0005",
+  "customer": { "code": "PBE1624" },
+  "invoice": {
+    "type": "SALE",
+    "currency": "TRY",
+    "description": "ENTEGRASYON TEST - FATURA ISKONTOSU 3 KDV - SILINEBILIR",
+    "discount_rate": 10
+  },
+  "items": [
+    { "stock_code": "ST06042", "quantity": 1, "unit": "ADET", "unit_price": 100.00, "vat_rate": 1 },
+    { "stock_code": "ST06042", "quantity": 1, "unit": "ADET", "unit_price": 100.00, "vat_rate": 10 },
+    { "stock_code": "ST06042", "quantity": 1, "unit": "ADET", "unit_price": 100.00, "vat_rate": 20 }
+  ],
+  "totals": { "grand_total": 297.90 }
+}

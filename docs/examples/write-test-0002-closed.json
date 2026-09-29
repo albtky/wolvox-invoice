@@ -1,0 +1,14 @@
+{
+  "external_id": "ENT-TEST-0002",
+  "customer": { "code": "PBE1624" },
+  "invoice": {
+    "type": "SALE",
+    "currency": "TRY",
+    "description": "ENTEGRASYON TEST - KAPALI FATURA - SILINEBILIR",
+    "closed": true
+  },
+  "items": [
+    { "stock_code": "ST06042", "quantity": 1, "unit": "ADET", "unit_price": 150.00, "vat_rate": 20 }
+  ],
+  "totals": { "grand_total": 180.00 }
+}
