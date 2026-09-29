@@ -1,0 +1,25 @@
+.env
+.env.*
+!.env.example
+logs/
+backup/
+secrets/
+*.bak
+node_modules/
+vendor/
+__pycache__/
+
+# DB snapshot dosyalari gercek veri icerir
+docs/diff/
+
+# .NET
+bin/
+obj/
+*.user
+.vs/
+
+# Entegrasyon yerel deposu (external_id / audit)
+data/
+
+# Claude Code yerel izinleri (makineye özel)
+.claude/settings.local.json

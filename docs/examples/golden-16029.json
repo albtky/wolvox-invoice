@@ -1,0 +1,47 @@
+{
+  "external_id": "GOLDEN-16029",
+  "customer": {
+    "code": "PBE1624",
+    "name": null,
+    "tax_number": null,
+    "tc_number": null,
+    "tax_office": null,
+    "email": null,
+    "phone": null,
+    "address": null
+  },
+  "invoice": {
+    "type": "SALE",
+    "scenario": null,
+    "currency": "TRY",
+    "description": null,
+    "invoice_date": null,
+    "discount_rate": 0
+  },
+  "items": [
+    {
+      "stock_code": "ST06042",
+      "description": null,
+      "quantity": 3,
+      "unit": "ADET",
+      "unit_price": 33.335,
+      "vat_rate": 10,
+      "discount_rate": 5
+    },
+    {
+      "stock_code": "ST06042",
+      "description": null,
+      "quantity": 2.5,
+      "unit": "ADET",
+      "unit_price": 12.4,
+      "vat_rate": 20,
+      "discount_rate": 0
+    }
+  ],
+  "totals": {
+    "subtotal": null,
+    "discount_total": null,
+    "vat_total": null,
+    "grand_total": 141.71
+  }
+}

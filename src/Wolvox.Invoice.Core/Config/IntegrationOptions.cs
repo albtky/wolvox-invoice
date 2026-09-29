@@ -1,0 +1,32 @@
+namespace Wolvox.Invoice.Core.Config;
+
+public sealed class IntegrationOptions
+{
+    public string AppMode { get; init; } = "discovery";
+
+    /// <summary>false iken hazır faturalar APPROVAL_REQUIRED durumunda bekler. İlk aşamada false olmalı.</summary>
+    public bool AutoInvoice { get; init; }
+
+    /// <summary>WOLVOX DB'ye doğrudan yazım izni. Bu fazda yazma kodu yok; true olsa da yazım yapılmaz.</summary>
+    public bool AllowDirectDbWrite { get; init; }
+
+    public bool DryRun { get; init; } = true;
+
+    public IReadOnlySet<decimal> AllowedVatRates { get; init; } = new HashSet<decimal> { 0m, 1m, 10m, 20m };
+
+    public IReadOnlySet<string> AllowedCurrencies { get; init; } = new HashSet<string>(StringComparer.Ordinal) { "TRY" };
+
+    public string SubmissionDbPath { get; init; } = "data/submissions.db";
+
+    public static IntegrationOptions FromEnv(IReadOnlyDictionary<string, string> env) => new()
+    {
+        AppMode = env.GetValueOrDefault("APP_MODE", "discovery"),
+        AutoInvoice = ParseBool(env, "AUTO_INVOICE", false),
+        AllowDirectDbWrite = ParseBool(env, "ALLOW_DIRECT_DB_WRITE", false),
+        DryRun = ParseBool(env, "DRY_RUN", true),
+        SubmissionDbPath = env.GetValueOrDefault("SUBMISSION_DB_PATH", "data/submissions.db"),
+    };
+
+    private static bool ParseBool(IReadOnlyDictionary<string, string> env, string key, bool fallback) =>
+        env.TryGetValue(key, out var v) && bool.TryParse(v, out var b) ? b : fallback;
+}

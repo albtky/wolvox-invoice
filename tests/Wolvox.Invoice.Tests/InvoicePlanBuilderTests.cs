@@ -1,0 +1,230 @@
+using Wolvox.Invoice.Adapters.Wolvox.Write;
+using Wolvox.Invoice.Core.Invoice;
+using static Wolvox.Invoice.Tests.TestData;
+
+namespace Wolvox.Invoice.Tests;
+
+/// <summary>
+/// Beklenen değerler WOLVOX'un WEB test şirketinde kaydettiği referans fatura 16028'den
+/// (TEST_CARI, 3 satır, KDV %1/%10/%20, kur $ 48.9889). compare-golden ile 277/277 kolon eşleşti.
+/// </summary>
+public class InvoicePlanBuilderTests
+{
+    private static readonly DateTime At = new(2026, 9, 29, 5, 40, 8, 801);
+
+    private static readonly WolvoxSettings Settings = new(20m, "PRODOSMAGAZA", true, true, 1, true, 10, 4, 4);
+    private static readonly InvoiceCounter SfCounter = new(22, "SF", 6, null, null, "A");
+    private static readonly ExchangeRate Usd = new("$", 48.9008m, 48.9889m, new DateTime(2026, 9, 29, 4, 0, 39));
+
+    private static readonly CustomerDetails TestCari = new(
+        7197, "PBE1624", "TEST_CARI", "TEST", "CARI", null, "11111111111", "TEPECİK",
+        "2623333333", "İZMİT", "KOCAELİ", "İZMİT", "TÜRKİYE", "test@test.com",
+        true, "$", 1, 2, 1, 1, 1);
+
+    private static readonly Dictionary<string, StockDetails> Stocks = new()
+    {
+        ["ST06042"] = new(12007, "ST06042", "TEST-STOK", "ADET", "PRODOSMAGAZA", true, "$", "V01"),
+    };
+
+    private static WritePlan Golden16028(ExchangeRate? rate = null, bool useRate = true)
+    {
+        var req = Request("GOLDEN-16028", Item(vat: 1), Item(vat: 10), Item(vat: 20));
+        return InvoicePlanBuilder.Build(new InvoicePlanBuilder.Input(
+            req, InvoiceCalculator.Calculate(req), TestCari, Stocks, Settings, SfCounter,
+            useRate ? rate ?? Usd : null, At, "uzak"));
+    }
+
+    private static object? Lit(PlanRow row, string col) => Assert.IsType<Literal>(row.Columns[col]).Value;
+
+    [Fact]
+    public void GeneratorSirasiVeAdetleri()
+    {
+        var gens = Golden16028().Generators.GroupBy(g => g.Generator).ToDictionary(g => g.Key, g => g.Count());
+        Assert.Equal(new Dictionary<string, int>
+        {
+            ["FATURA_GEN"] = 1, ["SAYAC_SF_22_GEN"] = 1, ["FATURAHR_GEN"] = 3, ["FATURA_KDV_GEN"] = 3,
+            ["FATURA_KUR_GEN"] = 1, ["STOKHR_GEN"] = 3, ["CARIHR_GEN"] = 1,
+        }, gens);
+    }
+
+    [Fact]
+    public void TabloBasinaSatirSayisi()
+    {
+        var plan = Golden16028();
+        Assert.Single(plan.RowsOf("FATURA"));
+        Assert.Equal(3, plan.RowsOf("FATURAHR").Count());
+        Assert.Equal(3, plan.RowsOf("FATURA_KDV").Count());
+        Assert.Single(plan.RowsOf("FATURA_KUR"));
+        Assert.Equal(3, plan.RowsOf("STOKHR").Count());
+        Assert.Single(plan.RowsOf("CARIHR"));
+    }
+
+    [Fact]
+    public void FaturaNoSayactanBicimlenir()
+    {
+        var f = Golden16028().RowsOf("FATURA").Single();
+        var no = Assert.IsType<DerivedValue>(f.Columns["FATURA_NO"]);
+        Assert.Equal("008691", no.Compute(8691));
+        Assert.Equal("A", Lit(f, "FATURA_SERI"));
+        Assert.Equal(22L, Lit(f, "BLSAYACKODU"));
+        Assert.Equal("PBE2021000006341", new InvoiceCounter(23, "ESF", 9, "PBE2021", null, null).Format(6341));
+        Assert.Equal("PBA000002634", new InvoiceCounter(43, "EASF", 9, "PBA", null, null).Format(2634));
+    }
+
+    [Fact]
+    public void BaslikToplamlari_KpbVeDvz()
+    {
+        var f = Golden16028().RowsOf("FATURA").Single();
+        Assert.Equal(300m, Lit(f, "TOPLAM_ALT_KPB"));
+        Assert.Equal(31m, Lit(f, "TOPLAM_KDV_KPB"));
+        Assert.Equal(331m, Lit(f, "TOPLAM_GENEL_KPB"));
+        // Başlık döviz toplamları = satır başına 4 haneye yuvarlanmış değerlerin toplamı
+        Assert.Equal(6.1239m, Lit(f, "TOPLAM_ALT_DVZ"));
+        Assert.Equal(0.6328m, Lit(f, "TOPLAM_KDV_DVZ"));
+        Assert.Equal(6.7567m, Lit(f, "TOPLAM_GENEL_DVZ"));
+        Assert.Equal("TEST-STOK,TEST-STOK,TEST-STOK", Lit(f, "ACIKLAMA"));
+        Assert.Equal("11111111111", Lit(f, "VERGI_NO")); // VKN yoksa TCKN
+        Assert.Equal("TEST CARI", Lit(f, "ADI_SOYADI"));
+        Assert.Equal(1, Lit(f, "EFATURA_DURUM"));
+    }
+
+    [Fact]
+    public void SatirDovizDegerleriYuvarlanmaz()
+    {
+        var hr1 = Golden16028().RowsOf("FATURAHR").First();
+        // WOLVOX DOUBLE saklıyor; decimal hesapla 15. hanede fark olabilir → 12 hane karşılaştır.
+        Assert.Equal(2.041278738653m, Math.Round((decimal)Lit(hr1, "DVZ_FIYATI")!, 12));
+        Assert.Equal(2.061691526040m, Math.Round((decimal)Lit(hr1, "DVZ_KDVLI_TUTAR")!, 12));
+        Assert.Equal("V01", Lit(hr1, "BIRIMLER"));
+    }
+
+    [Fact]
+    public void BaglantiDegerleriFaturaIdsindenTuretilir()
+    {
+        var plan = Golden16028();
+        var sh = plan.RowsOf("STOKHR").First();
+        Assert.Equal("FT_16028", Assert.IsType<DerivedValue>(sh.Columns["ENTEGRASYON"]).Compute(16028));
+        var ch = plan.RowsOf("CARIHR").Single();
+        Assert.Equal("FTO_16028", Assert.IsType<DerivedValue>(ch.Columns["ENTEGRASYON"]).Compute(16028));
+        Assert.Equal(331m, Lit(ch, "KPB_BTUT"));
+        Assert.Equal(6.7567m, Lit(ch, "DVZ_BTUT"));
+        Assert.Equal(9, Lit(ch, "ISLEM_TURU"));
+    }
+
+    [Fact]
+    public void TriggerKolonlariPlandaYok()
+    {
+        var plan = Golden16028();
+        Assert.All(plan.RowsOf("STOKHR"), r => Assert.DoesNotContain("KPB_CMIK_M", r.Columns.Keys));
+        Assert.DoesNotContain("DVZ_BTUT2", plan.RowsOf("CARIHR").Single().Columns.Keys);
+    }
+
+    private static WritePlan Build(Wolvox.Invoice.Core.Invoice.InvoiceRequest req, bool tracking = true, string? cash = null) =>
+        InvoicePlanBuilder.Build(new InvoicePlanBuilder.Input(
+            req, InvoiceCalculator.Calculate(req), TestCari, Stocks, Settings, SfCounter, Usd, At, "uzak", tracking, cash));
+
+    /// <summary>Referans 16030: kapalı fatura → CARIHR tahsilat (FTK_, ISLEM_TURU=3, KPB_ATUT) + KASAHR (KPB_GLTUT, BLCHKODU).</summary>
+    [Fact]
+    public void KapaliFatura_TahsilatVeKasaHareketi()
+    {
+        var req = Request("CLOSED-1", Item(qty: 3, price: 33.335m, vat: 10));
+        req.Invoice.Closed = true;
+        var plan = Build(req, tracking: false, cash: "PRODOS");
+
+        var chs = plan.RowsOf("CARIHR").ToList();
+        Assert.Equal(2, chs.Count);
+        var tahsilat = chs[1];
+        Assert.Equal("FTK_16030", Assert.IsType<DerivedValue>(tahsilat.Columns["ENTEGRASYON"]).Compute(16030));
+        Assert.Equal(3, Lit(tahsilat, "ISLEM_TURU"));
+        Assert.Equal(110.0055m, Lit(tahsilat, "KPB_ATUT"));
+        Assert.Equal("PRODOS", Lit(tahsilat, "KASA_ADI"));
+
+        var kasa = Assert.Single(plan.RowsOf("KASAHR"));
+        Assert.Equal(110.0055m, Lit(kasa, "KPB_GLTUT"));
+        Assert.Equal(27015L, Assert.IsType<DerivedValue>(kasa.Columns["BLCHKODU"]).Compute(27015));
+        Assert.Contains(plan.Generators, g => g.Generator == "KASAHR_GEN");
+        Assert.Equal(2, plan.Generators.Count(g => g.Generator == "CARIHR_GEN"));
+    }
+
+    /// <summary>Referans 16032: dövizli kapalı fatura → tahsilat/kasa DVZ = round4(120 / 49.0013) = 2.4489.</summary>
+    [Fact]
+    public void DovizliKapaliFatura_TahsilatDovizTutari()
+    {
+        var req = Request("CLOSED-USD", Item(price: 100, vat: 20));
+        req.Invoice.Closed = true;
+        var plan = InvoicePlanBuilder.Build(new InvoicePlanBuilder.Input(
+            req, InvoiceCalculator.Calculate(req), TestCari, Stocks, Settings, SfCounter,
+            new ExchangeRate("$", 48.9131m, 49.0013m, At), At, "uzak", true, "PRODOS"));
+        var tahsilat = plan.RowsOf("CARIHR").ElementAt(1);
+        Assert.Equal(2.4489m, Lit(tahsilat, "DVZ_ATUT"));
+        Assert.Equal("$", Lit(tahsilat, "DOVIZ_BIRIMI"));
+        Assert.Equal(2.4489m, Lit(plan.RowsOf("KASAHR").Single(), "DVZ_GLTUT"));
+    }
+
+    [Fact]
+    public void KapaliFaturaKasaAdiOlmadanUretilmez()
+    {
+        var req = Request("CLOSED-2");
+        req.Invoice.Closed = true;
+        Assert.Throws<InvalidOperationException>(() => Build(req));
+    }
+
+    /// <summary>Referans 16030: dövizsiz fatura → DOVIZ_KULLAN=0, döviz alanları yok, FATURA_KUR yine yazılır.</summary>
+    [Fact]
+    public void DovizsizFatura_DovizAlanlariYazilmaz()
+    {
+        var plan = Build(Request("TL-1"), tracking: false);
+        var f = plan.RowsOf("FATURA").Single();
+        Assert.Equal(0, Lit(f, "DOVIZ_KULLAN"));
+        Assert.Null(Lit(f, "TOPLAM_GENEL_DVZ"));
+        Assert.DoesNotContain("DVZ_FIYATI", plan.RowsOf("FATURAHR").Single().Columns.Keys);
+        Assert.DoesNotContain("DOVIZ_KULLAN", plan.RowsOf("STOKHR").Single().Columns.Keys);
+        Assert.Single(plan.RowsOf("FATURA_KUR"));
+    }
+
+    /// <summary>Referans 16031: %10 fatura iskontosu → cari iskontosu alanları; senaryo TICARI=2; harcama birimi VKN.</summary>
+    [Fact]
+    public void FaturaIskontosu_CariIskontosuAlanlarina_SenaryoVeHarcamaBirimi()
+    {
+        var req = Request("DISC-1", Item(price: 100, vat: 20));
+        req.Invoice.DiscountRate = 10;
+        req.Invoice.Scenario = "TICARI";
+        req.Invoice.SpendingUnitTaxNumber = ValidVkn;
+        var plan = Build(req);
+
+        var f = plan.RowsOf("FATURA").Single();
+        Assert.Equal(1, Lit(f, "ISK_KUL_CARI"));
+        Assert.Equal(10m, Lit(f, "ISK_ORAN_CARI"));
+        Assert.Equal(10m, Lit(f, "ISK_TUTAR_CARI"));
+        Assert.Equal(10m, Lit(f, "TOPLAM_ISK_STOK"));
+        Assert.Equal(10m, Lit(f, "TOPLAM_ISK_YUZDESI"));
+        Assert.Equal(90m, Lit(f, "TOPLAM_ARA_KPB"));
+        Assert.Equal(108m, Lit(f, "TOPLAM_GENEL_KPB"));
+        Assert.Equal(2, Lit(f, "EFATURA_SENARYO"));
+        Assert.Equal(ValidVkn, Lit(f, "EFATURA_HBIRIMI_VERGINO"));
+
+        var hr = plan.RowsOf("FATURAHR").Single();
+        Assert.Equal(10m, Lit(hr, "ISK_TUTAR_CARI"));
+        Assert.Equal(90m, Lit(hr, "ISK_SNTUTAR_CARI"));
+        Assert.DoesNotContain("ISK_TUTAR_1", hr.Columns.Keys);
+    }
+
+    [Fact]
+    public void FaturaNotuAciklama2AlaninaYazilir()
+    {
+        var req = Request("NOTE-1");
+        req.Invoice.Description = "X CARİNİN ALDIĞI ÜRÜNLERE İSTİNADEN DÜZENLENMİŞTİR.";
+        var f = Build(req).RowsOf("FATURA").Single();
+        Assert.Equal("X CARİNİN ALDIĞI ÜRÜNLERE İSTİNADEN DÜZENLENMİŞTİR.", Lit(f, "ACIKLAMA_2"));
+        Assert.Equal("TEST-STOK", Lit(f, "ACIKLAMA")); // otomatik açıklama korunur
+    }
+
+    [Fact]
+    public void KurYoksaDovizAlanlariYazilmazVeUyariVerilir()
+    {
+        var plan = Golden16028(useRate: false);
+        Assert.Empty(plan.RowsOf("FATURA_KUR"));
+        Assert.DoesNotContain("DVZ_FIYATI", plan.RowsOf("FATURAHR").First().Columns.Keys);
+        Assert.Contains(plan.Warnings, w => w.Contains("kuru bulunamadı"));
+    }
+}

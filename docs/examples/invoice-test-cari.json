@@ -1,0 +1,20 @@
+{
+  "external_id": "PRODOS-TEST-0002",
+  "customer": {
+    "code": "PBE1624",
+    "name": "TEST CARI"
+  },
+  "invoice": {
+    "type": "SALE",
+    "currency": "TRY",
+    "description": "Entegrasyon DRY_RUN testi"
+  },
+  "items": [
+    { "stock_code": "ST06042", "description": "TEST-STOK", "quantity": 1, "unit": "ADET", "unit_price": 100.00, "vat_rate": 1,  "discount_rate": 0 },
+    { "stock_code": "ST06042", "description": "TEST-STOK", "quantity": 1, "unit": "ADET", "unit_price": 100.00, "vat_rate": 10, "discount_rate": 0 },
+    { "stock_code": "ST06042", "description": "TEST-STOK", "quantity": 2, "unit": "ADET", "unit_price": 50.00,  "vat_rate": 20, "discount_rate": 5 }
+  ],
+  "totals": {
+    "grand_total": 325.00
+  }
+}

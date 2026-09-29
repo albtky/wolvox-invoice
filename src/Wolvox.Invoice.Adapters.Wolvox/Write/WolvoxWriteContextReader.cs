@@ -1,0 +1,138 @@
+using FirebirdSql.Data.FirebirdClient;
+using static Wolvox.Invoice.Adapters.Wolvox.WolvoxReadOnlyDb;
+
+namespace Wolvox.Invoice.Adapters.Wolvox.Write;
+
+/// <summary>Plan için gereken ayar, sayaç, kur ve ana veri detaylarını READ ONLY transaction ile okur.</summary>
+public sealed class WolvoxWriteContextReader(WolvoxReadOnlyDb db)
+{
+    public Task<WolvoxSettings> ReadSettingsAsync(CancellationToken ct = default) =>
+        db.QueryAsync("""
+            SELECT FIRST 1 SF_KDV_ORANI, DEPO_ADI, FT_CARIHRK_ISLE, FT_STOKHRK_ISLE, SF_KPBDVZ_CR,
+                   SF_OTO_ACIKLAMA, SF_OTO_ACIKLAMA_ADET, PARA_HASSASIYETI, DOVIZ_HASSASIYET
+            FROM AYAR
+            """, null, async r =>
+        {
+            if (!await r.ReadAsync(ct)) throw new InvalidOperationException("AYAR satırı yok.");
+            return new WolvoxSettings(
+                GetDecimalFromDouble(r, 0) ?? 20m,
+                GetString(r, 1),
+                (GetInt(r, 2) ?? 1) == 1,
+                (GetInt(r, 3) ?? 1) == 1,
+                GetInt(r, 4) ?? 1,
+                (GetInt(r, 5) ?? 0) == 1,
+                GetInt(r, 6) ?? 10,
+                GetInt(r, 7) ?? 2,
+                GetInt(r, 8) ?? 4);
+        }, ct);
+
+    public Task<InvoiceCounter> ReadCounterAsync(long counterId, CancellationToken ct = default) =>
+        db.QueryAsync("""
+            SELECT BLKODU, SAYACTIPI, BASAMAK_SAYISI, BASINA_EKLE, SONUNA_EKLE, FATURA_SERI
+            FROM FATURAFISSAYAC WHERE BLKODU = @id
+            """, p => p.Add("@id", counterId), async r =>
+        {
+            if (!await r.ReadAsync(ct)) throw new InvalidOperationException($"FATURAFISSAYAC {counterId} bulunamadı.");
+            return new InvoiceCounter(r.GetInt64(0), GetString(r, 1) ?? "", GetInt(r, 2) ?? 0,
+                GetString(r, 3), GetString(r, 4), GetString(r, 5));
+        }, ct);
+
+    /// <summary>Verilen anda geçerli son kur (DOVIZ_HAREKET, TARIHI &lt;= an).</summary>
+    public Task<ExchangeRate?> ReadRateAsync(string symbol, DateTime at, CancellationToken ct = default) =>
+        db.QueryAsync("""
+            SELECT FIRST 1 DOVIZ_BIRIMI, ALIS_FIYATI, SATIS_FIYATI, TARIHI
+            FROM DOVIZ_HAREKET WHERE DOVIZ_BIRIMI = @s AND TARIHI <= @t
+            ORDER BY TARIHI DESC, BLKODU DESC
+            """, p => { p.Add("@s", symbol); p.Add("@t", at); }, async r =>
+        {
+            if (!await r.ReadAsync(ct)) return (ExchangeRate?)null;
+            return new ExchangeRate(GetString(r, 0) ?? symbol,
+                GetDecimalFromDouble(r, 1) ?? 0, GetDecimalFromDouble(r, 2) ?? 0, r.GetDateTime(3));
+        }, ct);
+
+    public Task<CustomerDetails> ReadCustomerAsync(long id, CancellationToken ct = default) =>
+        db.QueryAsync("""
+            SELECT BLKODU, CARIKODU, TICARI_UNVANI, ADI, SOYADI, VERGI_NO, TC_KIMLIK_NO, VERGI_DAIRESI,
+                   TEL1, ADRESI_1, ILI_1, ILCESI_1, ULKESI_1, E_MAIL,
+                   DOVIZ_KULLAN, DOVIZ_BIRIMI, STOK_FIYATI,
+                   EFATURA_KULLAN, EFATURA_SENARYO, EFATURA_GONDTIPI, EFATURA_HESAP
+            FROM CARI WHERE BLKODU = @id
+            """, p => p.Add("@id", id), async r =>
+        {
+            if (!await r.ReadAsync(ct)) throw new InvalidOperationException($"CARI {id} bulunamadı.");
+            return new CustomerDetails(
+                r.GetInt64(0), GetString(r, 1) ?? "", GetString(r, 2), GetString(r, 3), GetString(r, 4),
+                NullIfEmpty(GetString(r, 5)), NullIfEmpty(GetString(r, 6)), GetString(r, 7),
+                GetString(r, 8), GetString(r, 9), GetString(r, 10), GetString(r, 11), GetString(r, 12), GetString(r, 13),
+                (GetInt(r, 14) ?? 0) == 1, GetString(r, 15), GetInt(r, 16),
+                GetInt(r, 17), GetInt(r, 18), GetInt(r, 19), GetInt(r, 20));
+        }, ct);
+
+    public async Task<IReadOnlyDictionary<string, StockDetails>> ReadStocksAsync(IReadOnlyCollection<string> codes, CancellationToken ct = default)
+    {
+        var result = new Dictionary<string, StockDetails>(StringComparer.Ordinal);
+        foreach (var batch in codes.Distinct(StringComparer.Ordinal).Chunk(200))
+        {
+            var names = batch.Select((_, i) => $"@c{i}").ToArray();
+            await db.QueryAsync(
+                $"SELECT BLKODU, STOKKODU, STOK_ADI, BIRIMI, DEPO_ADI, DOVIZ_KULLAN, DOVIZ_BIRIMI, BIRIMLER FROM STOK WHERE STOKKODU IN ({string.Join(", ", names)})",
+                p => { for (var i = 0; i < batch.Length; i++) p.Add(names[i], batch[i]); }, async r =>
+                {
+                    while (await r.ReadAsync(ct))
+                    {
+                        var code = GetString(r, 1) ?? "";
+                        var units = r.IsDBNull(7) ? null
+                            : r.GetValue(7) is byte[] b ? System.Text.Encoding.GetEncoding(1254).GetString(b) : r.GetValue(7).ToString();
+                        result[code] = new StockDetails(r.GetInt64(0), code, GetString(r, 2) ?? "", GetString(r, 3),
+                            GetString(r, 4), (GetInt(r, 5) ?? 0) == 1, GetString(r, 6), units);
+                    }
+                    return 0;
+                }, ct);
+        }
+        return result;
+    }
+
+    private static string? NullIfEmpty(string? s) => string.IsNullOrWhiteSpace(s) ? null : s;
+}
+
+/// <summary>WOLVOX'un kendi kaydettiği bir faturanın tüm ilgili satırlarını okur (referans karşılaştırması için).</summary>
+public sealed class GoldenInvoiceReader(WolvoxReadOnlyDb db)
+{
+    public sealed record GoldenInvoice(long Id, Dictionary<string, List<Dictionary<string, object?>>> Tables);
+
+    public async Task<GoldenInvoice> ReadAsync(long faturaId, CancellationToken ct = default)
+    {
+        var tables = new Dictionary<string, List<Dictionary<string, object?>>>
+        {
+            ["FATURA"] = await Rows("SELECT * FROM FATURA WHERE BLKODU = @v", faturaId, ct),
+            ["FATURAHR"] = await Rows("SELECT * FROM FATURAHR WHERE BLFTKODU = @v ORDER BY SIRA_NO, BLKODU", faturaId, ct),
+            ["FATURA_KDV"] = await Rows("SELECT * FROM FATURA_KDV WHERE BLFTKODU = @v ORDER BY KDV_ORANI, BLKODU", faturaId, ct),
+            ["FATURA_KUR"] = await Rows("SELECT * FROM FATURA_KUR WHERE BLFTKODU = @v ORDER BY BLKODU", faturaId, ct),
+            ["STOKHR"] = await Rows("SELECT * FROM STOKHR WHERE ENTEGRASYON = @v ORDER BY BLFHKODU, BLKODU", $"FT_{faturaId}", ct),
+            // borç (FTO_) önce, kapalı faturada tahsilat (FTK_) sonra
+            ["CARIHR"] = await Rows("""
+                SELECT * FROM CARIHR WHERE ENTEGRASYON IN ('FTO_' || CAST(@v AS VARCHAR(20)), 'FTK_' || CAST(@v AS VARCHAR(20)))
+                ORDER BY IIF(ENTEGRASYON STARTING WITH 'FTO_', 0, 1), BLKODU
+                """, faturaId.ToString(), ct),
+            ["KASAHR"] = await Rows("""
+                SELECT * FROM KASAHR WHERE BLCHKODU IN (SELECT BLKODU FROM CARIHR WHERE ENTEGRASYON = 'FTK_' || CAST(@v AS VARCHAR(20)))
+                ORDER BY BLKODU
+                """, faturaId.ToString(), ct),
+        };
+        if (tables["FATURA"].Count == 0) throw new InvalidOperationException($"FATURA {faturaId} bulunamadı.");
+        return new GoldenInvoice(faturaId, tables);
+    }
+
+    private Task<List<Dictionary<string, object?>>> Rows(string sql, object value, CancellationToken ct) =>
+        db.QueryAsync(sql, p => p.Add("@v", value), async r =>
+        {
+            var list = new List<Dictionary<string, object?>>();
+            while (await r.ReadAsync(ct))
+            {
+                var row = new Dictionary<string, object?>(StringComparer.Ordinal);
+                for (var i = 0; i < r.FieldCount; i++) row[r.GetName(i).Trim()] = r.IsDBNull(i) ? null : r.GetValue(i);
+                list.Add(row);
+            }
+            return list;
+        }, ct);
+}

@@ -1,0 +1,368 @@
+using Wolvox.Invoice.Core.Invoice;
+
+namespace Wolvox.Invoice.Adapters.Wolvox.Write;
+
+/// <summary>
+/// Normalize fatura + WOLVOX ana verisinden, WOLVOX arayüzünün bir satış faturasını ilk kaydında yazdığı
+/// satırların planını üretir. Kurallar docs/wolvox-invoice-write-model.md ve referans fatura 16028'den çıkarıldı.
+/// Saf fonksiyondur: DB'ye erişmez.
+///
+/// Doğrulanmamış / bilinçli olarak yazılmayanlar:
+///   - FATURAHR.BIRIMLER (BLOB) STOK.BIRIMLER'den kopyalanıyor varsayımı (16028'de 'V01' ile eşleşti)
+///   - STOKHR.*_M ve CARIHR.*2 kolonları trigger'lar tarafından dolduruluyor (STOKHR_ONINSERT, CARIHRK_ONINSERT)
+///   - Döviz takibi kapalı cari (TL-only) yolu referans faturayla doğrulanmadı
+///   - İskonto kolonlarının döviz karşılıklarının yuvarlaması doğrulanmadı
+/// </summary>
+public static class InvoicePlanBuilder
+{
+    public const string InvoiceAlias = "FATURA#1";
+    public const string CounterAlias = "SAYAC";
+
+    public sealed record Input(
+        InvoiceRequest Request,
+        CalculatedInvoice Calc,
+        CustomerDetails Customer,
+        IReadOnlyDictionary<string, StockDetails> Stocks,
+        WolvoxSettings Settings,
+        InvoiceCounter Counter,
+        ExchangeRate? Rate,
+        DateTime InvoiceTime,
+        string User,
+        bool CurrencyTracking = true,   // false: dövizsiz fatura (DOVIZ_KULLAN=0, döviz alanları yazılmaz)
+        string? CashName = null);       // kapalı fatura kasası (KASA_ADI)
+
+    public static WritePlan Build(Input input)
+    {
+        var (req, calc, cust, stocks, settings, counter, kur, time, user, wantTracking, cashName) = input;
+        var plan = new WritePlan();
+        var timeSec = new DateTime(time.Year, time.Month, time.Day, time.Hour, time.Minute, time.Second);
+        var day = time.Date;
+
+        // Döviz alanları yalnızca takip açıksa yazılır; FATURA_KUR ise kur varsa her durumda (16028, 16030).
+        var tracking = wantTracking && cust.CurrencyTracking;
+        var rate = tracking ? kur : null;
+        if (tracking && kur is null)
+            plan.Warnings.Add($"Carinin döviz birimi '{cust.CurrencySymbol}' için DOVIZ_HAREKET kuru bulunamadı; döviz alanları boş.");
+        if (!tracking)
+            plan.Warnings.Add("Dövizsiz fatura: döviz alanları yazılmadı (WOLVOX arayüzü bu durumda tutarsız kalıntı değerler bırakıyor, taklit edilmedi).");
+        if (req.Invoice.Closed && string.IsNullOrWhiteSpace(cashName))
+            throw new InvalidOperationException("Kapalı fatura için kasa adı (WOLVOX_CASH_NAME) gerekli.");
+        if (calc.Precision != settings.MoneyPrecision)
+            plan.Warnings.Add($"Tutarlar {calc.Precision} haneyle hesaplandı, AYAR.PARA_HASSASIYETI={settings.MoneyPrecision}.");
+
+        decimal? Dvz(decimal kpb) => rate is null ? null : kpb / rate.Sell;
+        decimal? Dvz4(decimal kpb) => rate is null ? null : Round(kpb / rate.Sell, settings.CurrencyPrecision);
+
+        // ---- generator değerleri ----
+        var faturaId = plan.Generator("FATURA_GEN", InvoiceAlias);
+        plan.Generator(counter.GeneratorName, CounterAlias);
+        var faturaNo = new DerivedValue($"'{counter.Prefix}' || LPAD({CounterAlias}, {counter.Digits}, '0'){(counter.Suffix is null ? "" : $" || '{counter.Suffix}'")}",
+            CounterAlias, v => counter.Format(v));
+        var refFatura = new DerivedValue(InvoiceAlias, InvoiceAlias, v => v);
+
+        // ACIKLAMA: AYAR.SF_OTO_ACIKLAMA ile stok adlarından; fatura notu ayrı alanda (ACIKLAMA_2, 16030)
+        var description = settings.AutoDescription
+            ? string.Join(",", req.Items.Take(settings.AutoDescriptionMaxLines).Select(i => stocks[i.StockCode.Trim()].Name))
+            : null;
+        var note = string.IsNullOrWhiteSpace(req.Invoice.Description) ? null : req.Invoice.Description!.Trim();
+
+        // ---- başlık döviz toplamları (16028 + 16029 ile doğrulandı) ----
+        //   ALT = Σ satır brütü/kur (satır başına 4 hane), ISK = Σ iskonto/kur (yuvarlanmaz),
+        //   ARA = ALT − ISK, KDV = Σ satır KDV'si/kur (satır başına 4 hane), GENEL = ARA + KDV
+        var lineDiscountTotal = calc.Lines.Sum(l => l.LineDiscount);
+        var invoiceDiscountTotal = calc.Lines.Sum(l => l.InvoiceDiscount);
+        decimal? altDvz = null, iskDvz = null, araDvz = null, kdvDvz = null;
+        if (rate is not null)
+        {
+            altDvz = calc.Lines.Sum(l => Dvz4(l.Gross)!.Value);
+            iskDvz = calc.DiscountTotal / rate.Sell;
+            araDvz = altDvz - iskDvz;
+            kdvDvz = calc.Lines.Sum(l => Dvz4(l.Vat)!.Value);
+        }
+        var genelDvz = araDvz + kdvDvz;
+
+        // ---- FATURA ----
+        var f = plan.Add("FATURA", InvoiceAlias)
+            .Set("BLKODU", faturaId)
+            .Set("FATURA_DURUMU", 1)                       // satış
+            .Set("FATURA_TIPI", 1)
+            .Set("BLCRKODU", cust.Id)
+            .Set("CARIKODU", cust.Code)
+            .Set("TICARI_UNVANI", cust.TradeName)
+            .Set("ADI_SOYADI", JoinName(cust.FirstName, cust.LastName))
+            .Set("VERGI_NO", cust.TaxNumber ?? cust.TcNumber)
+            .Set("VERGI_DAIRESI", cust.TaxOffice)
+            .Set("TEL1", cust.Phone)
+            .Set("ADRESI", cust.Address)
+            .Set("ILI", cust.City)
+            .Set("ILCESI", cust.District)
+            .Set("ULKESI", cust.Country)
+            .Set("E_MAIL", cust.Email)
+            .Set("KUL_STOK_FIYATI", cust.PriceList)
+            .Set("FATURA_NO", faturaNo)
+            .Set("FATURA_SERI", counter.Series)
+            .Set("BLSAYACKODU", counter.Id)
+            .Set("TARIHI", time)
+            .Set("VADESI", day)
+            .Set("KAYIT_TARIHI", time)
+            .Set("KAYDEDEN", user)
+            .Set("ACIKLAMA", description)
+            .Set("ACIKLAMA_2", note)
+            .Set("KDV_ORANI", settings.DefaultVatRate)
+            .Set("CARIHRK_ISLE", settings.PostCustomerMovement ? 1 : 0)
+            .Set("STOKHRK_ISLE", settings.PostStockMovement ? 1 : 0)
+            .Set("DOVIZ_KULLAN", tracking ? 1 : 0)
+            .Set("DOVIZ_BIRIMI", tracking ? cust.CurrencySymbol : null)
+            .Set("KPBDVZ_CARI", settings.CustomerCurrencyMode)
+            .Set("TOPLAM_ALT_KPB", calc.Subtotal)
+            .Set("TOPLAM_ISK_KPB", calc.DiscountTotal)
+            .Set("TOPLAM_ARA_KPB", calc.NetTotal)
+            .Set("TOPLAM_KDV_KPB", calc.VatTotal)
+            .Set("HESAPLANAN_KDV_KPB", calc.VatTotal)
+            .Set("TOPLAM_GENEL_KPB", calc.GrandTotal)
+            .Set("MIKTAR1_TOPLAM", calc.Lines.Sum(l => l.Quantity))
+            .Set("MIKTAR2_TOPLAM", calc.Lines.Sum(l => l.Quantity))
+            .Set("TOPLAM_ALT_DVZ", altDvz)
+            .Set("TOPLAM_ISK_DVZ", iskDvz)
+            .Set("TOPLAM_ARA_DVZ", araDvz)
+            .Set("TOPLAM_KDV_DVZ", kdvDvz)
+            .Set("HESAPLANAN_KDV_DVZ", kdvDvz)
+            .Set("TOPLAM_GENEL_DVZ", genelDvz)
+            // e-belge: gönderimi WOLVOX yapar; biz "gönderilecek" durumunda bırakırız
+            .Set("EFATURA_DURUM", 1)
+            .Set("EFATURA_TURU", cust.EInvoiceUsage)
+            .Set("EFATURA_TIPI", "SATIS")
+            .Set("EFATURA_SENARYO", req.Invoice.Scenario switch { "TEMEL" => 1, "TICARI" => 2, _ => cust.EInvoiceScenario })
+            .Set("EFATURA_HBIRIMI_VERGINO", string.IsNullOrWhiteSpace(req.Invoice.SpendingUnitTaxNumber) ? null : req.Invoice.SpendingUnitTaxNumber.Trim())
+            .Set("EFATURA_GONDTIPI", cust.EInvoiceSendType)
+            .Set("EFATURA_HESAP", cust.EInvoiceAccount);
+
+        // Satır iskontosu = hareket iskontosu 1 (16029): FATURA'da toplamı ve ISK_KUL_1 bayrağı
+        if (calc.DiscountTotal != 0)
+        {
+            f.Set("TOPLAM_ISK_STOK", calc.DiscountTotal)
+             .Set("TOPLAM_ISK_STOK_DVZ", iskDvz)
+             .Set("TOPLAM_ISK_YUZDESI", calc.Subtotal == 0 ? 0 : Round(calc.DiscountTotal / calc.Subtotal * 100m, 2));
+        }
+        if (lineDiscountTotal != 0)
+            f.Set("ISK_KUL_1", 1).Set("ISK_TUTAR_1", lineDiscountTotal).Set("ISK_TUTAR_1_DVZ", Dvz(lineDiscountTotal));
+        // Fatura yüzde iskontosu = cari iskontosu (16031)
+        if (invoiceDiscountTotal != 0)
+            f.Set("ISK_KUL_CARI", 1).Set("ISK_ORAN_CARI", req.Invoice.DiscountRate)
+             .Set("ISK_TUTAR_CARI", invoiceDiscountTotal).Set("ISK_TUTAR_CARI_DVZ", Dvz(invoiceDiscountTotal));
+
+        // ---- FATURAHR ----
+        var hrAliases = new List<string>();
+        foreach (var l in calc.Lines)
+        {
+            var item = req.Items[l.LineNo - 1];
+            var st = stocks[item.StockCode.Trim()];
+            var alias = $"FATURAHR#{l.LineNo}";
+            hrAliases.Add(alias);
+            var unit = st.Unit ?? item.Unit;
+            var netUnit = l.Quantity == 0 ? 0 : l.Net / l.Quantity;
+
+            var hr = plan.Add("FATURAHR", alias)
+                .Set("BLKODU", plan.Generator("FATURAHR_GEN", alias))
+                .Set("BLFTKODU", refFatura)
+                .Set("SIRA_NO", l.LineNo)
+                .Set("BLSTKODU", st.Id)
+                .Set("STOKKODU", st.Code)
+                .Set("STOK_ADI", st.Name)
+                .Set("BIRIMI", unit)
+                .Set("BIRIMI_2", unit)
+                .Set("BIRIM_CARPANI", 1m)
+                .Set("BIRIMLER", st.UnitsBlob)
+                .Set("MIKTARI", l.Quantity)
+                .Set("MIKTARI_2", l.Quantity)
+                .Set("KDV_ORANI", l.VatRate)
+                .Set("DEPO_ADI", st.Depot ?? settings.DefaultDepot)
+                .Set("KPB_FIYATI", l.UnitPrice)
+                .Set("KPB_FIYATI_2", l.UnitPrice)
+                .Set("KPB_KDV_HARICFY", l.UnitPrice)
+                .Set("KPB_IND_FIYAT", netUnit)
+                .Set("KPB_ARA_TUTAR", l.Gross)
+                .Set("KPB_IND_TUTAR", l.Net)
+                .Set("KPB_TOPLAM_TUTAR", l.Net)
+                .Set("KPB_KDVLI_TUTAR", l.Total)
+                .Set("ISK_SNTUTAR_PRM", l.Net)
+                .Set("KPBDVZ", 1);
+
+            // Hareket iskontosu 1: faturada herhangi bir satırda varsa tüm satırlara ISK_SNTUTAR_1 yazılıyor (16029)
+            if (lineDiscountTotal != 0)
+            {
+                var afterDisc1 = l.Gross - l.LineDiscount;
+                hr.Set("ISK_SNTUTAR_1", afterDisc1).Set("ISK_SNTUTAR_1_DVZ", Dvz(afterDisc1));
+                if (l.LineDiscount != 0)
+                    hr.Set("ISK_ORAN_1", l.DiscountRate).Set("ISK_TUTAR_1", l.LineDiscount).Set("ISK_TUTAR_1_DVZ", Dvz(l.LineDiscount));
+            }
+            if (invoiceDiscountTotal != 0)
+                hr.Set("ISK_ORAN_CARI", req.Invoice.DiscountRate).Set("ISK_TUTAR_CARI", l.InvoiceDiscount).Set("ISK_SNTUTAR_CARI", l.Net)
+                  .Set("ISK_TUTAR_CARI_DVZ", Dvz(l.InvoiceDiscount)).Set("ISK_SNTUTAR_CARI_DVZ", Dvz(l.Net));
+
+            if (rate is not null)
+            {
+                var dvzNet = Dvz(l.Net)!.Value;
+                hr.Set("DOVIZ_BIRIMI", rate.Symbol)
+                  .Set("DOVIZ_ALIS", rate.Buy)
+                  .Set("DOVIZ_SATIS", rate.Sell)
+                  .Set("DVZ_FIYATI", Dvz(l.UnitPrice))
+                  .Set("DVZ_FIYATI_2", Dvz(l.UnitPrice))
+                  .Set("DVZ_KDV_HARICFY", Dvz(l.UnitPrice))
+                  .Set("DVZ_IND_FIYAT", Dvz(netUnit))
+                  .Set("DVZ_ARA_TUTAR", Dvz(l.Gross))
+                  .Set("DVZ_IND_TUTAR", dvzNet)
+                  .Set("DVZ_TOPLAM_TUTAR", dvzNet)
+                  .Set("DVZ_KDVLI_TUTAR", dvzNet * (1 + l.VatRate / 100m))
+                  .Set("ISK_SNTUTAR_PRM_DVZ", dvzNet);
+            }
+        }
+
+        // ---- FATURA_KDV (oran başına) ----
+        foreach (var g in calc.VatGroups)
+        {
+            var alias = $"FATURA_KDV#{g.Rate}";
+            plan.Add("FATURA_KDV", alias)
+                .Set("BLKODU", plan.Generator("FATURA_KDV_GEN", alias))
+                .Set("BLFTKODU", refFatura)
+                .Set("KDV_ORANI", g.Rate)
+                .Set("KDV_MATRAHI", g.Base)
+                .Set("KDV_TUTARI", g.Amount)
+                .Set("SON_KDV", g.Amount);
+        }
+
+        // ---- FATURA_KUR (kur varsa dövizsiz faturada da yazılıyor, 16030) ----
+        if (kur is not null)
+        {
+            plan.Add("FATURA_KUR", "FATURA_KUR#1")
+                .Set("BLKODU", plan.Generator("FATURA_KUR_GEN", "FATURA_KUR#1"))
+                .Set("BLFTKODU", refFatura)
+                .Set("DOVIZ_BIRIMI", kur.Symbol)
+                .Set("DOVIZ_ALIS", kur.Buy)
+                .Set("DOVIZ_SATIS", kur.Sell);
+        }
+
+        // ---- STOKHR (satır başına, çıkış) ----
+        if (settings.PostStockMovement)
+        {
+            foreach (var l in calc.Lines)
+            {
+                var item = req.Items[l.LineNo - 1];
+                var st = stocks[item.StockCode.Trim()];
+                var alias = $"STOKHR#{l.LineNo}";
+                var netUnit = l.Quantity == 0 ? 0 : l.Net / l.Quantity;
+                var sh = plan.Add("STOKHR", alias)
+                    .Set("BLKODU", plan.Generator("STOKHR_GEN", alias))
+                    .Set("BLSTKODU", st.Id)
+                    .Set("BLFHKODU", new DerivedValue(hrAliases[l.LineNo - 1], hrAliases[l.LineNo - 1], v => v))
+                    .Set("ENTEGRASYON", new DerivedValue($"'FT_' || {InvoiceAlias}", InvoiceAlias, v => $"FT_{v}"))
+                    .Set("EVRAK_NO", faturaNo)
+                    .Set("TARIHI", timeSec)
+                    .Set("KAYIT_TARIHI", timeSec)
+                    .Set("KAYDEDEN", user)
+                    .Set("ACIKLAMA", description)
+                    .Set("CARIKODU", cust.Code)
+                    .Set("DEPO_ADI", st.Depot ?? settings.DefaultDepot)
+                    .Set("MIKTARI", l.Quantity)
+                    .Set("MIKTAR_2", l.Quantity)
+                    .Set("BIRIM_2", st.Unit ?? item.Unit)
+                    .Set("KPB_FIYATI", netUnit)
+                    .Set("KPB_TUTARI", l.Net)
+                    .Set("KPB_CMIK", l.Quantity)       // çıkış miktarı (TUTAR_TURU boş = çıkış)
+                    .Set("KPB_CTUT", l.Net)
+                    .Set("MALIYETE_EKLE", 1)
+                    .Set("KPBDVZ", 1);
+                if (rate is not null)
+                {
+                    sh.Set("DOVIZ_KULLAN", 1)
+                      .Set("DOVIZ_BIRIMI", rate.Symbol)
+                      .Set("DOVIZ_ALIS", rate.Buy)
+                      .Set("DOVIZ_SATIS", rate.Sell)
+                      .Set("DOVIZ_FIYATI", Dvz(netUnit))
+                      .Set("DOVIZ_TUTARI", Dvz(l.Net));
+                }
+            }
+        }
+
+        // ---- CARIHR (borç) ----
+        if (settings.PostCustomerMovement)
+        {
+            var ch = plan.Add("CARIHR", "CARIHR#1")
+                .Set("BLKODU", plan.Generator("CARIHR_GEN", "CARIHR#1"))
+                .Set("BLCRKODU", cust.Id)
+                .Set("ENTEGRASYON", new DerivedValue($"'FTO_' || {InvoiceAlias}", InvoiceAlias, v => $"FTO_{v}"))
+                .Set("EVRAK_NO", faturaNo)
+                .Set("TARIHI", timeSec)
+                .Set("VADESI", day)
+                .Set("KAYIT_TARIHI", timeSec)
+                .Set("KAYDEDEN", user)
+                .Set("ACIKLAMA", description)
+                .Set("ISLEM_TURU", 9)
+                .Set("FATURA_DURUMU", 1)
+                .Set("KPB_BTUT", calc.GrandTotal)
+                .Set("KPBDVZ", 1);
+            if (rate is not null)
+            {
+                ch.Set("DOVIZ_KULLAN", 1)
+                  .Set("DOVIZ_BIRIMI", rate.Symbol)
+                  .Set("DOVIZ_ALIS", rate.Buy)
+                  .Set("DOVIZ_SATIS", rate.Sell)
+                  .Set("DVZ_BTUT", genelDvz);
+            }
+        }
+
+        // ---- Kapalı fatura: tahsilat (CARIHR alacak, FTK_) + kasa girişi (KASAHR), 16030 ile doğrulandı ----
+        if (req.Invoice.Closed)
+        {
+            const string tahsilatAlias = "CARIHR#TAHSILAT";
+            // Dövizli kapalı fatura (16032): tahsilat ve kasa tutarının dövizi = round4(genel toplam / satış kuru)
+            var tahsilatDvz = rate is null ? (decimal?)null : Round(calc.GrandTotal / rate.Sell, settings.CurrencyPrecision);
+            var th = plan.Add("CARIHR", tahsilatAlias)
+                .Set("BLKODU", plan.Generator("CARIHR_GEN", tahsilatAlias))
+                .Set("BLCRKODU", cust.Id)
+                .Set("ENTEGRASYON", new DerivedValue($"'FTK_' || {InvoiceAlias}", InvoiceAlias, v => $"FTK_{v}"))
+                .Set("EVRAK_NO", faturaNo)
+                .Set("TARIHI", time)                   // borç kaydından farklı olarak milisaniyeli
+                .Set("VADESI", day)
+                .Set("KAYIT_TARIHI", time)
+                .Set("KAYDEDEN", user)
+                .Set("ACIKLAMA", description)
+                .Set("KASA_ADI", cashName)
+                .Set("ISLEM_TURU", 3)                  // kasa tahsilatı
+                .Set("KPB_ATUT", calc.GrandTotal)      // alacak
+                .Set("KPBDVZ", 1);
+
+            var kh = plan.Add("KASAHR", "KASAHR#1")
+                .Set("BLKODU", plan.Generator("KASAHR_GEN", "KASAHR#1"))
+                .Set("BLCHKODU", new DerivedValue(tahsilatAlias, tahsilatAlias, v => v))
+                .Set("BLCRKODU", cust.Id)
+                .Set("KASA_ADI", cashName)
+                .Set("EVRAK_NO", faturaNo)
+                .Set("TARIHI", timeSec)
+                .Set("KAYIT_TARIHI", timeSec)
+                .Set("KAYDEDEN", user)
+                .Set("ACIKLAMA", description)
+                .Set("KPB_GLTUT", calc.GrandTotal)     // kasa girişi
+                .Set("KPBDVZ", 1);
+
+            if (rate is not null)
+            {
+                th.Set("DOVIZ_KULLAN", 1).Set("DOVIZ_BIRIMI", rate.Symbol).Set("DOVIZ_ALIS", rate.Buy).Set("DOVIZ_SATIS", rate.Sell)
+                  .Set("DVZ_ATUT", tahsilatDvz);
+                kh.Set("DOVIZ_KULLAN", 1).Set("DOVIZ_BIRIMI", rate.Symbol).Set("DOVIZ_ALIS", rate.Buy).Set("DOVIZ_SATIS", rate.Sell)
+                  .Set("DVZ_GLTUT", tahsilatDvz);
+            }
+        }
+
+        return plan;
+    }
+
+    private static decimal Round(decimal v, int digits) => Math.Round(v, digits, MidpointRounding.AwayFromZero);
+    private static decimal? Round(decimal? v, int digits) => v is null ? null : Round(v.Value, digits);
+
+    private static string? JoinName(string? first, string? last)
+    {
+        var s = string.Join(' ', new[] { first, last }.Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x!.Trim()));
+        return s.Length == 0 ? null : s;
+    }
+}

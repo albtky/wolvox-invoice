@@ -1,0 +1,50 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{27BCFD99-4E22-446D-AD74-B10EDF7CE2BF}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Wolvox.Invoice.Core", "src\Wolvox.Invoice.Core\Wolvox.Invoice.Core.csproj", "{52014216-6D66-4D16-A120-AE3422336B10}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Wolvox.Invoice.Adapters.Wolvox", "src\Wolvox.Invoice.Adapters.Wolvox\Wolvox.Invoice.Adapters.Wolvox.csproj", "{CDD5319D-A2BA-4A39-B456-49E3039EA141}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Wolvox.Invoice.Cli", "src\Wolvox.Invoice.Cli\Wolvox.Invoice.Cli.csproj", "{8C817177-5DF3-4DF0-98EB-0D87E1A805C2}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{DFEC17B7-EE30-4EA3-A3A5-ECCFFB36C0F7}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Wolvox.Invoice.Tests", "tests\Wolvox.Invoice.Tests\Wolvox.Invoice.Tests.csproj", "{53A0551F-333C-44EE-B590-24FB3180601C}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{52014216-6D66-4D16-A120-AE3422336B10}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{52014216-6D66-4D16-A120-AE3422336B10}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{52014216-6D66-4D16-A120-AE3422336B10}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{52014216-6D66-4D16-A120-AE3422336B10}.Release|Any CPU.Build.0 = Release|Any CPU
+		{CDD5319D-A2BA-4A39-B456-49E3039EA141}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{CDD5319D-A2BA-4A39-B456-49E3039EA141}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{CDD5319D-A2BA-4A39-B456-49E3039EA141}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{CDD5319D-A2BA-4A39-B456-49E3039EA141}.Release|Any CPU.Build.0 = Release|Any CPU
+		{8C817177-5DF3-4DF0-98EB-0D87E1A805C2}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{8C817177-5DF3-4DF0-98EB-0D87E1A805C2}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{8C817177-5DF3-4DF0-98EB-0D87E1A805C2}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{8C817177-5DF3-4DF0-98EB-0D87E1A805C2}.Release|Any CPU.Build.0 = Release|Any CPU
+		{53A0551F-333C-44EE-B590-24FB3180601C}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{53A0551F-333C-44EE-B590-24FB3180601C}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{53A0551F-333C-44EE-B590-24FB3180601C}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{53A0551F-333C-44EE-B590-24FB3180601C}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{52014216-6D66-4D16-A120-AE3422336B10} = {27BCFD99-4E22-446D-AD74-B10EDF7CE2BF}
+		{CDD5319D-A2BA-4A39-B456-49E3039EA141} = {27BCFD99-4E22-446D-AD74-B10EDF7CE2BF}
+		{8C817177-5DF3-4DF0-98EB-0D87E1A805C2} = {27BCFD99-4E22-446D-AD74-B10EDF7CE2BF}
+		{53A0551F-333C-44EE-B590-24FB3180601C} = {DFEC17B7-EE30-4EA3-A3A5-ECCFFB36C0F7}
+	EndGlobalSection
+EndGlobal
