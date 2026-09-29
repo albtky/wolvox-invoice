@@ -6,20 +6,23 @@ using Wolvox.Invoice.Core.Idempotency;
 using Wolvox.Invoice.Core.Invoice;
 using Wolvox.Invoice.Core.Processing;
 
-// WOLVOX entegrasyon CLI (salt okunur). WOLVOX'a yazma komutu yoktur.
-//   check-connection [--target test|prod]
-//   process <invoice.json> [--target test|prod]
+// WOLVOX entegrasyon CLI. Komutların tamamı salt okunurdur; tek istisna write-test:
+// yalnızca WEB test DB'sine, .env izinleri (WriteGuard) + --confirm <external_id> ile yazar.
 Console.OutputEncoding = Encoding.UTF8;
 
 if (args.Length == 0 || args[0] is "-h" or "--help")
 {
     Console.WriteLine("""
-        Kullanım:
-          check-connection [--target test|prod]     WOLVOX DB'ye salt okunur bağlantı testi
-          process <invoice.json> [--target test|prod]  Faturayı doğrula/eşleştir/hesapla (WOLVOX'a yazmaz)
-          plan <invoice.json> --counter <id> [--at <tarih>] [--user <ad>]   DRY_RUN yazma planı
-          compare-golden <invoice.json> --golden <FATURA.BLKODU>           Planı WOLVOX'un kestiği faturayla karşılaştır
-        Varsayılan target: test
+        Kullanım (varsayılan --target test):
+          check-connection                                  WOLVOX DB'ye salt okunur bağlantı testi
+          process <invoice.json>                            Doğrula/eşleştir/hesapla, external_id rezerve et (yazmaz)
+          plan <invoice.json> --counter <id> [--at <t>] [--user <ad>] [--cash <kasa>]   DRY_RUN yazma planı
+          compare-golden <invoice.json> --golden <BLKODU>   Planı WOLVOX'un kestiği faturayla karşılaştır
+          golden-request <BLKODU>                           WOLVOX faturasından eşdeğer istek üret (docs/diff/)
+          show-invoice <BLKODU>                             Faturanın dolu alanları
+          null-profile <yazılan> <referans>                 NULL ↔ 0 farkları
+          capture-defaults <BLKODU...>                      Varsayılan 0/'' profilini üret (config/)
+          write-test <invoice.json> --confirm <external_id> WEB test DB'sine TEK fatura yaz (izin gerekir)
         """);
     return 0;
 }
@@ -233,7 +236,6 @@ static async Task<(WritePlan Plan, InvoiceCounter Counter, ExchangeRate? Rate, s
     InvoiceRequest request, ProcessingResult processed, WolvoxReadOnlyDb db, IReadOnlyDictionary<string, string> env,
     string[] args, GoldenInvoiceReader.GoldenInvoice? golden)
 {
-    var reader = new WolvoxWriteContextReader(db);
     var goldenHead = golden?.Tables["FATURA"][0];
 
     var counterId = GetOption(args, "--counter") is { } c ? long.Parse(c)
@@ -247,27 +249,18 @@ static async Task<(WritePlan Plan, InvoiceCounter Counter, ExchangeRate? Rate, s
         ?? (goldenHead?["KAYDEDEN"] as string)?.Trim()
         ?? env.GetValueOrDefault("WOLVOX_WRITE_USER", "ENTEGRASYON");
 
-    var settings = await reader.ReadSettingsAsync();
-    var counter = await reader.ReadCounterAsync(counterId);
-    var customer = await reader.ReadCustomerAsync(processed.Customer!.Id);
-    var stocks = await reader.ReadStocksAsync(request.Items.Select(i => i.StockCode.Trim()).ToList());
-    var rate = customer.CurrencyTracking && !string.IsNullOrEmpty(customer.CurrencySymbol)
-        ? await reader.ReadRateAsync(customer.CurrencySymbol, at)
-        : null;
-
-    // Dövizli/dövizsiz: referansta faturanın kendisinden; aksi halde istekteki invoice.currency_tracking,
-    // o da yoksa .env WOLVOX_CURRENCY_TRACKING (cari|off, varsayılan cari)
+    // Dövizli/dövizsiz: referansta faturanın kendisinden; aksi halde istek → .env (ortak kural)
     var tracking = goldenHead is not null
         ? Convert.ToInt32(goldenHead["DOVIZ_KULLAN"] ?? 0) == 1
-        : request.Invoice.CurrencyTracking
-          ?? !string.Equals(env.GetValueOrDefault("WOLVOX_CURRENCY_TRACKING", "cari"), "off", StringComparison.OrdinalIgnoreCase);
+        : InvoiceWriteService.ResolveCurrencyTracking(request, env);
     var cash = GetOption(args, "--cash")
         ?? (golden?.Tables["CARIHR"].FirstOrDefault(r => (r["ENTEGRASYON"] as string)?.StartsWith("FTK_") == true)?["KASA_ADI"] as string)?.Trim()
         ?? env.GetValueOrDefault("WOLVOX_CASH_NAME");
 
-    var plan = InvoicePlanBuilder.Build(new InvoicePlanBuilder.Input(
-        request, processed.Calculation!, customer, stocks, settings, counter, rate, at, user, tracking, cash));
-    return (plan, counter, rate, user);
+    // Plan kurma API ile aynı servisten
+    var built = await new InvoiceWriteService(db).BuildPlanAsync(
+        request, processed.Calculation!, processed.Customer!.Id, new PlanParameters(counterId, at, user, tracking, cash));
+    return (built.Plan, built.Counter, built.Rate, user);
 }
 
 // WEB test DB'sine TEK fatura yazar. Koşullar: .env izinleri (WriteGuard) + --confirm <external_id>.
@@ -300,21 +293,21 @@ static async Task<int> WriteTest(string[] args, IntegrationOptions options, Wolv
     }
     foreach (var w in processed.Warnings) Console.WriteLine($"UYARI: {w}");
 
-    // 2) plan + varsayılan 0/'' profili
+    // 2) plan (API ile aynı servis)
     var (plan, counter, rate, user) = await BuildPlan(request, processed, db, env, args, null);
-    var filled = profile.Apply(plan);
     foreach (var w in plan.Warnings) Console.WriteLine($"UYARI: {w}");
-    Console.WriteLine($"Plan: {plan.Rows.Count} satır, sayaç {counter.Id} ({counter.Type}), kur {(rate is null ? "-" : $"{rate.Symbol} {rate.Sell}")}, kullanıcı {user}, profilden {filled} kolon");
+    Console.WriteLine($"Plan: {plan.Rows.Count} satır, sayaç {counter.Id} ({counter.Type}), kur {(rate is null ? "-" : $"{rate.Symbol} {rate.Sell}")}, kullanıcı {user}");
 
     // 3) --confirm kullanıcı onayı sayılır
     store.UpdateStatus(request.ExternalId, InvoiceStatus.Approved);
     store.Audit(processed.RequestId, request.ExternalId, "approve", "CLI_CONFIRM");
     store.UpdateStatus(request.ExternalId, InvoiceStatus.SendingToWolvox);
 
-    ExecutionResult exec;
+    // 4) yazım + geri okuma doğrulaması (API ile aynı servis)
+    WriteOutcome outcome;
     try
     {
-        exec = await new WolvoxPlanExecutor(db.Options).ExecuteAsync(plan);
+        outcome = await new InvoiceWriteService(db).WriteAsync(new PlanBuildResult(plan, counter, rate), profile);
     }
     catch (Exception ex)
     {
@@ -325,26 +318,30 @@ static async Task<int> WriteTest(string[] args, IntegrationOptions options, Wolv
         return 1;
     }
 
+    var exec = outcome.Execution;
     try
     {
         store.MarkCreated(request.ExternalId, exec.InvoiceId, exec.InvoiceNo);
-        store.Audit(processed.RequestId, request.ExternalId, "write", "CREATED", null, null, $"blkodu={exec.InvoiceId} no={exec.InvoiceNo}");
+        store.Audit(processed.RequestId, request.ExternalId, "write", "CREATED", null, null,
+            $"blkodu={exec.InvoiceId} no={exec.InvoiceNo} verified={outcome.VerifiedClean}");
     }
     catch (Exception ex)
     {
         Console.Error.WriteLine($"KRİTİK: fatura WOLVOX'a yazıldı (BLKODU {exec.InvoiceId}) ama yerel depo güncellenemedi: {ex.Message}");
     }
-    Console.WriteLine($"YAZILDI: FATURA.BLKODU={exec.InvoiceId} FATURA_NO={exec.InvoiceNo} ({exec.RowsInserted} satır)");
+    Console.WriteLine($"YAZILDI: FATURA.BLKODU={exec.InvoiceId} FATURA_NO={exec.InvoiceNo} ({exec.RowsInserted} satır, profilden {outcome.ProfileColumnsFilled} kolon)");
 
-    // 4) doğrulama: yazılanı geri oku, planla karşılaştır
-    var written = await new GoldenInvoiceReader(db).ReadAsync(exec.InvoiceId);
-    var results = PlanComparer.Compare(plan, written, counter);
+    if (outcome.VerificationError is not null)
+    {
+        Console.Error.WriteLine($"UYARI: yazım tamam ama geri okuma doğrulanamadı: {outcome.VerificationError}");
+        return 3;
+    }
     var reportPath = Path.Combine(root, "docs", "diff", $"written-{exec.InvoiceId}.md");
     Directory.CreateDirectory(Path.GetDirectoryName(reportPath)!);
-    await File.WriteAllTextAsync(reportPath, PlanComparer.ToMarkdown(results, exec.InvoiceId, plan.Warnings));
-    foreach (var grp in results.GroupBy(r => r.Verdict)) Console.WriteLine($"{grp.Key}: {grp.Count()}");
+    await File.WriteAllTextAsync(reportPath, PlanComparer.ToMarkdown(outcome.Verification, exec.InvoiceId, plan.Warnings));
+    foreach (var grp in outcome.Verification.GroupBy(r => r.Verdict)) Console.WriteLine($"{grp.Key}: {grp.Count()}");
     Console.WriteLine($"Doğrulama raporu: {reportPath}");
-    return results.Any(r => r.Verdict is ColumnVerdict.Mismatch or ColumnVerdict.MissingInPlan or ColumnVerdict.ExtraInPlan) ? 3 : 0;
+    return outcome.VerifiedClean ? 0 : 3;
 }
 
 // WOLVOX'ta kesilmiş bir faturadan eşdeğer normalize istek üretir (girdi: kullanıcının ekranda girdiği değerler).
