@@ -39,6 +39,8 @@ Bunlar tamamlanmadan production yazımı açılamaz:
 
 Sonuç: sayaç 22 production'da **aktif kullanılıyor** ve bu faturaların bir kısmı sonradan e-Fatura/e-Arşiv olarak gönderiliyor; kalanı GİB no almamış. Sayaç–belge türü eşleşmesi katı değil (az sayıda 23 + e-Arşiv, 43 + e-Fatura). Sayaç 22'nin hangi durumda seçildiği kullanıcıya soruldu; E1 otomatik seçimi buna göre netleşecek.
 
+**İlk (ERP) numara biçimi, 2025+ (`FATURA_NO_ERP`, gönderilmemişse `FATURA_NO`):** WOLVOX_SF (22) ile açılan faturaların tamamı A seri `008…` ile kaydediliyor; e-belge olarak gönderilince (`EFATURA_DURUM=2`, 153 fatura) numara EDM'nin resmi numarasıyla değişiyor, A numarası `FATURA_NO_ERP`'de kalıyor (kullanıcı teyidi, 2026-10-01). WOLVOX_ESF (23) ile gönderilenlerin 1316/1341'i `PBE2021…`, WOLVOX_EASF (43) ile gönderilenlerin 350/357'si `PBA…` ile başlıyor. Yani A seri her faturanın ilk kaydı değil, yalnızca WOLVOX_SF seçilen faturaların. e-Fatura/e-Arşiv ayrımını gönderimde sayaç değil `EFATURA_TURU` belirliyor (22'den her iki türde de gönderim var). 22'de gönderilmemiş 257 fatura (70 e-Fatura, 187 e-Arşiv türünde) var.
+
 Geriye tarihli fatura, son fatura tarihi o tarihten ileri olmayan bir seriden gönderilmelidir (ör. ana seri 30/09'da kullanılmışsa 15/09 tarihli e-Arşiv `PBA` gibi yan seriden). Seri seçimi gönderim anında EDM/WOLVOX tarafında yapılır; E1b'deki uyarı bu yüzden gereklidir.
 
 ---
