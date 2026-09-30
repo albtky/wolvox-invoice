@@ -22,6 +22,15 @@ Bunlar tamamlanmadan production yazımı açılamaz:
 | E7 | **Firebird portunun internete kapatılması** | Planlandı | Bölüm 3. Zorunlu değil ama yüksek risk. |
 | E8 | **Dönem değişimi** | Prosedür gerekli | Aktif dönem DB'si yol olarak `.env`'de (`...\001\<yıl>\WOLVOX.FDB`). WOLVOX'ta yeni döneme geçildiğinde `.env` güncellenmeli, varsayılan profil ve sayaçlar yeni DB'de kontrol edilmeli, servis yeniden başlatılmalı. |
 
+**İki katmanlı numaralandırma (kullanıcı ekran görüntüleri, 2026-10-01):**
+
+| Katman | Nerede | Ne | Entegrasyonun ilgisi |
+|---|---|---|---|
+| Yerel WOLVOX sayaçları | WOLVOX → Sayaç Tanımları | `WOLVOX_SF` (22, seri A, 6 hane), `WOLVOX_ESF` (23, `PBE2021` + 9 hane), `WOLVOX_EASF` (43, `PBA` + 9 hane). Önekler sabit (`PBE2021` yılı değişmiyor) → yalnızca iç ERP numarası. | Sayaç ID'si seçilir (belge türü), ERP no üretilir. |
+| EDM portal serileri | EDM → Fatura Seri No | Yıl bazlı, yılbaşında sıfırlanan resmi seriler. e-Arşiv: `PBS` (ana), `PBA`; e-Fatura: `PBE` (ana), `PBB`, `PRO`, `PRE`. Her serinin kendi "son fatura tarihi" var. | Yok. Gönderimde resmi no (`<seri><yıl><9 hane>`) EDM'den gelir, `FATURA_NO`'ya yazılır; ERP no `FATURA_NO_ERP`'ye taşınır. |
+
+Geriye tarihli fatura, son fatura tarihi o tarihten ileri olmayan bir seriden gönderilmelidir (ör. ana seri 30/09'da kullanılmışsa 15/09 tarihli e-Arşiv `PBA` gibi yan seriden). Seri seçimi gönderim anında EDM/WOLVOX tarafında yapılır; E1b'deki uyarı bu yüzden gereklidir.
+
 ---
 
 ## 1. Kısıtlı Firebird kullanıcısı
