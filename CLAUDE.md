@@ -53,6 +53,8 @@ Referans faturalar: 16028 (en temiz; kalıcı silinmemeli), 16029–16032. Hepsi
 - **Cari eşleştirme:** VKN → TCKN → kod; isimle eşleştirme yok. Stok yalnızca `stock_code`.
 - **API:** `/api/v1`, `X-Api-Key`, yalnızca localhost; tanınmayan JSON alanı → 400; aynı istek → `replayed`, farklı içerik → 409.
 - **Kaydeden:** `ENTEGRASYON`. Test sayacı 22; production sayacı e-Fatura 23 / e-Arşiv 43 (otomatik seçim engeli açık).
+- **e-Belge entegratörü: EDM.** WOLVOX sayacı yalnızca belge türünü ve iç (ERP) numarayı belirler. Resmi GİB numarası, seri ve tarih sırası kuralı (geriye tarihli fatura başka seriden) **EDM portalında** yönetilir; entegrasyon bunu yönetmez.
+- **Fatura tarihi:** `invoice_date` şu an yazımda kullanılmıyor (onay anı yazılıyor). Öneri kullanıcı onayında: `invoice_date` → fatura tarihi, kur o tarihe göre, en fazla 7 gün geriye, geriye tarihlide EDM seri uyarısı.
 
 ## Çalışma alışkanlıkları
 

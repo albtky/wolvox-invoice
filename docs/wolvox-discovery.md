@@ -18,7 +18,7 @@
 | Integration API | Resmi, belgelenmiş bir fatura yazma API'si **tespit edilmedi**. `ERP/AsRestIntf.dll` bulundu; amacı ve dış kullanıma açık olup olmadığı **bilinmiyor** | Dosya sistemi |
 | Web Integration | **DB'de kurulu:** `FATURA`, `CARI`, `STOK`, `STOKHR` vb. tablolarda `WEBENTTRG_*` trigger'ları ve `WEBENT_LOG_TABLE` var. Hangi yönde çalıştığı (WOLVOX→web ve/veya web→WOLVOX sipariş/fatura) **doğrulanmadı**; lisansta `WOO` kodu var | Şema keşfi |
 | Invoice Module | Fatura modülü kullanımda (`TF_FaturalarF`, `TK_FaturaF`, `TF_EFaturaF` form ayarları mevcut) | `ERP/Settings/Ini/uzak/FormSetting/` |
-| E-Invoice Provider | e-Fatura aktif. UBL-TR 2.1, `CustomizationID=TR1.2`, `ProfileID=TEMELFATURA`. SOAP servisi (`GetInvoiceRequest`, `REQUEST_HEADER/SESSION_ID/CLIENT_TXN_ID`, `CHANNEL_NAME=AKINSOFT`). Özel entegratörün adı **doğrulanmadı** (istek yapısı izibiz WS şemasına benziyor, teyit edilmeli) | `ERP/TEMP/EFatura_*.xml`, `EStateUbl.xml`, `EFatura_Giden/*.xml` |
+| E-Invoice Provider | e-Fatura aktif. UBL-TR 2.1, `CustomizationID=TR1.2`, `ProfileID=TEMELFATURA`. SOAP servisi (`GetInvoiceRequest`, `REQUEST_HEADER/SESSION_ID/CLIENT_TXN_ID`, `CHANNEL_NAME=AKINSOFT`). Özel entegratör: **EDM** (kullanıcı teyidi, 2026-10-01). Resmi GİB numarası ve seri/tarih sırası EDM portalında yönetiliyor | `ERP/TEMP/EFatura_*.xml`, `EStateUbl.xml`, `EFatura_Giden/*.xml` |
 | Customer Structure | `CARI`: PK `BLKODU`, UNIQUE `CARIKODU`; `VERGI_NO`, `TC_KIMLIK_NO` (indeks yok), e-Fatura alanları. ID `CARI_GEN`, cari kodu `SAYAC_CR_1_GEN` (diff ile doğrulandı) | Şema keşfi |
 | Stock Structure | `STOK`: PK `BLKODU`, UNIQUE `STOKKODU`, `BARKODU` indeksli, `KDV_ORANI`, `BIRIMI`; ID `STOK_GEN` | Şema keşfi |
 | Recommended Integration Method | Aşağıya bakın | — |
