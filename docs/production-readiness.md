@@ -29,6 +29,16 @@ Bunlar tamamlanmadan production yazımı açılamaz:
 | Yerel WOLVOX sayaçları | WOLVOX → Sayaç Tanımları | `WOLVOX_SF` (22, seri A, 6 hane), `WOLVOX_ESF` (23, `PBE2021` + 9 hane), `WOLVOX_EASF` (43, `PBA` + 9 hane). Önekler sabit (`PBE2021` yılı değişmiyor) → yalnızca iç ERP numarası. | Sayaç ID'si seçilir (belge türü), ERP no üretilir. |
 | EDM portal serileri | EDM → Fatura Seri No | Yıl bazlı, yılbaşında sıfırlanan resmi seriler. e-Arşiv: `PBS` (ana), `PBA`; e-Fatura: `PBE` (ana), `PBB`, `PRO`, `PRE`. Her serinin kendi "son fatura tarihi" var. | Yok. Gönderimde resmi no (`<seri><yıl><9 hane>`) EDM'den gelir, `FATURA_NO`'ya yazılır; ERP no `FATURA_NO_ERP`'ye taşınır. |
 
+**Gerçek sayaç kullanımı** (WEB kopyası, production geçmişi; `scripts/discovery/counter-usage.sql`, çıktı `docs/schema/counter-usage-web-raw.txt`; silinmiş/iptal hariç):
+
+| Yıl | Sayaç 23 (e-Fatura) | Sayaç 43 (e-Arşiv) | Sayaç 22 (Satış) | 22'den GİB no alan |
+|---|---|---|---|---|
+| 2024 | 1354 | 323 | 251 | 133 |
+| 2025 | 991 | 348 | 251 | 85 |
+| 2026 (kopya tarihine kadar, testler dahil) | 394 | 139 | 159 | 68 |
+
+Sonuç: sayaç 22 production'da **aktif kullanılıyor** ve bu faturaların bir kısmı sonradan e-Fatura/e-Arşiv olarak gönderiliyor; kalanı GİB no almamış. Sayaç–belge türü eşleşmesi katı değil (az sayıda 23 + e-Arşiv, 43 + e-Fatura). Sayaç 22'nin hangi durumda seçildiği kullanıcıya soruldu; E1 otomatik seçimi buna göre netleşecek.
+
 Geriye tarihli fatura, son fatura tarihi o tarihten ileri olmayan bir seriden gönderilmelidir (ör. ana seri 30/09'da kullanılmışsa 15/09 tarihli e-Arşiv `PBA` gibi yan seriden). Seri seçimi gönderim anında EDM/WOLVOX tarafında yapılır; E1b'deki uyarı bu yüzden gereklidir.
 
 ---
