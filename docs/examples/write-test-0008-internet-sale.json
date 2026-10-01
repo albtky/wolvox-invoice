@@ -1,0 +1,20 @@
+{
+  "external_id": "ENT-TEST-0008",
+  "customer": { "code": "PBE1624" },
+  "invoice": {
+    "type": "SALE",
+    "currency": "TRY",
+    "description": "ENTEGRASYON INTERNET SATISI TEST FATURASI - SILINEBILIR",
+    "internet_sale": {
+      "web_address": "https://www.prodos.com.tr",
+      "payment_method": "KREDIKARTI/BANKAKARTI",
+      "payment_date": "2026-10-01",
+      "shipment_date": "2026-10-01",
+      "carrier": { "tax_number": "9990000013", "name": "TEST KARGO A.S." }
+    }
+  },
+  "items": [
+    { "stock_code": "ST06042", "quantity": 1, "unit": "ADET", "unit_price": 100.00, "vat_rate": 20 }
+  ],
+  "totals": { "grand_total": 120.00 }
+}

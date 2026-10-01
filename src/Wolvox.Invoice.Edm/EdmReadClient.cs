@@ -1,0 +1,144 @@
+using System.ServiceModel;
+using Wolvox.Invoice.Edm.Generated;
+
+namespace Wolvox.Invoice.Edm;
+
+/// <summary>
+/// EDM web servisi — yalnızca OKUMA: Login, GetInvoice, GetInvoiceStatus, Logout.
+/// Gönderim (SendInvoice/LoadInvoice/ArchiveInvoice/CancelInvoice) bilinçli olarak bu sınıfta yok.
+/// </summary>
+public sealed class EdmReadClient : IAsyncDisposable
+{
+    private readonly EFaturaEDMPortClient _client;
+    private string? _session;
+
+    private EdmReadClient(EFaturaEDMPortClient client) => _client = client;
+
+    public static async Task<EdmReadClient> LoginAsync(EdmOptions o)
+    {
+        var binding = new BasicHttpsBinding(BasicHttpsSecurityMode.Transport)
+        {
+            MaxReceivedMessageSize = int.MaxValue,
+            MaxBufferSize = int.MaxValue,
+            ReaderQuotas = System.Xml.XmlDictionaryReaderQuotas.Max,
+            SendTimeout = TimeSpan.FromSeconds(60),
+            ReceiveTimeout = TimeSpan.FromSeconds(60),
+        };
+        var c = new EdmReadClient(new EFaturaEDMPortClient(binding, new EndpointAddress(o.Url)));
+        var resp = await c._client.LoginAsync(new LoginRequest
+        {
+            REQUEST_HEADER = Header("0"),
+            USER_NAME = o.User,
+            PASSWORD = o.Password,
+        });
+        c._session = resp.LoginResponse?.SESSION_ID;
+        if (string.IsNullOrEmpty(c._session)) throw new InvalidOperationException("EDM oturumu açılamadı (SESSION_ID boş).");
+        return c;
+    }
+
+    /// <summary>Giden faturayı ID (GİB no) veya UUID ile okur.</summary>
+    public async Task<INVOICE[]> GetOutgoingInvoiceAsync(string? id, string? uuid, INVOICE_CONTENT_TYPE content, bool headerOnly = false)
+    {
+        var resp = await _client.GetInvoiceAsync(new GetInvoiceRequest
+        {
+            REQUEST_HEADER = Header(_session!),
+            INVOICE_SEARCH_KEY = new GetInvoiceRequestINVOICE_SEARCH_KEY
+            {
+                ID = id, UUID = uuid, DIRECTION = "OUT",
+                READ_INCLUDED = true, READ_INCLUDEDSpecified = true,
+                LIMIT = 10, LIMITSpecified = true,
+            },
+            HEADER_ONLY = headerOnly ? "Y" : "N",
+            INVOICE_CONTENT_TYPE = content,
+        });
+        return resp.GetInvoiceResponse ?? Array.Empty<INVOICE>();
+    }
+
+    /// <summary>
+    /// UBL'i EDM'ye TASLAK olarak yükler (LoadInvoice). GİB'e gönderim (SendInvoice) bu sınıfta yok.
+    /// Koşul: EDM_SEND_ENABLED=true ve EDM_DRAFT_ONLY=true; aksi halde istisna.
+    /// </summary>
+    public async Task<LoadInvoiceResponse> LoadDraftAsync(EdmOptions o, byte[] ubl, string senderId, string receiverId,
+        bool eArchive, bool generateId, Ubl.UblInternetSale? internetSale = null)
+    {
+        if (!o.SendEnabled) throw new InvalidOperationException("EDM_SEND_ENABLED=false: EDM'ye yükleme kapalı.");
+        if (!o.DraftOnly) throw new InvalidOperationException("Yalnızca taslak yükleme destekleniyor (EDM_DRAFT_ONLY=true olmalı).");
+        var header = new INVOICEHEADER { EARCHIVE = eArchive, INTERNETSALES = internetSale is not null };
+        if (internetSale is { } s)
+            header.INTERNETSALESDETAILS = new INVOICEHEADERINTERNETSALESDETAILS
+            {
+                webAdresi = s.WebAddress,
+                odemeSekli = s.PaymentMethod,
+                odemeAracisiAdi = s.PaymentIntermediary,
+                odemeTarihi = s.PaymentDate.ToDateTime(TimeOnly.MinValue), odemeTarihiSpecified = true,
+                gonderiBilgileri = new INVOICEHEADERINTERNETSALESDETAILSGonderiBilgileri
+                {
+                    gonderimTarihi = s.ShipmentDate.ToDateTime(TimeOnly.MinValue),
+                    gonderiTasiyan = new INVOICEHEADERINTERNETSALESDETAILSGonderiBilgileriGonderiTasiyan
+                    {
+                        tuzelKisi = s.CarrierSchemeId == "VKN" ? new() { vkn = s.CarrierId, unvan = s.CarrierName } : null,
+                        gercekKisi = s.CarrierSchemeId == "TCKN" ? new() { tckn = s.CarrierId, adiSoyadi = s.CarrierName } : null,
+                    },
+                },
+            };
+        var resp = await _client.LoadInvoiceAsync(new LoadInvoiceRequest
+        {
+            REQUEST_HEADER = Header(_session!),
+            SENDER = new LoadInvoiceRequestSENDER { vkn = senderId },
+            RECEIVER = new LoadInvoiceRequestRECEIVER { vkn = receiverId },
+            INVOICE = new[]
+            {
+                new INVOICE
+                {
+                    HEADER = header,
+                    CONTENT = new base64Binary { Value = ubl },
+                },
+            },
+            GENERATEINVOICEIDONLOAD = generateId,
+        });
+        return resp.LoadInvoiceResponse;
+    }
+
+    /// <summary>Tarih aralığındaki giden faturaların yalnızca başlıkları (içerik yok).</summary>
+    public async Task<INVOICE[]> ListOutgoingAsync(DateTime from, DateTime to, int limit)
+    {
+        var resp = await _client.GetInvoiceAsync(new GetInvoiceRequest
+        {
+            REQUEST_HEADER = Header(_session!),
+            INVOICE_SEARCH_KEY = new GetInvoiceRequestINVOICE_SEARCH_KEY
+            {
+                DIRECTION = "OUT",
+                START_DATE = from.Date, START_DATESpecified = true,
+                END_DATE = to.Date, END_DATESpecified = true,
+                READ_INCLUDED = true, READ_INCLUDEDSpecified = true,
+                LIMIT = limit, LIMITSpecified = true,
+            },
+            HEADER_ONLY = "Y",
+            INVOICE_CONTENT_TYPE = INVOICE_CONTENT_TYPE.XML,
+        });
+        return resp.GetInvoiceResponse ?? Array.Empty<INVOICE>();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            if (!string.IsNullOrEmpty(_session))
+                await _client.LogoutAsync(new LogoutRequest { REQUEST_HEADER = Header(_session) });
+        }
+        catch { /* oturum zaten kapanmış olabilir */ }
+        try { await _client.CloseAsync(); } catch { _client.Abort(); }
+    }
+
+    private static REQUEST_HEADERType Header(string session) => new()
+    {
+        SESSION_ID = session,
+        CLIENT_TXN_ID = Guid.NewGuid().ToString(),
+        ACTION_DATE = DateTime.Now,
+        ACTION_DATESpecified = true,
+        APPLICATION_NAME = EdmOptions.ApplicationName,
+        CHANNEL_NAME = EdmOptions.ChannelName,
+        HOSTNAME = Environment.MachineName,
+        REASON = "ERP fatura entegrasyonu",   // EDM zorunlu tutuyor ("REASON verilmeli")
+    };
+}

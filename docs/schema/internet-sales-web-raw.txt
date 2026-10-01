@@ -1,0 +1,5 @@
+# WOLVOX schema discovery (read-only)
+# Tarih: 2026-10-01T04:57:13
+# DSN: 176.240.28.12/3050:C:\AKINSOFT\Wolvox9\Database_FB\WEB\2022\WOLVOX.FDB
+
+Rolling back work.

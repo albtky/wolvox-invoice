@@ -18,8 +18,15 @@ public sealed class IntegrationOptions
 
     public string SubmissionDbPath { get; init; } = "data/submissions.db";
 
+    /// <summary>
+    /// Faturalar e-belge (e-Arşiv/e-Fatura kutusu işaretli) olarak yazılır: sayaç cariye göre 23/43, WOLVOX'un e-belge
+    /// yuvarlaması (16041). EDM doğrudan gönderim akışı için true; false = A seri, kutu işaretsiz (eski test akışı).
+    /// </summary>
+    public bool EBelge { get; init; }
+
     public static IntegrationOptions FromEnv(IReadOnlyDictionary<string, string> env) => new()
     {
+        EBelge = ParseBool(env, "WOLVOX_EBELGE", false),
         AppMode = env.GetValueOrDefault("APP_MODE", "discovery"),
         AutoInvoice = ParseBool(env, "AUTO_INVOICE", false),
         AllowDirectDbWrite = ParseBool(env, "ALLOW_DIRECT_DB_WRITE", false),

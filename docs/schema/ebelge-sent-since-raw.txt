@@ -1,0 +1,10 @@
+# WOLVOX schema discovery (read-only)
+# Tarih: 2026-10-01T02:07:21
+# DSN: 176.240.28.12/3050:C:\AKINSOFT\Wolvox9\Database_FB\WEB\2022\WOLVOX.FDB
+
+Rolling back work.
+
+K      EFATURA_DURUM OTO_EFATURA_GONDERIMI CARIHRK_ISLE         DEGISTIRME_TARIHI 
+====== ============= ===================== ============ ========================= 
+F16040             1                     1            0 2026-10-01 01:56:30.3640  
+

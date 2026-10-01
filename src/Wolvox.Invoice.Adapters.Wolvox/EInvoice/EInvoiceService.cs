@@ -1,0 +1,76 @@
+using System.Xml.Linq;
+using Wolvox.Invoice.Adapters.Wolvox.Write;
+using Wolvox.Invoice.Edm;
+using Wolvox.Invoice.Edm.Ubl;
+
+namespace Wolvox.Invoice.Adapters.Wolvox.EInvoice;
+
+/// <summary>
+/// WOLVOX'a yazılmış faturayı e-belgeye dönüştürüp EDM'ye TASLAK yükler; numara gelirse WOLVOX'a geri yazar.
+/// CLI (edm-load-draft) ve API (approve) ortak yolu. GİB'e gönderim (SendInvoice) yok.
+/// Çağıran: UUID'yi yüklemeden önce kendi deposunda ayırmalı ve geri yazımdan önce WriteGuard.Ensure çağırmalıdır.
+/// </summary>
+public sealed class EInvoiceService(WolvoxReadOnlyDb db, string root)
+{
+    public sealed record Outcome(Guid Uuid, string? EdmInvoiceNo, bool WrittenBack, UblProfile Profile, List<string> Warnings, string XmlPath);
+
+    public async Task<Outcome> LoadDraftAsync(long invoiceId, EdmOptions edm, Guid uuid, UblInternetSale? internetSale,
+        bool generateId, bool writeBack, CancellationToken ct = default)
+    {
+        var warnings = new List<string>();
+        var src = await new GoldenInvoiceReader(db).ReadAsync(invoiceId, ct);
+        var f = src.Tables["FATURA"][0];
+        if (Convert.ToInt32(f["EFATURA_DURUM"] ?? 0) != 1 || f["EFATURA_FATURANO"] is string { Length: > 0 })
+            throw new InvalidOperationException($"FATURA {invoiceId} gönderilmiş görünüyor (EFATURA_DURUM/EFATURA_FATURANO).");
+        if (Convert.ToInt32(f["EFATURA_KULLAN"] ?? 0) != 1)
+            throw new InvalidOperationException($"FATURA {invoiceId} e-belge olarak yazılmamış (EFATURA_KULLAN≠1; WOLVOX_EBELGE=true gerekir).");
+
+        var (ubl, doc) = await BuildAsync(src, uuid, internetSale, ct);
+        var outDir = Path.Combine(root, "docs", "diff", "edm");
+        Directory.CreateDirectory(outDir);
+        var xmlPath = Path.Combine(outDir, $"draft-{invoiceId}-{uuid:N}.xml");
+        doc.Save(xmlPath);
+
+        await using var client = await EdmReadClient.LoginAsync(edm);
+        using var ms = new MemoryStream();
+        doc.Save(ms);
+        var resp = await client.LoadDraftAsync(edm, ms.ToArray(), ubl.Supplier.Id, ubl.Customer.Id,
+            ubl.Profile == UblProfile.EArsivFatura, generateId, internetSale);
+        var rc = resp?.REQUEST_RETURN?.RETURN_CODE;
+        if (rc != 0) throw new InvalidOperationException($"EDM taslak yükleme başarısız: RETURN_CODE={rc} {resp?.REQUEST_RETURN?.WARNINGS}");
+        var edmNo = resp?.INVOICE?.FirstOrDefault()?.ID is { Length: > 0 } no ? no : null;
+
+        var written = false;
+        if (writeBack && edmNo is not null)
+        {
+            var erpNo = ((string?)f["FATURA_NO"])?.Trim() ?? "";
+            // Taslak: WOLVOX'un WEB (TASLAK_DURUMU=1) gönderimindeki değerler
+            var wb = await new EBelgeStatusWriter(db.Options).MarkSentAsync(invoiceId, erpNo,
+                new EBelgeSentStatus(edmNo, uuid, DateTime.Now, "SUCCEED", -100), ct);
+            warnings.AddRange(wb.Warnings);
+            written = true;
+        }
+        else if (writeBack)
+            warnings.Add("EDM numara vermedi; WOLVOX'a geri yazılmadı.");
+        return new Outcome(uuid, edmNo, written, ubl.Profile, warnings, xmlPath);
+    }
+
+    /// <summary>WOLVOX kaydından UBL (DVZ_KUR: döviz kartındaki her para birimi için fatura anındaki kur).</summary>
+    public async Task<(UblInvoice Ubl, XDocument Doc)> BuildAsync(GoldenInvoiceReader.GoldenInvoice src, Guid? uuid,
+        UblInternetSale? internetSale, CancellationToken ct = default, string? id = "")
+    {
+        var f = src.Tables["FATURA"][0];
+        var at = (DateTime)f["TARIHI"]!;
+        var reader = new WolvoxWriteContextReader(db);
+        var rates = new List<(string, decimal)>();
+        foreach (var sym in await reader.ReadCurrencySymbolsAsync(ct))
+            if (await reader.ReadRateAsync(sym, at, ct) is { } r) rates.Add((sym, r.Sell));
+        var profileGuess = Convert.ToInt32(f["EFATURA_TURU"] ?? 0) == 2 ? UblProfile.EArsivFatura : UblProfile.TemelFatura;
+        var xsltPath = EdmLocalConfig.XsltPath(root, profileGuess);
+        var ubl = UblFromWolvox.Build(src, new UblFromWolvox.Options(
+            EdmLocalConfig.LoadSupplier(root),
+            File.Exists(xsltPath) ? await File.ReadAllBytesAsync(xsltPath, ct) : null,
+            rates, Id: id, Uuid: uuid, InternetSale: internetSale));
+        return (ubl, UblWriter.Write(ubl));
+    }
+}

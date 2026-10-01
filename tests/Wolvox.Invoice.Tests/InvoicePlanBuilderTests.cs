@@ -221,6 +221,108 @@ public class InvoicePlanBuilderTests
     }
 
     [Fact]
+    public void AyniGunFatura_KayitTarihiFaturaAniIleAyni()
+    {
+        var plan = Golden16028();
+        var f = plan.RowsOf("FATURA").Single();
+        Assert.Equal(At, Lit(f, "TARIHI"));
+        Assert.Equal(At, Lit(f, "KAYIT_TARIHI"));
+        Assert.Equal(At.Date, Lit(f, "VADESI"));
+        Assert.DoesNotContain(plan.Warnings, w => w.Contains("geriye tarihli"));
+    }
+
+    /// <summary>Production geçmişi (docs/schema/backdated-invoices-web-raw.txt): TARIHI = fatura günü + kayıt saati, KAYIT_TARIHI = kayıt anı, VADESI = kayıt günü.</summary>
+    [Fact]
+    public void GeriyeTarihliFatura_TarihKayitVeVade()
+    {
+        var recorded = new DateTime(2026, 10, 1, 14, 20, 30, 123);
+        var invoiceAt = new DateTime(2026, 9, 28, 14, 20, 30, 123);
+        var req = Request("BACK-1", Item(price: 100, vat: 20));
+        req.Invoice.Closed = true;
+        var plan = InvoicePlanBuilder.Build(new InvoicePlanBuilder.Input(
+            req, InvoiceCalculator.Calculate(req), TestCari, Stocks, Settings, SfCounter, Usd, invoiceAt, "uzak", true, "PRODOS", recorded));
+
+        var f = plan.RowsOf("FATURA").Single();
+        Assert.Equal(invoiceAt, Lit(f, "TARIHI"));
+        Assert.Equal(recorded, Lit(f, "KAYIT_TARIHI"));
+        Assert.Equal(recorded.Date, Lit(f, "VADESI"));
+
+        var sh = plan.RowsOf("STOKHR").Single();
+        Assert.Equal(new DateTime(2026, 9, 28, 14, 20, 30), Lit(sh, "TARIHI"));
+        Assert.Equal(new DateTime(2026, 10, 1, 14, 20, 30), Lit(sh, "KAYIT_TARIHI"));
+
+        var (borc, tahsilat) = (plan.RowsOf("CARIHR").ElementAt(0), plan.RowsOf("CARIHR").ElementAt(1));
+        Assert.Equal(new DateTime(2026, 9, 28, 14, 20, 30), Lit(borc, "TARIHI"));
+        Assert.Equal(recorded.Date, Lit(borc, "VADESI"));
+        Assert.Equal(invoiceAt, Lit(tahsilat, "TARIHI"));
+        Assert.Equal(invoiceAt.Date, Lit(tahsilat, "VADESI"));
+        Assert.Equal(recorded, Lit(tahsilat, "KAYIT_TARIHI"));
+        Assert.Equal(new DateTime(2026, 10, 1, 14, 20, 30), Lit(plan.RowsOf("KASAHR").Single(), "KAYIT_TARIHI"));
+
+        Assert.Contains(plan.Warnings, w => w.Contains("3 gün geriye tarihli") && w.Contains("EDM"));
+    }
+
+    [Fact]
+    public void FaturaTarihiKayittanSonraOlamaz()
+    {
+        var req = Request("FWD-1");
+        Assert.Throws<InvalidOperationException>(() => InvoicePlanBuilder.Build(new InvoicePlanBuilder.Input(
+            req, InvoiceCalculator.Calculate(req), TestCari, Stocks, Settings, SfCounter, Usd, At.AddDays(1), "uzak", RecordTime: At)));
+    }
+
+    [Fact]
+    public void FaturaZamani_IstekTarihiVeKayitSaati()
+    {
+        var now = new DateTime(2026, 10, 1, 9, 15, 0, 500);
+        var req = Request("T-1");
+        Assert.Equal(now, InvoiceWriteService.InvoiceTime(req, now));                       // tarih yok → şimdi
+        req.Invoice.InvoiceDate = new DateOnly(2026, 10, 1);
+        Assert.Equal(now, InvoiceWriteService.InvoiceTime(req, now));                       // bugün → şimdi
+        req.Invoice.InvoiceDate = new DateOnly(2026, 9, 26);
+        Assert.Equal(new DateTime(2026, 9, 26, 9, 15, 0, 500), InvoiceWriteService.InvoiceTime(req, now));
+    }
+
+    /// <summary>
+    /// Referans 16041 (WOLVOX, e-Arşiv kutusu işaretli, sayaç 43, kur 49.0184): iskonto 4 haneye yuvarlanır (5.0003),
+    /// döviz birim fiyatı 3 haneye (0.68 / 0.253), döviz tutarları yuvarlanmış fiyattan. compare-golden 226/226.
+    /// </summary>
+    [Fact]
+    public void EBelge_YuvarlamaVeKutu_16041()
+    {
+        var req = Request("EB-16041", Item(qty: 3, price: 33.335m, vat: 10, disc: 5), Item(qty: 2.5m, price: 12.40m, vat: 20));
+        var calc = InvoiceCalculator.Calculate(req, eBelgeRounding: true);
+        Assert.Equal(5.0003m, calc.Lines[0].LineDiscount);
+        Assert.Equal(95.0047m, calc.Lines[0].Net);
+        Assert.Equal(141.7052m, calc.GrandTotal);
+
+        var easf = new InvoiceCounter(43, "EASF", 9, "PBA", null, null);
+        var plan = InvoicePlanBuilder.Build(new InvoicePlanBuilder.Input(
+            req, calc, TestCari, Stocks, Settings, easf, new ExchangeRate("$", 48.9303m, 49.0184m, At), At, "uzak", EBelge: true));
+        var f = plan.RowsOf("FATURA").Single();
+        Assert.Equal(1, Lit(f, "EFATURA_KULLAN"));
+        Assert.Equal(1, Lit(f, "YUVARLAMA_KULLAN"));
+        Assert.Equal(2.6725m, Lit(f, "TOPLAM_ALT_DVZ"));
+        Assert.Equal(0.102m, Lit(f, "TOPLAM_ISK_DVZ"));
+        Assert.Equal(0.3203m, Lit(f, "TOPLAM_KDV_DVZ"));
+        Assert.Equal(2.8908m, Lit(f, "TOPLAM_GENEL_DVZ"));
+
+        var hr = plan.RowsOf("FATURAHR").ToList();
+        Assert.Equal(0.68m, Lit(hr[0], "DVZ_FIYATI"));
+        Assert.Equal(1.938m, Lit(hr[0], "DVZ_IND_TUTAR"));
+        Assert.Equal(0.253m, Lit(hr[1], "DVZ_FIYATI"));
+        Assert.Equal(0.6325m, Lit(hr[1], "DVZ_ARA_TUTAR"));
+        Assert.Equal(2.8908m, Lit(plan.RowsOf("CARIHR").Single(), "DVZ_BTUT"));
+    }
+
+    [Fact]
+    public void EBelge_YuvarlanmamisIskontoReddedilir()
+    {
+        var req = Request("EB-X", Item(qty: 3, price: 33.335m, vat: 10, disc: 5));
+        Assert.Throws<InvalidOperationException>(() => InvoicePlanBuilder.Build(new InvoicePlanBuilder.Input(
+            req, InvoiceCalculator.Calculate(req), TestCari, Stocks, Settings, SfCounter, Usd, At, "uzak", EBelge: true)));
+    }
+
+    [Fact]
     public void KurYoksaDovizAlanlariYazilmazVeUyariVerilir()
     {
         var plan = Golden16028(useRate: false);

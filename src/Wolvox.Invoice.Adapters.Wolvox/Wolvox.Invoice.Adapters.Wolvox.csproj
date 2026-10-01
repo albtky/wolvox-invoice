@@ -1,7 +1,8 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
     <ProjectReference Include="..\Wolvox.Invoice.Core\Wolvox.Invoice.Core.csproj" />
+    <ProjectReference Include="..\Wolvox.Invoice.Edm\Wolvox.Invoice.Edm.csproj" />
   </ItemGroup>
 
   <ItemGroup>

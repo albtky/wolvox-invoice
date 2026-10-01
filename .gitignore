@@ -26,3 +26,7 @@ data/
 
 # Dağıtım paketleri
 publish/
+
+# e-belge: firma bilgileri ve görsel şablonlar (makineye özel, kişisel veri içerir)
+config/*.local.json
+config/edm-xslt/

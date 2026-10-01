@@ -7,6 +7,9 @@ using Wolvox.Invoice.Core.Processing;
 
 namespace Wolvox.Invoice.Api;
 
+/// <summary>Uygulama kökü (.env klasörü): config/edm-supplier.local.json, config/edm-xslt/, docs/diff/edm/.</summary>
+public sealed record ApiPaths(string Root);
+
 /// <summary>API yanıtı (snake_case JSON).</summary>
 public sealed class InvoiceResponse
 {
@@ -22,6 +25,7 @@ public sealed class InvoiceResponse
     public object? Wolvox { get; init; }
     public object? Plan { get; init; }
     public object? Verification { get; init; }
+    public object? EInvoice { get; init; }
 
     public static InvoiceResponse From(ProcessingResult r) => new()
     {
@@ -51,6 +55,7 @@ public sealed class InvoiceApiService(
     WolvoxReadOnlyDb db,
     SubmissionStore store,
     DefaultValueProfile? profile,
+    ApiPaths paths,
     ILogger<InvoiceApiService> log)
 {
     private readonly SemaphoreSlim _writeLock = new(1, 1);
@@ -126,9 +131,23 @@ public sealed class InvoiceApiService(
 
             var service = new InvoiceWriteService(db);
             var parameters = InvoiceWriteService.ParametersFromEnv(request, env, DateTime.Now);
-            var built = await service.BuildPlanAsync(request, check.Calculation!, check.Customer!.Id, parameters, ct);
+            PlanBuildResult built;
+            try
+            {
+                built = await service.BuildPlanAsync(request, check.Calculation!, check.Customer!.Id, parameters, ct);
+            }
+            catch (DocumentTypeException ex)
+            {
+                store.Audit(check.RequestId, externalId, "approve", "REJECTED", ErrorCodes.DocumentTypeMismatch);
+                return new InvoiceResponse
+                {
+                    ExternalId = externalId, Status = rec.Status, ErrorCode = ErrorCodes.DocumentTypeMismatch,
+                    Errors = { ex.Message }, Warnings = { "Kayıt onay bekliyor; cari kartı düzeltildikten sonra yeniden onaylanabilir." },
+                };
+            }
             var planSummary = new
             {
+                InvoiceTime = parameters.At,
                 Counter = new { built.Counter.Id, built.Counter.Type },
                 Rate = built.Rate is null ? null : new { built.Rate.Symbol, built.Rate.Buy, built.Rate.Sell, built.Rate.Date },
                 Rows = built.Plan.Rows.GroupBy(r => r.Table).ToDictionary(g => g.Key, g => g.Count()),
@@ -177,9 +196,12 @@ public sealed class InvoiceApiService(
             log.LogInformation("WOLVOX faturası oluşturuldu: {ExternalId} → {InvoiceId} {InvoiceNo}",
                 externalId, outcome.Execution.InvoiceId, outcome.Execution.InvoiceNo);
 
+            // e-belge: EDM'ye taslak + WOLVOX'a geri yazım (WOLVOX_EBELGE=true ve EDM_SEND_ENABLED=true ise)
+            var (status, eInvoice, eWarnings) = await EInvoiceStepAsync(externalId, check.RequestId, request, outcome.Execution.InvoiceId, ct);
+
             return new InvoiceResponse
             {
-                ExternalId = externalId, Status = InvoiceStatus.Created,
+                ExternalId = externalId, Status = status, EInvoice = eInvoice,
                 Wolvox = new { InvoiceId = outcome.Execution.InvoiceId, InvoiceNo = outcome.Execution.InvoiceNo, Rows = outcome.Execution.RowsInserted },
                 Verification = new
                 {
@@ -187,8 +209,107 @@ public sealed class InvoiceApiService(
                     Error = outcome.VerificationError,
                     Counts = outcome.Verification.GroupBy(v => v.Verdict).ToDictionary(g => g.Key.ToString(), g => g.Count()),
                 },
-                Warnings = built.Plan.Warnings,
+                Warnings = built.Plan.Warnings.Concat(eWarnings).ToList(),
             };
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Fatura WOLVOX'a yazıldıktan sonra EDM adımı. Hata faturayı geri almaz (yazım commit edildi); kayıt
+    /// E_INVOICE_PENDING + EDM_ERROR kalır, ayrılan UUID ile EDM'de sorgulanıp elle uzlaştırılır (otomatik tekrar yok).
+    /// </summary>
+    private async Task<(InvoiceStatus, object?, List<string>)> EInvoiceStepAsync(string externalId, string requestId,
+        InvoiceRequest request, long invoiceId, CancellationToken ct)
+    {
+        var warnings = new List<string>();
+        if (!options.EBelge) return (InvoiceStatus.Created, null, warnings);
+        Wolvox.Invoice.Edm.EdmOptions edm;
+        try { edm = Wolvox.Invoice.Edm.EdmOptions.FromEnv(env); }
+        catch (Exception ex) { warnings.Add($"e-belge EDM'ye yüklenmedi: {ex.Message}"); return (InvoiceStatus.Created, null, warnings); }
+        if (!edm.SendEnabled)
+        {
+            warnings.Add("EDM_SEND_ENABLED=false: e-belge EDM'ye yüklenmedi (WOLVOX'ta gönderilecek durumda).");
+            return (InvoiceStatus.Created, null, warnings);
+        }
+
+        var uuid = Guid.NewGuid();
+        if (!store.TryReserveEdmUuid(externalId, uuid))
+        {
+            warnings.Add("e-belge UUID ayrılamadı (kayıt zaten EDM adımında); yükleme yapılmadı.");
+            return (InvoiceStatus.Created, null, warnings);
+        }
+        store.Audit(requestId, externalId, "edm", "UUID_RESERVED", null, null, $"uuid={uuid}");
+        return await LoadEdmDraftAsync(externalId, requestId, request, invoiceId, edm, uuid, warnings, ct);
+    }
+
+    private async Task<(InvoiceStatus, object?, List<string>)> LoadEdmDraftAsync(string externalId, string requestId,
+        InvoiceRequest request, long invoiceId, Wolvox.Invoice.Edm.EdmOptions edm, Guid uuid, List<string> warnings, CancellationToken ct)
+    {
+        try
+        {
+            var r = await new Wolvox.Invoice.Adapters.Wolvox.EInvoice.EInvoiceService(db, paths.Root).LoadDraftAsync(
+                invoiceId, edm, uuid, Wolvox.Invoice.Adapters.Wolvox.EInvoice.UblFromWolvox.InternetSaleFrom(request),
+                generateId: true, writeBack: true, ct);
+            var st = r.WrittenBack ? InvoiceStatus.Completed : InvoiceStatus.EInvoicePending;
+            store.MarkEInvoice(externalId, st, r.EdmInvoiceNo, r.WrittenBack);
+            store.Audit(requestId, externalId, "edm", "DRAFT_LOADED", null, null, $"uuid={uuid} no={r.EdmInvoiceNo} written_back={r.WrittenBack}");
+            log.LogInformation("e-belge taslak: {ExternalId} → {Uuid} {No}", externalId, uuid, r.EdmInvoiceNo);
+            warnings.AddRange(r.Warnings);
+            return (st, new { Uuid = uuid, InvoiceNo = r.EdmInvoiceNo, Draft = true, WrittenBack = r.WrittenBack }, warnings);
+        }
+        catch (Exception ex)
+        {
+            store.MarkEInvoice(externalId, InvoiceStatus.EInvoicePending, null, false, "EDM_ERROR");
+            store.Audit(requestId, externalId, "edm", "FAILED", "EDM_ERROR", null, ex.GetType().Name);
+            log.LogError("e-belge EDM adımı başarısız: {ExternalId} {Uuid} {Error}", externalId, uuid, ex.GetType().Name);
+            warnings.Add($"e-belge EDM adımı başarısız ({ex.GetType().Name}: {ex.Message.Split('\n')[0]}). Fatura WOLVOX'ta yazılı; UUID {uuid} ile EDM'de kontrol edilmeli.");
+            return (InvoiceStatus.EInvoicePending, new { Uuid = uuid, InvoiceNo = (string?)null, Draft = true, WrittenBack = false }, warnings);
+        }
+    }
+
+    /// <summary>
+    /// e-belge adımını yeniden dener (E_INVOICE_PENDING + EDM_ERROR). Aynı UUID kullanılır; EDM'de bu UUID ile kayıt
+    /// varsa yeniden YÜKLENMEZ (çift belge yok) — kayıt bilgisi döner, uzlaştırma elle yapılır.
+    /// </summary>
+    public async Task<InvoiceResponse> RetryEInvoiceAsync(string externalId, CancellationToken ct)
+    {
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            var rec = store.Get(externalId);
+            if (rec is null) return new InvoiceResponse { ExternalId = externalId, ErrorCode = ErrorCodes.NotFound };
+            if (rec.Status != InvoiceStatus.EInvoicePending || rec.EdmUuid is null || rec.EdmInvoiceNo is not null || rec.WolvoxInvoiceId is null)
+                return new InvoiceResponse
+                {
+                    ExternalId = externalId, Status = rec.Status, ErrorCode = ErrorCodes.RevisionNotAllowed,
+                    Errors = { $"e-belge yeniden denenemez (durum {rec.Status}, UUID {rec.EdmUuid ?? "-"}, no {rec.EdmInvoiceNo ?? "-"})." },
+                };
+            var edm = Wolvox.Invoice.Edm.EdmOptions.FromEnv(env);
+            if (!edm.SendEnabled)
+                return new InvoiceResponse { ExternalId = externalId, Status = rec.Status, ErrorCode = "EDM_DISABLED", Errors = { "EDM_SEND_ENABLED=false." } };
+            var uuid = Guid.Parse(rec.EdmUuid);
+
+            // EDM'de bu UUID var mı? (önceki deneme yanıt alamadan yüklemiş olabilir)
+            await using (var client = await Wolvox.Invoice.Edm.EdmReadClient.LoginAsync(edm))
+            {
+                var found = await client.GetOutgoingInvoiceAsync(null, rec.EdmUuid, Wolvox.Invoice.Edm.Generated.INVOICE_CONTENT_TYPE.XML, headerOnly: true);
+                if (found.Length > 0)
+                    return new InvoiceResponse
+                    {
+                        ExternalId = externalId, Status = rec.Status, ErrorCode = "EDM_RECORD_EXISTS",
+                        Errors = { $"EDM'de bu UUID ile kayıt var (no {found[0].ID ?? "-"}, durum {found[0].HEADER?.STATUS}); yeniden yüklenmedi, elle uzlaştırılmalı." },
+                    };
+            }
+
+            var request = InvoiceJson.Deserialize(store.GetRequestJson(externalId) ?? throw new InvalidOperationException("Saklanan istek yok."));
+            var requestId = Guid.NewGuid().ToString("N");
+            store.Audit(requestId, externalId, "edm", "RETRY", null, null, $"uuid={uuid}");
+            var (status, eInvoice, warnings) = await LoadEdmDraftAsync(externalId, requestId, request, rec.WolvoxInvoiceId.Value, edm, uuid, new List<string>(), ct);
+            return new InvoiceResponse { ExternalId = externalId, Status = status, EInvoice = eInvoice, Warnings = warnings };
         }
         finally
         {

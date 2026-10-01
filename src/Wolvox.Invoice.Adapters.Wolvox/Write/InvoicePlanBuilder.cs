@@ -1,4 +1,4 @@
-﻿using Wolvox.Invoice.Core.Invoice;
+using Wolvox.Invoice.Core.Invoice;
 
 namespace Wolvox.Invoice.Adapters.Wolvox.Write;
 
@@ -29,14 +29,31 @@ public static class InvoicePlanBuilder
         DateTime InvoiceTime,
         string User,
         bool CurrencyTracking = true,   // false: dövizsiz fatura (DOVIZ_KULLAN=0, döviz alanları yazılmaz)
-        string? CashName = null);       // kapalı fatura kasası (KASA_ADI)
+        string? CashName = null,        // kapalı fatura kasası (KASA_ADI)
+        DateTime? RecordTime = null,    // kayıt anı (KAYIT_TARIHI); null = InvoiceTime (aynı gün fatura)
+        bool EBelge = false);           // e-Arşiv/e-Fatura kutusu işaretli (EFATURA_KULLAN=1) + e-belge yuvarlaması (16041)
+
+    /// <summary>Satırın döviz karşılıkları (tek yerde hesaplanır; iki mod).</summary>
+    private sealed record LineDvz(decimal Price, decimal Gross, decimal LineDisc, decimal InvDisc, decimal Net, decimal NetUnit, decimal Vat);
 
     public static WritePlan Build(Input input)
     {
-        var (req, calc, cust, stocks, settings, counter, kur, time, user, wantTracking, cashName) = input;
+        var (req, calc, cust, stocks, settings, counter, kur, time, user, wantTracking, cashName, recordTime, eBelge) = input;
         var plan = new WritePlan();
-        var timeSec = new DateTime(time.Year, time.Month, time.Day, time.Hour, time.Minute, time.Second);
+        var timeSec = TruncateToSecond(time);
         var day = time.Date;
+
+        // Geriye tarihli fatura (production geçmişi, docs/schema/backdated-invoices-web-raw.txt):
+        //   TARIHI = fatura günü + kayıt saati, KAYIT_TARIHI = kayıt anı (FATURA, CARIHR, STOKHR, KASAHR);
+        //   FATURA.VADESI ve borç kaydının VADESI = kayıt günü (60 geriye tarihli faturanın 45'i); kur fatura anına göre.
+        var rec = recordTime ?? time;
+        var recSec = TruncateToSecond(rec);
+        var dueDay = rec.Date;
+        if (day > rec.Date)
+            throw new InvalidOperationException($"Fatura tarihi ({day:yyyy-MM-dd}) kayıt gününden ({rec:yyyy-MM-dd}) sonra olamaz.");
+        if (day < rec.Date)
+            plan.Warnings.Add($"Fatura {(rec.Date - day).Days} gün geriye tarihli ({day:dd.MM.yyyy}). EDM'de gönderirken son fatura tarihi " +
+                $"en geç {day:dd.MM.yyyy} olan bir seri seçilmeli (ana seride daha ileri tarihli fatura varsa yan seri).");
 
         // Döviz alanları yalnızca takip açıksa yazılır; FATURA_KUR ise kur varsa her durumda (16028, 16030).
         var tracking = wantTracking && cust.CurrencyTracking;
@@ -66,20 +83,47 @@ public static class InvoicePlanBuilder
             : null;
         var note = string.IsNullOrWhiteSpace(req.Invoice.Description) ? null : req.Invoice.Description!.Trim();
 
-        // ---- başlık döviz toplamları (16028 + 16029 ile doğrulandı) ----
-        //   ALT = Σ satır brütü/kur (satır başına 4 hane), ISK = Σ iskonto/kur (yuvarlanmaz),
-        //   ARA = ALT − ISK, KDV = Σ satır KDV'si/kur (satır başına 4 hane), GENEL = ARA + KDV
+        // ---- e-belge (16041): kutu işaretli; EFATURA_AYAR.FATURA_HAREKET_FIYAT_YUVARLA ise döviz birim fiyatı
+        //      AYAR.STOK_FIYAT_HASSASIYETI'ne yuvarlanır ve diğer döviz tutarları yuvarlanmış fiyattan türetilir ----
+        var eRound = eBelge && settings.EBelgePriceRounding;
+        if (eBelge && calc.Lines.Any(l => l.LineDiscount != Round(l.LineDiscount, calc.Precision) || l.InvoiceDiscount != Round(l.InvoiceDiscount, calc.Precision)))
+            throw new InvalidOperationException("e-belge faturada iskonto tutarları hassasiyete yuvarlanmış olmalı (InvoiceCalculator eBelgeRounding).");
+        if (eBelge && counter.Type is not ("ESF" or "EASF"))
+            plan.Warnings.Add($"e-belge fatura e-belge sayacı olmayan sayaçla ({counter.Id} {counter.Type}) yazılıyor.");
+        if (eRound && req.Invoice.Closed)
+            plan.Warnings.Add("e-belge yuvarlamalı kapalı faturada tahsilat döviz tutarı genel döviz toplamı alındı (referansla doğrulanmadı).");
+
+        var dv = calc.Lines.Select(l =>
+        {
+            if (rate is null) return null;
+            if (!eRound)
+                return new LineDvz(l.UnitPrice / rate.Sell, l.Gross / rate.Sell, l.LineDiscount / rate.Sell, l.InvoiceDiscount / rate.Sell,
+                    l.Net / rate.Sell, (l.Quantity == 0 ? 0 : l.Net / l.Quantity) / rate.Sell, l.Vat / rate.Sell);
+            var price = Round(l.UnitPrice / rate.Sell, settings.PricePrecision);      // 33.335 / 49.0184 → 0.68
+            var gross = l.Quantity * price;                                            // 3 × 0.68 = 2.04
+            var lineDisc = Round(gross * l.DiscountRate / 100m, settings.CurrencyPrecision);   // 0.102
+            var invDisc = Round((gross - lineDisc) * req.Invoice.DiscountRate / 100m, settings.CurrencyPrecision);
+            var net = gross - lineDisc - invDisc;                                      // 1.938
+            return new LineDvz(price, gross, lineDisc, invDisc, net, l.Quantity == 0 ? 0 : net / l.Quantity, net * l.VatRate / 100m);
+        }).ToList();
+
+        // ---- başlık döviz toplamları ----
+        //   e-belgesiz (16028 + 16029): ALT = Σ round4(brüt/kur), ISK = Σ iskonto/kur, KDV = Σ round4(KDV/kur)
+        //   e-belge (16041): ALT = Σ (miktar × yuvarlanmış fiyat), ISK = Σ satır iskontosu, KDV = Σ round4(net × oran)
+        //   ARA = ALT − ISK, GENEL = ARA + KDV
         var lineDiscountTotal = calc.Lines.Sum(l => l.LineDiscount);
         var invoiceDiscountTotal = calc.Lines.Sum(l => l.InvoiceDiscount);
         decimal? altDvz = null, iskDvz = null, araDvz = null, kdvDvz = null;
         if (rate is not null)
         {
-            altDvz = calc.Lines.Sum(l => Dvz4(l.Gross)!.Value);
-            iskDvz = calc.DiscountTotal / rate.Sell;
+            altDvz = eRound ? dv.Sum(d => d!.Gross) : calc.Lines.Sum(l => Dvz4(l.Gross)!.Value);
+            iskDvz = eRound ? dv.Sum(d => d!.LineDisc + d.InvDisc) : calc.DiscountTotal / rate.Sell;
             araDvz = altDvz - iskDvz;
-            kdvDvz = calc.Lines.Sum(l => Dvz4(l.Vat)!.Value);
+            kdvDvz = eRound ? dv.Sum(d => Round(d!.Vat, settings.CurrencyPrecision)) : calc.Lines.Sum(l => Dvz4(l.Vat)!.Value);
         }
         var genelDvz = araDvz + kdvDvz;
+        var lineDiscountDvz = rate is null ? (decimal?)null : dv.Sum(d => d!.LineDisc);
+        var invoiceDiscountDvz = rate is null ? (decimal?)null : dv.Sum(d => d!.InvDisc);
 
         // ---- FATURA ----
         var f = plan.Add("FATURA", InvoiceAlias)
@@ -103,8 +147,8 @@ public static class InvoicePlanBuilder
             .Set("FATURA_SERI", counter.Series)
             .Set("BLSAYACKODU", counter.Id)
             .Set("TARIHI", time)
-            .Set("VADESI", day)
-            .Set("KAYIT_TARIHI", time)
+            .Set("VADESI", dueDay)
+            .Set("KAYIT_TARIHI", rec)
             .Set("KAYDEDEN", user)
             .Set("ACIKLAMA", description)
             .Set("ACIKLAMA_2", note)
@@ -136,6 +180,8 @@ public static class InvoicePlanBuilder
             .Set("EFATURA_HBIRIMI_VERGINO", string.IsNullOrWhiteSpace(req.Invoice.SpendingUnitTaxNumber) ? null : req.Invoice.SpendingUnitTaxNumber.Trim())
             .Set("EFATURA_GONDTIPI", cust.EInvoiceSendType)
             .Set("EFATURA_HESAP", cust.EInvoiceAccount);
+        if (eBelge) f.Set("EFATURA_KULLAN", 1);         // ekrandaki e-Arşiv/e-Fatura kutusu (16039/16040)
+        if (eRound) f.Set("YUVARLAMA_KULLAN", 1);
 
         // Satır iskontosu = hareket iskontosu 1 (16029): FATURA'da toplamı ve ISK_KUL_1 bayrağı
         if (calc.DiscountTotal != 0)
@@ -145,11 +191,11 @@ public static class InvoicePlanBuilder
              .Set("TOPLAM_ISK_YUZDESI", calc.Subtotal == 0 ? 0 : Round(calc.DiscountTotal / calc.Subtotal * 100m, 2));
         }
         if (lineDiscountTotal != 0)
-            f.Set("ISK_KUL_1", 1).Set("ISK_TUTAR_1", lineDiscountTotal).Set("ISK_TUTAR_1_DVZ", Dvz(lineDiscountTotal));
+            f.Set("ISK_KUL_1", 1).Set("ISK_TUTAR_1", lineDiscountTotal).Set("ISK_TUTAR_1_DVZ", eRound ? lineDiscountDvz : Dvz(lineDiscountTotal));
         // Fatura yüzde iskontosu = cari iskontosu (16031)
         if (invoiceDiscountTotal != 0)
             f.Set("ISK_KUL_CARI", 1).Set("ISK_ORAN_CARI", req.Invoice.DiscountRate)
-             .Set("ISK_TUTAR_CARI", invoiceDiscountTotal).Set("ISK_TUTAR_CARI_DVZ", Dvz(invoiceDiscountTotal));
+             .Set("ISK_TUTAR_CARI", invoiceDiscountTotal).Set("ISK_TUTAR_CARI_DVZ", eRound ? invoiceDiscountDvz : Dvz(invoiceDiscountTotal));
 
         // ---- FATURAHR ----
         var hrAliases = new List<string>();
@@ -161,6 +207,7 @@ public static class InvoicePlanBuilder
             hrAliases.Add(alias);
             var unit = st.Unit ?? item.Unit;
             var netUnit = l.Quantity == 0 ? 0 : l.Net / l.Quantity;
+            var d = dv[l.LineNo - 1];
 
             var hr = plan.Add("FATURAHR", alias)
                 .Set("BLKODU", plan.Generator("FATURAHR_GEN", alias))
@@ -192,25 +239,25 @@ public static class InvoicePlanBuilder
             if (lineDiscountTotal != 0)
             {
                 var afterDisc1 = l.Gross - l.LineDiscount;
-                hr.Set("ISK_SNTUTAR_1", afterDisc1).Set("ISK_SNTUTAR_1_DVZ", Dvz(afterDisc1));
+                hr.Set("ISK_SNTUTAR_1", afterDisc1).Set("ISK_SNTUTAR_1_DVZ", eRound ? d!.Gross - d.LineDisc : Dvz(afterDisc1));
                 if (l.LineDiscount != 0)
-                    hr.Set("ISK_ORAN_1", l.DiscountRate).Set("ISK_TUTAR_1", l.LineDiscount).Set("ISK_TUTAR_1_DVZ", Dvz(l.LineDiscount));
+                    hr.Set("ISK_ORAN_1", l.DiscountRate).Set("ISK_TUTAR_1", l.LineDiscount).Set("ISK_TUTAR_1_DVZ", eRound ? d!.LineDisc : Dvz(l.LineDiscount));
             }
             if (invoiceDiscountTotal != 0)
                 hr.Set("ISK_ORAN_CARI", req.Invoice.DiscountRate).Set("ISK_TUTAR_CARI", l.InvoiceDiscount).Set("ISK_SNTUTAR_CARI", l.Net)
-                  .Set("ISK_TUTAR_CARI_DVZ", Dvz(l.InvoiceDiscount)).Set("ISK_SNTUTAR_CARI_DVZ", Dvz(l.Net));
+                  .Set("ISK_TUTAR_CARI_DVZ", eRound ? d!.InvDisc : Dvz(l.InvoiceDiscount)).Set("ISK_SNTUTAR_CARI_DVZ", eRound ? d!.Net : Dvz(l.Net));
 
             if (rate is not null)
             {
-                var dvzNet = Dvz(l.Net)!.Value;
+                var dvzNet = eRound ? d!.Net : Dvz(l.Net)!.Value;
                 hr.Set("DOVIZ_BIRIMI", rate.Symbol)
                   .Set("DOVIZ_ALIS", rate.Buy)
                   .Set("DOVIZ_SATIS", rate.Sell)
-                  .Set("DVZ_FIYATI", Dvz(l.UnitPrice))
-                  .Set("DVZ_FIYATI_2", Dvz(l.UnitPrice))
-                  .Set("DVZ_KDV_HARICFY", Dvz(l.UnitPrice))
-                  .Set("DVZ_IND_FIYAT", Dvz(netUnit))
-                  .Set("DVZ_ARA_TUTAR", Dvz(l.Gross))
+                  .Set("DVZ_FIYATI", eRound ? d!.Price : Dvz(l.UnitPrice))
+                  .Set("DVZ_FIYATI_2", eRound ? d!.Price : Dvz(l.UnitPrice))
+                  .Set("DVZ_KDV_HARICFY", eRound ? d!.Price : Dvz(l.UnitPrice))
+                  .Set("DVZ_IND_FIYAT", eRound ? d!.NetUnit : Dvz(netUnit))
+                  .Set("DVZ_ARA_TUTAR", eRound ? d!.Gross : Dvz(l.Gross))
                   .Set("DVZ_IND_TUTAR", dvzNet)
                   .Set("DVZ_TOPLAM_TUTAR", dvzNet)
                   .Set("DVZ_KDVLI_TUTAR", dvzNet * (1 + l.VatRate / 100m))
@@ -258,7 +305,7 @@ public static class InvoicePlanBuilder
                     .Set("ENTEGRASYON", new DerivedValue($"'FT_' || {InvoiceAlias}", InvoiceAlias, v => $"FT_{v}"))
                     .Set("EVRAK_NO", faturaNo)
                     .Set("TARIHI", timeSec)
-                    .Set("KAYIT_TARIHI", timeSec)
+                    .Set("KAYIT_TARIHI", recSec)
                     .Set("KAYDEDEN", user)
                     .Set("ACIKLAMA", description)
                     .Set("CARIKODU", cust.Code)
@@ -278,8 +325,8 @@ public static class InvoicePlanBuilder
                       .Set("DOVIZ_BIRIMI", rate.Symbol)
                       .Set("DOVIZ_ALIS", rate.Buy)
                       .Set("DOVIZ_SATIS", rate.Sell)
-                      .Set("DOVIZ_FIYATI", Dvz(netUnit))
-                      .Set("DOVIZ_TUTARI", Dvz(l.Net));
+                      .Set("DOVIZ_FIYATI", eRound ? dv[l.LineNo - 1]!.NetUnit : Dvz(netUnit))
+                      .Set("DOVIZ_TUTARI", eRound ? dv[l.LineNo - 1]!.Net : Dvz(l.Net));
                 }
             }
         }
@@ -293,8 +340,8 @@ public static class InvoicePlanBuilder
                 .Set("ENTEGRASYON", new DerivedValue($"'FTO_' || {InvoiceAlias}", InvoiceAlias, v => $"FTO_{v}"))
                 .Set("EVRAK_NO", faturaNo)
                 .Set("TARIHI", timeSec)
-                .Set("VADESI", day)
-                .Set("KAYIT_TARIHI", timeSec)
+                .Set("VADESI", dueDay)                 // FATURA.VADESI ile aynı
+                .Set("KAYIT_TARIHI", recSec)
                 .Set("KAYDEDEN", user)
                 .Set("ACIKLAMA", description)
                 .Set("ISLEM_TURU", 9)
@@ -316,15 +363,15 @@ public static class InvoicePlanBuilder
         {
             const string tahsilatAlias = "CARIHR#TAHSILAT";
             // Dövizli kapalı fatura (16032): tahsilat ve kasa tutarının dövizi = round4(genel toplam / satış kuru)
-            var tahsilatDvz = rate is null ? (decimal?)null : Round(calc.GrandTotal / rate.Sell, settings.CurrencyPrecision);
+            var tahsilatDvz = rate is null ? (decimal?)null : eRound ? Round(genelDvz!.Value, settings.CurrencyPrecision) : Round(calc.GrandTotal / rate.Sell, settings.CurrencyPrecision);
             var th = plan.Add("CARIHR", tahsilatAlias)
                 .Set("BLKODU", plan.Generator("CARIHR_GEN", tahsilatAlias))
                 .Set("BLCRKODU", cust.Id)
                 .Set("ENTEGRASYON", new DerivedValue($"'FTK_' || {InvoiceAlias}", InvoiceAlias, v => $"FTK_{v}"))
                 .Set("EVRAK_NO", faturaNo)
                 .Set("TARIHI", time)                   // borç kaydından farklı olarak milisaniyeli
-                .Set("VADESI", day)
-                .Set("KAYIT_TARIHI", time)
+                .Set("VADESI", day)                    // tahsilat: fatura günü (geriye tarihli 2 örnek)
+                .Set("KAYIT_TARIHI", rec)
                 .Set("KAYDEDEN", user)
                 .Set("ACIKLAMA", description)
                 .Set("KASA_ADI", cashName)
@@ -339,7 +386,7 @@ public static class InvoicePlanBuilder
                 .Set("KASA_ADI", cashName)
                 .Set("EVRAK_NO", faturaNo)
                 .Set("TARIHI", timeSec)
-                .Set("KAYIT_TARIHI", timeSec)
+                .Set("KAYIT_TARIHI", recSec)
                 .Set("KAYDEDEN", user)
                 .Set("ACIKLAMA", description)
                 .Set("KPB_GLTUT", calc.GrandTotal)     // kasa girişi
@@ -356,6 +403,8 @@ public static class InvoicePlanBuilder
 
         return plan;
     }
+
+    private static DateTime TruncateToSecond(DateTime t) => new(t.Year, t.Month, t.Day, t.Hour, t.Minute, t.Second);
 
     private static decimal Round(decimal v, int digits) => Math.Round(v, digits, MidpointRounding.AwayFromZero);
     private static decimal? Round(decimal? v, int digits) => v is null ? null : Round(v.Value, digits);

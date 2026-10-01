@@ -26,7 +26,7 @@ src/
 │       ├── WriteGuard                   yazma izin kontrolleri
 │       ├── DefaultValueProfile          WOLVOX'un açık 0/'' yazdığı kolonlar (config/)
 │       ├── GoldenInvoiceReader, PlanComparer   referans fatura ↔ plan karşılaştırması
-│       └── DocumentTypeResolver         (taslak, bağlanmadı) e-Fatura/e-Arşiv sayaç seçimi
+│       └── EInvoiceTypeCheck            cari e-belge türü x GİB listesi (EFATURA_FIRMA) x sayaç tutarlılığı
 ├── Wolvox.Invoice.Api/                ASP.NET Core minimal API v1 + Windows servisi + dosya logu
 └── Wolvox.Invoice.Cli/                geliştirme/doğrulama araçları (docs/development.md)
 tests/Wolvox.Invoice.Tests/            xUnit
@@ -49,7 +49,9 @@ Kaynak sistem ──POST /api/v1/invoices──▶ InvoiceProcessor
    ▶ APPROVAL_REQUIRED (AUTO_INVOICE=false)
 
 Onay ──POST /api/v1/invoices/{id}/approve──▶
-   güncel ana veriyle yeniden doğrulama → plan kurma (InvoiceWriteService)
+   güncel ana veriyle yeniden doğrulama (7 gün sınırı onay gününe göre)
+   → e-belge türü kontrolü → DOCUMENT_TYPE_MISMATCH (kayıt onay bekler)
+   → plan kurma (InvoiceWriteService; fatura zamanı = invoice_date + onay saati, kur o ana göre)
    ├─ DRY_RUN veya izin yok  → yalnızca plan döner, kayıt onay bekler
    └─ izin var + WriteGuard  → SENDING_TO_WOLVOX → tek transaction yazım → CREATED
                                 → geri okuma + PlanComparer (verification.clean)

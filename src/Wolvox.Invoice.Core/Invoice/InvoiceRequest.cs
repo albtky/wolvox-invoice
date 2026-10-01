@@ -57,6 +57,43 @@ public sealed class InvoiceHeader
     /// (FATURA/FATURAHR.ISK_ORAN_CARI / ISK_TUTAR_CARI, referans 16031). Satır iskontosuyla birlikte kullanılamaz.
     /// </summary>
     public decimal DiscountRate { get; set; }
+
+    /// <summary>
+    /// İnternet satışı (web sitesi siparişi): e-Arşiv faturada GİB'in zorunlu tuttuğu bilgiler. Verilirse fatura
+    /// internet satışı olarak işaretlenir ve elektronik teslim edilir (alıcı e-postası gerekir). WOLVOX'a yazılmaz;
+    /// yalnızca e-belgeye (UBL + EDM başlığı) girer. Bkz. docs/edm-integration.md "İnternet satışı".
+    /// </summary>
+    public InternetSaleInfo? InternetSale { get; set; }
+}
+
+public sealed class InternetSaleInfo
+{
+    /// <summary>Satışın yapıldığı web adresi (https://...).</summary>
+    public string? WebAddress { get; set; }
+
+    /// <summary>KREDIKARTI/BANKAKARTI | EFT/HAVALE | KAPIDAODEME | ODEMEARACISI | DIGER</summary>
+    public string? PaymentMethod { get; set; }
+
+    /// <summary>Ödeme aracısının adı (PaymentMethod = ODEMEARACISI).</summary>
+    public string? PaymentIntermediary { get; set; }
+
+    /// <summary>Ödeme şekli açıklaması (PaymentMethod = DIGER).</summary>
+    public string? PaymentNote { get; set; }
+
+    public DateOnly? PaymentDate { get; set; }
+
+    /// <summary>Malın gönderildiği (kargoya verildiği) tarih.</summary>
+    public DateOnly? ShipmentDate { get; set; }
+
+    public CarrierInfo? Carrier { get; set; }
+}
+
+/// <summary>Gönderiyi taşıyan: tüzel kişi (VKN + unvan) veya gerçek kişi (TCKN + ad soyad).</summary>
+public sealed class CarrierInfo
+{
+    public string? TaxNumber { get; set; }
+    public string? TcNumber { get; set; }
+    public string? Name { get; set; }
 }
 
 public sealed class InvoiceItem

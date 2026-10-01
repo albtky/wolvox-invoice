@@ -1,0 +1,22 @@
+# WOLVOX schema discovery (read-only)
+# Tarih: 2026-10-01T01:39:09
+# DSN: 176.240.28.12/3050:C:\AKINSOFT\Wolvox9\Database_FB\WEB\2022\WOLVOX.FDB
+
+Rolling back work.
+
+PARA_HASSASIYETI DOVIZ_HASSASIYET STOK_FIYAT_HASSASIYETI MIKTAR_HASSASIYETI BIRIM2_HASSASIYETI FATURA_FIYAT_YUVARLA 
+================ ================ ====================== ================== ================== ==================== 
+               4                4                      3                  3                  0                    0 
+
+
+               BLKODU FATURA_HAREKET_FIYAT_YUVARLA 
+===================== ============================ 
+                    1                            1 
+
+
+               BLKODU YUVARLAMA_KULLAN           YUVARLAMA_KPB           YUVARLAMA_DVZ 
+===================== ================ ======================= ======================= 
+                16039                1      0.0000000000000000      0.0000000000000000 
+                16028                0      0.0000000000000000      0.0000000000000000 
+                16040                1      0.0000000000000000      0.0000000000000000 
+

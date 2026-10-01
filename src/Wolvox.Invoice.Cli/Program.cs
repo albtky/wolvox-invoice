@@ -23,6 +23,7 @@ if (args.Length == 0 || args[0] is "-h" or "--help")
           null-profile <yazılan> <referans>                 NULL ↔ 0 farkları
           capture-defaults <BLKODU...>                      Varsayılan 0/'' profilini üret (config/)
           write-test <invoice.json> --confirm <external_id> WEB test DB'sine TEK fatura yaz (izin gerekir)
+          edm-get <GİB no> [--uuid <uuid>] [--pdf]          EDM'den giden faturayı OKU (XML/PDF → docs/diff/edm/)
         """);
     return 0;
 }
@@ -118,6 +119,53 @@ try
         case "compare-golden":
             if (args.Length < 2) { Console.Error.WriteLine($"{args[0]} <invoice.json>"); return 2; }
             return await PlanCommand(args[0] == "compare-golden", args, options, db, env, envPath);
+        case "edm-config-check":
+            // .env EDM kullanıcısı ↔ WOLVOX EFATURA_AYAR (WS_USER/PORTAL_USER/WS_PWD): yalnızca AYNI/FARKLI yazdırır, değer asla.
+            {
+                var row = await db.QueryAsync("SELECT FIRST 1 WS_USER, WS_PWD, PORTAL_USER FROM EFATURA_AYAR", null, async r =>
+                    await r.ReadAsync() ? (WsUser: r.IsDBNull(0) ? "" : r.GetString(0).Trim(), WsPwd: r.IsDBNull(1) ? "" : r.GetString(1).Trim(),
+                                           PortalUser: r.IsDBNull(2) ? "" : r.GetString(2).Trim()) : (WsUser: "", WsPwd: "", PortalUser: ""));
+                var u = env.GetValueOrDefault("EDM_API_USER", "").Trim();
+                var p = env.GetValueOrDefault("EDM_API_PASSWORD", "").Trim();
+                string Cmp(string a, string b) => a.Length == 0 ? "WOLVOX'ta boş" : string.Equals(a, b, StringComparison.Ordinal) ? "AYNI"
+                    : string.Equals(a, b, StringComparison.OrdinalIgnoreCase) ? "yalnızca büyük/küçük harf farkı" : "FARKLI";
+                Console.WriteLine($".env EDM_API_USER ↔ WOLVOX WS_USER    : {Cmp(row.WsUser, u)} (WOLVOX uzunluk {row.WsUser.Length}, .env {u.Length})");
+                Console.WriteLine($".env EDM_API_USER ↔ WOLVOX PORTAL_USER: {Cmp(row.PortalUser, u)}");
+                Console.WriteLine($".env EDM_API_PASSWORD ↔ WOLVOX WS_PWD  : {Cmp(row.WsPwd, p)} (WOLVOX uzunluk {row.WsPwd.Length}, .env {p.Length})");
+                return 0;
+            }
+        case "edm-extract-config":
+            // Referans UBL'den görsel şablonu (ve --supplier ile firma bilgisini) git dışı config'e çıkarır.
+            if (args.Length < 2) { Console.Error.WriteLine("edm-extract-config <referans.xml> [--supplier]"); return 2; }
+            foreach (var path in Wolvox.Invoice.Edm.Ubl.EdmLocalConfig.ExtractFrom(
+                         System.Xml.Linq.XDocument.Load(args[1]), Path.GetDirectoryName(envPath)!, args.Contains("--supplier")))
+                Console.WriteLine($"Yazıldı: {path}");
+            return 0;
+        case "ubl-build":
+            if (args.Length < 2) { Console.Error.WriteLine("ubl-build <FATURA.BLKODU> [--compare <referans.xml>]"); return 2; }
+            return await UblBuild(long.Parse(args[1]), args, db, envPath);
+        case "edm-load-draft":
+            if (args.Length < 2) { Console.Error.WriteLine("edm-load-draft <FATURA.BLKODU> [--generate-id] --confirm <BLKODU>"); return 2; }
+            return await EdmLoadDraft(long.Parse(args[1]), args, options, env, db, envPath, target);
+        case "edm-list":
+            // EDM giden fatura başlıkları (okuma): numara, profil, tarih, tutar, durum. Cari adı yazdırılmaz.
+            {
+                var o = Wolvox.Invoice.Edm.EdmOptions.FromEnv(env);
+                var from = DateTime.Parse(GetOption(args, "--from") ?? DateTime.Today.AddDays(-30).ToString("yyyy-MM-dd"), System.Globalization.CultureInfo.InvariantCulture);
+                var to = DateTime.Parse(GetOption(args, "--to") ?? DateTime.Today.ToString("yyyy-MM-dd"), System.Globalization.CultureInfo.InvariantCulture);
+                await using var edm = await Wolvox.Invoice.Edm.EdmReadClient.LoginAsync(o);
+                var list = await edm.ListOutgoingAsync(from, to, int.Parse(GetOption(args, "--limit") ?? "100"));
+                Console.WriteLine($"{list.Length} fatura ({from:yyyy-MM-dd} – {to:yyyy-MM-dd})");
+                foreach (var inv in list.OrderBy(i => i.ID))
+                {
+                    var h = inv.HEADER;
+                    Console.WriteLine($"{inv.ID,-18} {h?.PROFILEID,-14} {h?.INVOICE_TYPE,-8} {h?.ISSUE_DATE:yyyy-MM-dd} {h?.PAYABLE_AMOUNT?.Value,14} {h?.PAYABLE_AMOUNT?.currencyID,-4} {h?.STATUS}");
+                }
+                return 0;
+            }
+        case "edm-get":
+            if (args.Length < 2) { Console.Error.WriteLine("edm-get <GİB fatura no> [--uuid <uuid>] [--pdf]"); return 2; }
+            return await EdmGet(args, env, envPath, db);
         default:
             Console.Error.WriteLine($"Bilinmeyen komut: {args[0]}");
             return 2;
@@ -242,9 +290,13 @@ static async Task<(WritePlan Plan, InvoiceCounter Counter, ExchangeRate? Rate, s
         : goldenHead?["BLSAYACKODU"] is { } gc ? Convert.ToInt64(gc)
         : env.TryGetValue("WOLVOX_COUNTER_ID", out var ec) && long.TryParse(ec, out var ecv) ? ecv
         : throw new ArgumentException("--counter <FATURAFISSAYAC.BLKODU> veya .env WOLVOX_COUNTER_ID gerekli");
-    var at = GetOption(args, "--at") is { } a ? DateTime.Parse(a, System.Globalization.CultureInfo.InvariantCulture)
-        : goldenHead?["TARIHI"] is DateTime gt ? gt
-        : DateTime.Now;
+    // Fatura zamanı: --at → referansın TARIHI → istek (invoice_date + şimdiki saat, API ile aynı kural)
+    // Kayıt anı: referansın KAYIT_TARIHI → --at verildiyse o an → şimdi
+    var now = DateTime.Now;
+    var atOption = GetOption(args, "--at") is { } a ? DateTime.Parse(a, System.Globalization.CultureInfo.InvariantCulture) : (DateTime?)null;
+    var at = atOption
+        ?? (goldenHead?["TARIHI"] is DateTime gt ? gt : InvoiceWriteService.InvoiceTime(request, now));
+    var recorded = goldenHead?["KAYIT_TARIHI"] is DateTime gk ? gk : atOption ?? now;
     var user = GetOption(args, "--user")
         ?? (goldenHead?["KAYDEDEN"] as string)?.Trim()
         ?? env.GetValueOrDefault("WOLVOX_WRITE_USER", "ENTEGRASYON");
@@ -257,9 +309,15 @@ static async Task<(WritePlan Plan, InvoiceCounter Counter, ExchangeRate? Rate, s
         ?? (golden?.Tables["CARIHR"].FirstOrDefault(r => (r["ENTEGRASYON"] as string)?.StartsWith("FTK_") == true)?["KASA_ADI"] as string)?.Trim()
         ?? env.GetValueOrDefault("WOLVOX_CASH_NAME");
 
+    // e-belge: referansta EFATURA_KULLAN'dan (sayaç referansınki), aksi halde .env WOLVOX_EBELGE (sayaç cariye göre 23/43)
+    var envParams = InvoiceWriteService.ParametersFromEnv(request, env, now);
+    var eBelge = goldenHead is not null ? Convert.ToInt32(goldenHead["EFATURA_KULLAN"] ?? 0) == 1 : envParams.EBelge;
+    var calc = InvoiceCalculator.Calculate(request, eBelgeRounding: eBelge);
+    var parameters = new PlanParameters(counterId, at, user, tracking, cash, recorded, eBelge,
+        goldenHead is not null ? counterId : envParams.EFaturaCounterId, goldenHead is not null ? counterId : envParams.EArsivCounterId);
+
     // Plan kurma API ile aynı servisten
-    var built = await new InvoiceWriteService(db).BuildPlanAsync(
-        request, processed.Calculation!, processed.Customer!.Id, new PlanParameters(counterId, at, user, tracking, cash));
+    var built = await new InvoiceWriteService(db).BuildPlanAsync(request, calc, processed.Customer!.Id, parameters);
     return (built.Plan, built.Counter, built.Rate, user);
 }
 
@@ -399,6 +457,159 @@ static async Task<int> GoldenRequest(long id, WolvoxReadOnlyDb db, string envPat
     Console.WriteLine(InvoiceJson.Serialize(request));
     Console.WriteLine($"Yazıldı: {path}");
     return 0;
+}
+
+// WEB test faturasını EDM'ye TASLAK olarak yükler. Koşullar: --target test, --confirm <BLKODU>, EDM_SEND_ENABLED=true,
+// EDM_DRAFT_ONLY=true, fatura gönderilmemiş (EFATURA_DURUM=1) ve daha önce yüklenmemiş (docs/diff/edm/draft-<id>.json).
+// WOLVOX'a geri yazım yok (sonraki adım).
+static async Task<int> EdmLoadDraft(long id, string[] args, IntegrationOptions options, IReadOnlyDictionary<string, string> env, WolvoxReadOnlyDb db, string envPath, string target)
+{
+    if (target != "test") { Console.Error.WriteLine("edm-load-draft yalnızca --target test (WEB) ile."); return 2; }
+    if (GetOption(args, "--confirm") != id.ToString()) { Console.Error.WriteLine($"Onay eksik: --confirm {id}"); return 2; }
+    var root = Path.GetDirectoryName(envPath)!;
+    var marker = Path.Combine(root, "docs", "diff", "edm", $"draft-{id}.json");
+    if (File.Exists(marker)) { Console.Error.WriteLine($"Bu fatura daha önce yüklendi: {marker}"); return 2; }
+
+    var o = Wolvox.Invoice.Edm.EdmOptions.FromEnv(env);
+    var src = await new GoldenInvoiceReader(db).ReadAsync(id);
+    var f = src.Tables["FATURA"][0];
+    if (Convert.ToInt32(f["EFATURA_DURUM"] ?? 0) != 1 || f["EFATURA_FATURANO"] is string { Length: > 0 })
+        { Console.Error.WriteLine("Fatura gönderilmiş görünüyor (EFATURA_DURUM/EFATURA_FATURANO)."); return 2; }
+
+    // --request <json>: istekteki internet satışı bilgisi (API akışında saklanan istekten gelir)
+    var internetSale = GetOption(args, "--request") is { } reqPath
+        ? Wolvox.Invoice.Adapters.Wolvox.EInvoice.UblFromWolvox.InternetSaleFrom(InvoiceJson.Deserialize(await File.ReadAllTextAsync(reqPath)))
+        : null;
+    var (ubl, doc) = await BuildUbl(src, db, root, id: "", internetSale);
+    var uuid = ubl.Uuid;
+    Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
+    var xmlPath = Path.Combine(root, "docs", "diff", "edm", $"draft-{id}.xml");
+    doc.Save(xmlPath);
+    // Çift yüklemeyi önlemek için işaret ÖNCE yazılır (hata olsa bile tekrar denemek bilinçli silme gerektirir)
+    await File.WriteAllTextAsync(marker, $"{{\"blkodu\":{id},\"uuid\":\"{uuid}\",\"time\":\"{DateTime.Now:O}\",\"status\":\"loading\"}}");
+
+    Console.WriteLine($"EDM taslak yükleme: {o} — fatura {id}, UUID {uuid}, profil {ubl.Profile}, ödenecek {ubl.Payable}");
+    await using var edm = await Wolvox.Invoice.Edm.EdmReadClient.LoginAsync(o);
+    using var ms = new MemoryStream();
+    doc.Save(ms);
+    var resp = await edm.LoadDraftAsync(o, ms.ToArray(), ubl.Supplier.Id, ubl.Customer.Id,
+        ubl.Profile == Wolvox.Invoice.Edm.Ubl.UblProfile.EArsivFatura, args.Contains("--generate-id"), internetSale);
+    var rr = resp?.REQUEST_RETURN;
+    Console.WriteLine($"Sonuç: RETURN_CODE={rr?.RETURN_CODE} INTL_TXN_ID={rr?.INTL_TXN_ID} UYARI={rr?.WARNINGS}");
+    foreach (var inv in resp?.INVOICE ?? Array.Empty<Wolvox.Invoice.Edm.Generated.INVOICE>())
+        Console.WriteLine($"  ID={inv.ID} UUID={inv.UUID} durum={inv.HEADER?.STATUS} ({inv.HEADER?.STATUS_DESCRIPTION})");
+    var edmId = resp?.INVOICE?.FirstOrDefault()?.ID;
+    await File.WriteAllTextAsync(marker, $"{{\"blkodu\":{id},\"uuid\":\"{uuid}\",\"time\":\"{DateTime.Now:O}\",\"status\":\"loaded\",\"return_code\":{rr?.RETURN_CODE ?? -1},\"edm_id\":\"{edmId}\"}}");
+    if (rr?.RETURN_CODE != 0) return 3;
+
+    // --write-back: EDM numarası WOLVOX faturasına (WOLVOX'un WEB taslak gönderimiyle aynı: SUCCEED / -100)
+    if (!args.Contains("--write-back")) return 0;
+    if (string.IsNullOrWhiteSpace(edmId)) { Console.Error.WriteLine("EDM numara vermedi (--generate-id gerekli); geri yazım yapılmadı."); return 3; }
+    WriteGuard.Ensure(options, env, db.Options);
+    var erpNo = ((string?)f["FATURA_NO"])?.Trim() ?? "";
+    var wb = await new EBelgeStatusWriter(db.Options).MarkSentAsync(id, erpNo,
+        new EBelgeSentStatus(edmId, uuid, DateTime.Now, "SUCCEED", -100));
+    Console.WriteLine($"WOLVOX geri yazım: FATURA {wb.Invoice}, CARIHR {wb.CustomerMovements}, STOKHR {wb.StockMovements} satır");
+    foreach (var w in wb.Warnings) Console.WriteLine($"UYARI: {w}");
+    await File.WriteAllTextAsync(marker, $"{{\"blkodu\":{id},\"uuid\":\"{uuid}\",\"time\":\"{DateTime.Now:O}\",\"status\":\"written_back\",\"edm_id\":\"{edmId}\"}}");
+    return 0;
+}
+
+static async Task<(Wolvox.Invoice.Edm.Ubl.UblInvoice Ubl, System.Xml.Linq.XDocument Doc)> BuildUbl(
+    GoldenInvoiceReader.GoldenInvoice src, WolvoxReadOnlyDb db, string root, string? id = null,
+    Wolvox.Invoice.Edm.Ubl.UblInternetSale? internetSale = null)
+{
+    var f = src.Tables["FATURA"][0];
+    var at = (DateTime)f["TARIHI"]!;
+    var reader = new WolvoxWriteContextReader(db);
+    var rates = new List<(string, decimal)>();
+    foreach (var sym in await reader.ReadCurrencySymbolsAsync())
+        if (await reader.ReadRateAsync(sym, at) is { } r) rates.Add((sym, r.Sell));
+    var profileGuess = Convert.ToInt32(f["EFATURA_TURU"] ?? 0) == 2 ? Wolvox.Invoice.Edm.Ubl.UblProfile.EArsivFatura : Wolvox.Invoice.Edm.Ubl.UblProfile.TemelFatura;
+    var xsltPath = Wolvox.Invoice.Edm.Ubl.EdmLocalConfig.XsltPath(root, profileGuess);
+    var ubl = Wolvox.Invoice.Adapters.Wolvox.EInvoice.UblFromWolvox.Build(src, new(
+        Wolvox.Invoice.Edm.Ubl.EdmLocalConfig.LoadSupplier(root),
+        File.Exists(xsltPath) ? await File.ReadAllBytesAsync(xsltPath) : null,
+        rates, Id: id, InternetSale: internetSale));
+    return (ubl, Wolvox.Invoice.Edm.Ubl.UblWriter.Write(ubl));
+}
+
+// WOLVOX faturasından UBL üretir (docs/diff/edm/built-<BLKODU>.xml); --compare ile referans UBL'e karşı alan alan fark.
+static async Task<int> UblBuild(long id, string[] args, WolvoxReadOnlyDb db, string envPath)
+{
+    var root = Path.GetDirectoryName(envPath)!;
+    var src = await new GoldenInvoiceReader(db).ReadAsync(id);
+    var f = src.Tables["FATURA"][0];
+    var at = (DateTime)f["TARIHI"]!;
+
+    // DVZ_KUR: döviz kartındaki her para birimi için fatura anındaki satış kuru (DOVIZ_HAREKET)
+    var reader = new WolvoxWriteContextReader(db);
+    var rates = new List<(string, decimal)>();
+    foreach (var sym in await reader.ReadCurrencySymbolsAsync())
+        if (await reader.ReadRateAsync(sym, at) is { } r) rates.Add((sym, r.Sell));
+
+    var profileGuess = Convert.ToInt32(f["EFATURA_TURU"] ?? 0) == 2 ? Wolvox.Invoice.Edm.Ubl.UblProfile.EArsivFatura : Wolvox.Invoice.Edm.Ubl.UblProfile.TemelFatura;
+    var xsltPath = Wolvox.Invoice.Edm.Ubl.EdmLocalConfig.XsltPath(root, profileGuess);
+    var ubl = Wolvox.Invoice.Adapters.Wolvox.EInvoice.UblFromWolvox.Build(src, new(
+        Wolvox.Invoice.Edm.Ubl.EdmLocalConfig.LoadSupplier(root),
+        File.Exists(xsltPath) ? await File.ReadAllBytesAsync(xsltPath) : null,
+        rates));
+    var doc = Wolvox.Invoice.Edm.Ubl.UblWriter.Write(ubl);
+
+    var outDir = Path.Combine(root, "docs", "diff", "edm");
+    Directory.CreateDirectory(outDir);
+    var outPath = Path.Combine(outDir, $"built-{id}.xml");
+    doc.Save(outPath);
+    Console.WriteLine($"Üretildi: {outPath} (profil {ubl.Profile}, {ubl.Lines.Count} satır, ödenecek {ubl.Payable})");
+
+    if (GetOption(args, "--compare") is not { } refPath) return 0;
+    var diffs = Wolvox.Invoice.Edm.Ubl.UblComparer.Compare(System.Xml.Linq.XDocument.Load(refPath), doc);
+    Console.WriteLine($"Karşılaştırma ({Path.GetFileName(refPath)}): {diffs.Count} fark");
+    foreach (var d in diffs) Console.WriteLine($"  {d.Path}\n      referans: {d.Expected ?? "∅"}\n      üretilen: {d.Actual ?? "∅"}");
+    return diffs.Count == 0 ? 0 : 3;
+}
+
+// EDM'den giden faturayı OKUR (Login → GetInvoice → Logout). Gönderim yok; içerik docs/diff/edm/ altına (git dışı).
+static async Task<int> EdmGet(string[] args, IReadOnlyDictionary<string, string> env, string envPath, WolvoxReadOnlyDb db)
+{
+    var o = Wolvox.Invoice.Edm.EdmOptions.FromEnv(env);
+    if (args.Contains("--wolvox-credentials"))
+    {
+        // Web servis kullanıcı/şifresi WOLVOX'un kendi ayarından (EFATURA_AYAR.WS_USER/WS_PWD), yalnızca bellekte.
+        var (user, pwd) = await db.QueryAsync("SELECT FIRST 1 WS_USER, WS_PWD FROM EFATURA_AYAR", null, async r =>
+            await r.ReadAsync() ? (r.IsDBNull(0) ? "" : r.GetString(0).Trim(), r.IsDBNull(1) ? "" : r.GetString(1).Trim()) : ("", ""));
+        if (user.Length == 0 || pwd.Length == 0) throw new InvalidOperationException("WOLVOX EFATURA_AYAR web servis bilgisi boş.");
+        o = o with { User = user, Password = pwd };
+        Console.WriteLine("Kimlik bilgisi: WOLVOX EFATURA_AYAR (değerler yazdırılmaz)");
+    }
+    Console.WriteLine($"EDM (yalnızca okuma): {o}");
+    // Birden çok numara virgülle: edm-get PBS2026000000125,PBE2026000000426
+    var ids = args[1].StartsWith("--") ? new string?[] { null } : args[1].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    var uuid = GetOption(args, "--uuid");
+    var content = args.Contains("--pdf") ? Wolvox.Invoice.Edm.Generated.INVOICE_CONTENT_TYPE.PDF : Wolvox.Invoice.Edm.Generated.INVOICE_CONTENT_TYPE.XML;
+
+    await using var edm = await Wolvox.Invoice.Edm.EdmReadClient.LoginAsync(o);
+    Console.WriteLine("Oturum açıldı.");
+    var invoices = new List<Wolvox.Invoice.Edm.Generated.INVOICE>();
+    foreach (var id in ids) invoices.AddRange(await edm.GetOutgoingInvoiceAsync(id, uuid, content));
+    Console.WriteLine($"Bulunan: {invoices.Count}");
+
+    var outDir = Path.Combine(Path.GetDirectoryName(envPath)!, "docs", "diff", "edm");
+    Directory.CreateDirectory(outDir);
+    foreach (var inv in invoices)
+    {
+        var h = inv.HEADER;
+        Console.WriteLine($"- ID={inv.ID} UUID={inv.UUID} profil={h?.PROFILEID} tür={h?.INVOICE_TYPE} e-Arşiv={h?.EARCHIVE} internet={h?.INTERNETSALES}");
+        Console.WriteLine($"  tarih={h?.ISSUE_DATE:yyyy-MM-dd} oluşturma={h?.CDATE:yyyy-MM-dd HH:mm:ss} durum={h?.STATUS} ({h?.STATUS_DESCRIPTION}) GİB={h?.GIB_STATUS_CODE} ({h?.GIB_STATUS_DESCRIPTION})");
+        Console.WriteLine($"  tutar={h?.PAYABLE_AMOUNT?.Value} {h?.PAYABLE_AMOUNT?.currencyID} zarf={h?.ENVELOPE_IDENTIFIER}");
+        if (inv.CONTENT?.Value is { Length: > 0 } bytes)
+        {
+            var path = Path.Combine(outDir, $"{inv.ID ?? inv.UUID}.{(content == Wolvox.Invoice.Edm.Generated.INVOICE_CONTENT_TYPE.PDF ? "pdf" : "xml")}");
+            await File.WriteAllBytesAsync(path, bytes);
+            Console.WriteLine($"  içerik: {path} ({bytes.Length} byte)");
+        }
+    }
+    return invoices.Count > 0 ? 0 : 3;
 }
 
 static string? GetOption(string[] args, string name)

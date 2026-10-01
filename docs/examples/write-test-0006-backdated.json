@@ -1,0 +1,14 @@
+{
+  "external_id": "ENT-TEST-0006",
+  "customer": { "code": "PBE1624" },
+  "invoice": {
+    "type": "SALE",
+    "currency": "TRY",
+    "invoice_date": "2026-09-28",
+    "description": "ENTEGRASYON TEST FATURASI - 3 GUN GERIYE TARIHLI - SILINEBILIR"
+  },
+  "items": [
+    { "stock_code": "ST06042", "quantity": 1, "unit": "ADET", "unit_price": 100.00, "vat_rate": 20 }
+  ],
+  "totals": { "grand_total": 120.00 }
+}

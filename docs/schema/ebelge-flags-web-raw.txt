@@ -1,0 +1,57 @@
+# WOLVOX schema discovery (read-only)
+# Tarih: 2026-10-01T01:10:13
+# DSN: 176.240.28.12/3050:C:\AKINSOFT\Wolvox9\Database_FB\WEB\2022\WOLVOX.FDB
+
+Rolling back work.
+
+                SAYAC     TUR   DURUM EFATURA_KULLAN OTO_GONDERIM       EBELGE   ENTEGRATOR         ADET 
+===================== ======= ======= ============== ============ ============ ============ ============ 
+                   22       1       1              0           -1           -1           -1           70 
+                   22       1       2              1           -1            1            2          123 
+                   22       2       1              0           -1           -1           -1          187 
+                   22       2       2              1           -1            1            2           31 
+                   23       1       1              0           -1           -1           -1            4 
+                   23       1       1              0           -1            0           -1            4 
+                   23       1       1              0           -1            1           -1           21 
+                   23       1       1              1           -1           -1           -1            1 
+                   23       1       1              1           -1            1           -1            5 
+                   23       1       1              1            1           -1           -1            1 
+                   23       1       1              1            1            0           -1            1 
+                   23       1       1              1            1            1           -1            6 
+                   23       1       2              1           -1            0            2            2 
+                   23       1       2              1           -1            1            2         1339 
+                   23       2       1              0           -1            1           -1            1 
+                   43       1       2              1           -1            1            2            4 
+                   43       2       1              0           -1           -1           -1          112 
+                   43       2       1              1           -1           -1           -1            8 
+                   43       2       1              1            1           -1           -1            9 
+                   43       2       1              1            1            1           -1            1 
+
+                SAYAC     TUR   DURUM EFATURA_KULLAN OTO_GONDERIM       EBELGE   ENTEGRATOR         ADET 
+===================== ======= ======= ============== ============ ============ ============ ============ 
+                   43       2       2              0           -1            0            2            1 
+                   43       2       2              1           -1            1            2          352 
+
+
+                SAYAC   DURUM DUZENLEME        YUVARLAMA         ADET 
+===================== ======= ============= ============ ============ 
+                   22       1 DUZENLENMEMIS            0          188 
+                   22       1 DUZENLENMIS              0           69 
+                   22       2 DUZENLENMIS              1          154 
+                   23       1 DUZENLENMEMIS            0            5 
+                   23       1 DUZENLENMEMIS            1            8 
+                   23       1 DUZENLENMIS              0           25 
+                   23       1 DUZENLENMIS              1            6 
+                   23       2 DUZENLENMEMIS            0           11 
+                   23       2 DUZENLENMEMIS            1          969 
+                   23       2 DUZENLENMIS              0            4 
+                   23       2 DUZENLENMIS              1          357 
+                   43       1 DUZENLENMEMIS            0           48 
+                   43       1 DUZENLENMEMIS            1           14 
+                   43       1 DUZENLENMIS              0           64 
+                   43       1 DUZENLENMIS              1            4 
+                   43       2 DUZENLENMEMIS            0            4 
+                   43       2 DUZENLENMEMIS            1          274 
+                   43       2 DUZENLENMIS              0            3 
+                   43       2 DUZENLENMIS              1           76 
+

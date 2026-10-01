@@ -1,0 +1,27 @@
+# WOLVOX schema discovery (read-only)
+# Tarih: 2026-10-01T00:38:56
+# DSN: 176.240.28.12/3050:C:\AKINSOFT\Wolvox9\Database_FB\WEB\2022\WOLVOX.FDB
+
+Rolling back work.
+
+  LISTE_ADET   FARKLI_VKN             MIN_SURUM             MAX_SURUM 
+============ ============ ===================== ===================== 
+      773186       710888                     1                  1413 
+
+
+KART_EFATURA GIB              CARI_ADET 
+============ ============= ============ 
+           0 LISTEDE_DEGIL            1 
+           1 LISTEDE                944 
+           1 LISTEDE_DEGIL          208 
+           2 LISTEDE                 51 
+           2 LISTEDE_DEGIL         1645 
+
+
+EFATURA_TURU GIB            FATURA_ADET 
+============ ============= ============ 
+           1 LISTEDE               1147 
+           1 LISTEDE_DEGIL          434 
+           2 LISTEDE                  3 
+           2 LISTEDE_DEGIL          698 
+

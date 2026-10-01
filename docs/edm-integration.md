@@ -1,0 +1,95 @@
+# EDM doğrudan gönderim (tasarım + keşif)
+
+**Durum (2026-10-01):** Keşif. Hiçbir fatura EDM'ye entegrasyon tarafından gönderilmedi. Kullanıcı kararı: **anında gönderim gerekli** → WOLVOX'un Kontrol Panel kuyruğu (en az 30 dk aralık) yetmiyor; entegrasyon EDM web servisini doğrudan kullanacak.
+
+## Neden
+
+- WOLVOX ERP'de gönderim yalnızca arayüzden tetikleniyor: fatura kaydında "e-Arşiv gönderimi yapılsın mı?" sorusu (`EFATURA_AYAR.OTMGONDER_EARSIV/EFATURA=1`) veya **e-Fatura Gönderimi** ekranı (Seçilenleri Gönder / Gönderim Kuyruğuna Ekle).
+- Kuyruğu **WOLVOX Kontrol Panel** işler; en kısa aralık 30 dk ([AKINSOFT bilgi bankası 2687](https://bilgibankasi.akinsoft.net/tr/home/makale/2687-otomatik-e-fatura-gonderimi-nasil-yapilir)). Kuyruk şirket DB'sinde değil (kuyruğa ekleme DB'de iz bırakmadı: `docs/diff/wolvox-invoice-db-diff-11-queue.md`).
+- WEB'de `OTO_EFATURA_GONDERIMI=1` olup 2024–2025'ten beri gönderilmemiş 42 gerçek fatura var → sizde otomatik kuyruk işlenmiyor.
+
+## Mevcut WOLVOX ↔ EDM bağlantısı (WEB, değerler okunmadı)
+
+`EFATURA_AYAR`: `WS_USER`/`WS_PWD` dolu (web servis kullanıcısı), `PORTAL_USER` dolu, `ENTEGRATOR=2` (EDM), `TASLAK_DURUMU=1` (WEB taslak gönderir), `FATURA_NO_GUNCELLE=1`.
+
+Gönderilmiş faturalarda (`scripts/discovery/ebelge-gib-status.sql`): çoğunluk `EFATURA_GIB_DURUM=25`, `EFATURA_ACIKLAMA='PROCESSING'` (production gerçek gönderim); taslaklar `-100`, `'SUCCEED'`.
+
+Gönderimde WOLVOX'un değiştirdiği alanlar (16039, `docs/wolvox-invoice-write-model.md` §13): `FATURA.FATURA_NO`=`EFATURA_FATURANO`=GİB no, `FATURA_NO_ERP`=eski no, `EFATURA_DURUM` 2, `EBELGE` 1, `ENTEGRATOR` 2, `EFATURA_GUID`, `EFATURA_GOND_TARIHI`, `EFATURA_ACIKLAMA`, `EFATURA_GIB_DURUM`; `CARIHR/STOKHR.EVRAK_NO`. Yeni satır yok.
+
+## EDM web servisi
+
+- WCF, SOAP 1.1/1.2, document style. Test: `https://test.edmbilisim.com.tr/EFaturaEDM21ea/EFaturaEDM.svc` (WSDL herkese açık: `docs/edm/EFaturaEDM-test.wsdl`, 55 işlem). Test kullanıcısı: `isgelistirme@edmbilisim.com.tr`.
+- **Gerçek adres (AKINSOFT müşterileri): `https://akinsoftws.edmbilisim.com.tr/EFaturaEDM/EFaturaEDM.svc`** — `werp.exe`/`WolvoxEnt.dll` içinde gömülü; aynı 55 işlem. Genel `portal2.edmbilisim.com.tr/EFaturaEDM/EFaturaEDM.svc` adresinde bu kullanıcı "Kullanıcı Bulunamadı!" verir.
+- Kimlik: `EDM_API_USER` = WOLVOX `EFATURA_AYAR.WS_USER` (aynı). WOLVOX `WS_PWD`'yi düz metin tutmuyor (uzunluk farklı, girişte reddedildi) → şifre `.env`'den. `REQUEST_HEADER.REASON` EDM'de **zorunlu** ("REASON verilmeli").
+- İstemci: `src/Wolvox.Invoice.Edm` (`dotnet-svcutil` 8.0.0 ile WSDL'den, `System.ServiceModel.Http/Primitives` 8.1.2). `EdmReadClient` yalnızca Login/GetInvoice/Logout. CLI: `edm-get <GİB no> [--pdf]` (içerik `docs/diff/edm/`, git dışı), `edm-config-check` (.env ↔ WOLVOX yalnızca AYNI/FARKLI).
+- **İlk okuma (2026-10-01):** `PBA2026000000009` bulundu: UUID = WOLVOX `EFATURA_GUID`, `EARSIVFATURA`, Satış, 120 TRY, durum `CANCELLED - SUCCEED` (portalda silinen taslak).
+
+### Referans UBL (WOLVOX'un ürettiği, 16039)
+
+`UBLVersionID 2.1`, `CustomizationID TR1.2`, `ProfileID EARSIVFATURA`, `ID` = GİB no, `UUID`, `IssueDate` = fatura günü, `IssueTime` = `FATURA.TARIHI` saati, `InvoiceTypeCode SATIS`. `Note`'lar `EFATURA_AYAR` ayarlarından: `ACIKLAMA_2`, `DVZ_KUR:$=S_…` (**45,2714** — `FATURA_KUR`'daki 48,878 değil; kaynağı doğrulanmadı), vade, `ACIKLAMA`, `E_MAIL`, `YAZI_ILE`, `CARI_BAKIYE`. `AdditionalDocumentReference`: `SendingType=KAGIT`, `EkPrm`=ERP no (008700), **XSLT şablonu** (433 KB, gömülü). Satır: `InvoicedQuantity`, `LineExtensionAmount`, KDV `TaxTypeCode 0015`, `Item.Name`/`SellersItemIdentification`, `PriceAmount`.
+- Oturum: `Login` → `SESSION_ID`; diğer tüm çağrılarda `REQUEST_HEADER` (`SESSION_ID`, `CLIENT_TXN_ID` GUID, `ACTION_DATE`, `APPLICATION_NAME`, `CHANNEL_NAME` zorunlu).
+- İlgili işlemler (soapAction = `<İşlem>Request`): `Login`, `Logout`, `GetInvoice` (arama: `ID`, `UUID`, `DIRECTION`, `HEADER_ONLY`, `INVOICE_CONTENT_TYPE` zorunlu), `GetInvoiceStatus` (`STATUS`, `GIB_STATUS_CODE`, `EARCHIVE_REPORT_STATUS`…), `LoadInvoice` (taslak; `GENERATEINVOICEIDONLOAD` → **numarayı EDM verebilir**), `SendInvoice`, `ArchiveInvoice`, `CancelInvoice`, `GetInvoiceSerial` (`INVOICESERIALCODE`, `INVOICESENDTYPE`, `YEAR`), `CheckUser` (GİB mükellef sorgusu).
+- Profil (`GibInvoiceProfileType`): `TemelFatura`, `TicariFatura`, `Kamu`, `OzelEarsivFatura`, … ; tür (`GibInvoiceType`): `Satis`, `Iade`, `Tevkifat`, `Istisna`, …
+
+## Plan
+
+1. **Keşif (yalnızca okuma):** `.env` EDM bilgileriyle `Login` → 16039'un (`PBA2026000000009`) `GetInvoice` ile XML'i (+ `GetInvoiceStatus`) → **referans UBL**. `Logout`. Hiçbir gönderim yok (`EDM_SEND_ENABLED=false`).
+2. **UBL üretici:** WOLVOX faturası → UBL-TR XML; referans UBL ile alan alan karşılaştırma (DB'deki `compare-golden` yöntemi).
+3. **Numaralandırma ve seri:** EDM mi verir (`GENERATEINVOICEIDONLOAD`, `GetInvoiceSerial`), seri seçimi ve tarih sırası (PBS/PBA, PBE/PBB/PRO/PRE).
+4. **Gönderim + geri yazım:** gönder → dönen no/UUID/durum WOLVOX'a (yukarıdaki alanlar). Bu, entegrasyonun WOLVOX'ta **UPDATE** yapması demek; kullanıcı onayı ve ayrı güvenlik katmanı gerekir.
+5. **Güvenlik:** `EDM_SEND_ENABLED=false` varsayılan; `EDM_DRAFT_ONLY=true` iken yalnızca taslak; UUID gönderimden önce SQLite'a yazılır (çift gönderim yok); EDM başarılı + WOLVOX geri yazım başarısız → uzlaştırma (`GetInvoiceStatus`).
+6. **Test sırası:** EDM test ortamı → WEB (taslak) → production.
+
+### UBL üretici (2026-10-01)
+
+`src/Wolvox.Invoice.Edm/Ubl/` (model, `UblWriter`, `UblComparer`, `TurkishAmountInWords`, `UnitCodes`, `EdmLocalConfig`) + `Adapters.Wolvox/EInvoice/UblFromWolvox` (WOLVOX kaydı → model). CLI: `ubl-build <BLKODU> [--compare <ref.xml>]`, `edm-list`, `edm-get <no1,no2>`, `edm-extract-config <ref.xml> [--supplier]`.
+
+Referanslarla karşılaştırma (yalnızca bilinçli farklar kaldı):
+
+| WOLVOX kaydı ↔ EDM | Sonuç |
+|---|---|
+| 16005 ↔ PBS2026000000123 (production e-Arşiv, VKN alıcı, 4 satırlık not) | yalnızca `CARI_BAKIYE` (kullanıcı kararıyla yok) |
+| 16039 ↔ PBA2026000000009, 16031 ↔ PBE2026000000429 (WEB'den gönderilen) | + `DVZ_KUR` (karar: fatura anındaki kur) + satıcı adresi (WEB firma kartı production'dan farklı) |
+| 15949 ↔ PBE2026000000401 (KAMU) | **desteklenmiyor** (aşağı bakın) |
+
+Kurallar: TCKN alıcı → `Person(FirstName = unvan, FamilyName = ".")`, VKN → `PartyName`; alıcı adresinde boş `cbc:ID`; fatura notu satır satır ayrı `Note`; satır notu `[FATURAHR.BARKODU|](Memo)|||`; tutar `0.############` (nokta); YAZI_ILE grup bazlı büyük harf (`İkibinDörtyüzkırksekiz . ₺`, kuruş `… . Kr`); iskonto satırda `AllowanceCharge` (oranlıysa `MultiplierFactorNumeric`), toplamda `AllowanceTotalAmount`. Satıcı bilgisi **production'dan gönderilmiş** referanstan (`config/edm-supplier.local.json`, git dışı); XSLT `config/edm-xslt/` (git dışı).
+
+**Açık / bilinçli farklar:**
+- `DVZ_KUR`: WOLVOX döviz kartındaki eski kuru yazıyor (production'da da 45,2714); kullanıcı kararı: fatura anındaki `DOVIZ_HAREKET` kuru.
+- `CARI_BAKIYE`: eklenmiyor (kullanıcı kararı).
+- **KAMU** (`EFATURA_HBIRIMI_VERGINO` dolu): `ProfileID KAMU` + `BuyerCustomerParty` (harcama birimi VKN/ad/adres) + `PaymentMeans` (30 + IBAN). Kurum adı/adresi ve IBAN kaynağı bulunmadı → `NotSupportedException`.
+- **Yazma planı eksiği:** WOLVOX barkodlu stokta `FATURAHR.BARKODU` yazıyor (satır notunun kaynağı); `InvoicePlanBuilder` yazmıyor. Barkodlu stokla referans fatura gerekli.
+
+### Taslak yükleme + WOLVOX'a geri yazım (2026-10-01, uçtan uca çalıştı)
+
+CLI: `edm-load-draft <BLKODU> --confirm <BLKODU> [--generate-id] [--write-back]` (yalnızca `--target test`; `EDM_SEND_ENABLED=true` + `EDM_DRAFT_ONLY=true` gerekir; çift yüklemeye karşı `docs/diff/edm/draft-<id>.json` işareti yüklemeden ÖNCE yazılır).
+
+1. **16042** (ENT-TEST-0007, `WOLVOX_EBELGE=true` ile yazıldı: sayaç 43, `PBA000002638`, kutu işaretli, yuvarlama) → UBL → `LoadInvoice`, `GENERATEINVOICEIDONLOAD=false`: `RETURN_CODE=0`, `LOAD - SUCCEED`, **numara verilmedi** (UUID 228A204A…). EDM'deki XML yüklenenle birebir aynı; EDM PDF'i firma şablonuyla doğru.
+2. Aynı fatura `--generate-id --write-back`: EDM **PBS2026000000128** verdi (ana e-Arşiv serisi, sıradaki no) → `EBelgeStatusWriter`: FATURA (`FATURA_NO`/`EFATURA_FATURANO`=PBS…128, `FATURA_NO_ERP`=PBA000002638, `EFATURA_DURUM` 2, `EBELGE` 1, `ENTEGRATOR` 2, GUID, gönderim tarihi, `SUCCEED`, `-100`), CARIHR ve STOKHR `EVRAK_NO`. Önce/sonra farkı WOLVOX'un 16039 gönderimiyle aynı.
+
+Taslak durum değerleri (`SUCCEED`, `-100`) WOLVOX'un WEB taslak gönderiminden; gerçek gönderimde geçmiş veride `PROCESSING`, `25`.
+
+**Temizlik (kullanıcı):** EDM portalında iki test taslağı: numarasız UUID 228A204A… ve PBS2026000000128 (sayaç düzeltmesi gerekir).
+
+### API akışı (2026-10-01)
+
+`approve`: doğrulama → WOLVOX'a yazım (`WOLVOX_EBELGE=true`: kutu işaretli, sayaç 23/43, yuvarlama) → **EDM adımı** (`EDM_SEND_ENABLED=true` ise): UUID depoya ayrılır (`TryReserveEdmUuid`) → `EInvoiceService.LoadDraftAsync` (UBL + `LoadInvoice`, `GENERATEINVOICEIDONLOAD=true`) → numara gelirse `EBelgeStatusWriter` ile WOLVOX'a geri yazım. Durum: `COMPLETED` (taslak + geri yazım), `E_INVOICE_PENDING` (+`EDM_ERROR`). EDM hatası faturayı geri almaz; otomatik tekrar yok. `POST /api/v1/invoices/{id}/e-invoice/retry`: aynı UUID, önce EDM'de bu UUID aranır (varsa yeniden yüklenmez). `GET /invoices/{id}` → `e_invoice {uuid, invoice_no}`. Depo: `submissions.edm_uuid`, `edm_invoice_no`. Test betiği: `scripts/api/e2e-edm-draft.ps1`.
+
+**API-EDM-0001 (16044, internet satışı):** WOLVOX'a yazım temiz (280/280); EDM numaralı yüklemeyi **reddetti**: "iletilen belge tarihine uygun belge no üretilemedi, EDM portalde Tanımlar → Fatura Seri No menüsünden **İnternet Satış faturası için yeni seri** tanımlamalısınız". EDM'de kayıt oluşmadı (UUID 1756E0EF… bulunamadı). Seri tanımlanınca `e-invoice/retry`.
+
+### Gerçek gönderim (GİB'e iletme) — AÇIK
+
+Kodda yok. Geçmiş veride WOLVOX production gönderimleri `PROCESSING`/`25`; WEB (`TASLAK_DURUMU=1`) gönderimleri taslak (`SUCCEED`/`-100`, numaralı). WSDL'de `SendInvoice` (SENDER/RECEIVER/INVOICE[]), `ArchiveInvoice` (ARCHIVE), `SetArchiveInvoice` var; e-Arşiv'in hangi işlemle ve yüklenmiş taslağın UUID ile gönderilip gönderilemeyeceği dokümanda yok → **EDM teknik desteğine sorulacak**. Gerçek gönderim testi gerçek resmi belge üretir; kullanıcı kararı olmadan yapılmaz.
+
+### İnternet satışı (kullanıcı kararı 2026-10-01: web satışları internet satışı)
+
+**EDM taslak testi (16043, numarasız):** kabul (`LOAD - SUCCEED`); PDF'te satıcı "Web Sitesi", "E-Arşiv İzni Kapsamında Elektronik Olarak iletilmiştir" ve şablonun internet satışı "İade Detayları" bölümü çıktı. Numaralı yükleme için EDM'de internet satışı serisi gerekiyor (yukarı bakın). API: `invoice.internet_sale { web_address, payment_method, payment_intermediary, payment_note, payment_date, shipment_date, carrier { tax_number | tc_number, name } }` (WOLVOX'a yazılmaz; yalnızca e-belge).
+
+
+WOLVOX geçmişinde internet satışı alanları (`FATURA.EFATURA_ODEME_TURU/_DIGER`, `KARGO_FIRMASI/NO/TARIHI`) dolu **hiç fatura yok** (`scripts/discovery/internet-sales.sql`) → WOLVOX referansı yok; ilk taslak denemesinde EDM doğrulaması esas alınacak.
+
+- EDM SOAP başlığı: `INVOICEHEADER.INTERNETSALES=true` + `INTERNETSALESDETAILS`: `webAdresi`, `odemeSekli`, `odemeAracisiAdi`, `odemeTarihi`, `gonderiBilgileri{ gonderimTarihi, gonderiTasiyan{ tuzelKisi{vkn, unvan} | gercekKisi{tckn, adiSoyadi} } }`.
+- UBL (GİB e-Arşiv kılavuzu, entegratör özetleri): `AccountingSupplierParty/Party/WebsiteURI`, `PaymentMeans/PaymentMeansCode` (1 ödeme aracısı, 10 kapıda ödeme, 30 EFT/havale, 48 kredi/banka kartı, 97 diğer + `InstructionNote`), `PaymentMeans/PaymentDueDate`, `Delivery/CarrierParty` (VKN/TCKN + ad), `Delivery/Despatch/ActualDespatchDate`; gönderim tipi `ELEKTRONIK`.
+- Kaynak sistemden (PHP API) gelmesi gerekenler: web adresi, ödeme şekli (+ aracı adı / diğer açıklaması), ödeme tarihi, gönderim tarihi, taşıyıcı (VKN+unvan veya TCKN+ad soyad), alıcı e-postası (elektronik teslim).
+
+**Açık:** internet satışı e-Arşiv ek bilgileri (web adresi, ödeme şekli/tarihi, taşıyıcı) kaynak sistemden gelecek; e-Arşiv müşteriye e-posta/PDF; iptal ve iade.

@@ -1,69 +1,92 @@
 # CLAUDE.md
 
-AKINSOFT WOLVOX 9 ERP'ye güvenli ve izlenebilir fatura entegrasyonu (PRODOS BİLİŞİM). Kullanıcıyla **Türkçe** konuşulur.
+AKINSOFT WOLVOX 9 ERP'ye güvenli ve izlenebilir fatura entegrasyonu + EDM üzerinden e-belge (PRODOS BİLİŞİM). Kullanıcıyla **Türkçe** konuşulur.
 
 WOLVOX ile ilgili görevlerde `.claude/skills/wolvox-invoice-automation/SKILL.md` de geçerlidir. Bu dosyadaki güncel kararlar SKILL.md'deki genel önerilerin önüne geçer.
 
-## Şu anki durum (2026-09-30)
+## Şu anki durum (2026-10-01)
 
 | Aşama | Durum |
 |---|---|
 | Keşif, şema, manuel fatura diff analizi | Tamam |
 | Çekirdek (doğrulama, eşleştirme, decimal hesap, idempotency) | Tamam |
-| Yazma planı + referans fatura karşılaştırması | Tamam (16028: 279/279 kolon) |
-| WEB test şirketine gerçek yazım (CLI + API) | Tamam (16033–16038, geri okuma temiz, kullanıcı WOLVOX'ta kontrol etti) |
-| HTTP API v1 + Windows servisi paketi + kurulum kılavuzu | Tamam; servis **henüz hiçbir makinede kurulmadı** (kullanıcı sunucuda kendisi kuracak) |
-| Production hazırlık dokümanı | Yazıldı: `docs/production-readiness.md` |
+| Yazma planı + referans fatura karşılaştırması | Tamam (16028: 279/279; e-belge 16041: 226/226) |
+| Fatura tarihi (geriye tarihli, 7 gün) | Tamam; WEB'de yazıldı (16039) ve WOLVOX'tan EDM'ye gönderildi |
+| e-belge yazımı (`WOLVOX_EBELGE=true`) | Tamam: kutu işaretli, sayaç cariye göre 23/43, WOLVOX e-belge yuvarlaması |
+| UBL üretimi | Tamam: WOLVOX'un EDM'ye gönderdiği XML'le birebir (yalnızca bilinçli farklar) |
+| EDM web servisi | **Taslak** akışı WEB'de uçtan uca çalışıyor: API onay → WOLVOX yazımı → UBL → `LoadInvoice` → numara WOLVOX'a geri yazım |
+| İnternet satışı | API + UBL + EDM başlığı tamam; numarasız taslak kabul edildi. **Numaralı yükleme için EDM portalında internet satışı serisi tanımı bekleniyor** |
+| HTTP API v1 + Windows servisi paketi | Tamam; servis **henüz hiçbir makinede kurulmadı** |
+| **Gerçek gönderim (GİB)** | **Kodda yok.** Doğru EDM metodu (SendInvoice / ArchiveInvoice, taslağın UUID ile gönderimi, numara) EDM teknik desteğine soruluyor; kullanıcı kararı olmadan açılmaz |
 | **Production'a yazma** | **KAPALI.** Engeller: `docs/production-readiness.md` §0 |
 
-**Sıradaki olası işler:** production engelleri (e-Fatura/e-Arşiv sayaç seçimi — taslak `Write/DocumentTypeResolver.cs`, bağlanmadı ve commit'lenmedi; production yazma kilidi; e-belge süreci), kısıtlı Firebird kullanıcısının WEB'de doğrulanması, e-belge durum takibi. **PHP bağlantı modeli (push/pull): kullanıcı "daha sonra bakacağım" dedi; kendisi açmadan tekrar sorma.**
+**Sıradaki işler:**
+1. Kullanıcı EDM'de internet satışı serisini tanımlayınca bekleyen API-EDM-0001'i `POST /api/v1/invoices/API-EDM-0001/e-invoice/retry` ile yeniden dene.
+2. EDM'nin cevabıyla gerçek gönderim tasarımı (kullanıcı kararı).
+3. KAMU faturası (`BuyerCustomerParty` + IBAN kaynağı) ve barkodlu stok (`FATURAHR.BARKODU` planda yok) — referans gerekirse EDM'den okunur.
+4. Production engelleri (yazma kilidi, kısıtlı Firebird kullanıcısı, yedek provası).
+
+**PHP bağlantı modeli (push/pull): kullanıcı "daha sonra bakacağım" dedi; kendisi açmadan tekrar sorma.**
 
 ## Değişmez güvenlik kuralları
 
 - **Production DB'ye (şirket 001) yazma yok.** Kod da engelliyor (`WriteGuard`); bu kilit ancak kullanıcının açık kararı ve ayrı bir geliştirme/inceleme ile kaldırılır.
-- WEB test DB'sine her yazım: **kullanıcı yedek alır + açık onay verir** → önce DRY_RUN prova → `.env`'de `ALLOW_DIRECT_DB_WRITE=true`, `DRY_RUN=false` → yazım → **bayraklar hemen geri kapatılır** (betiklerde `finally`).
-- Tüm WOLVOX okumaları READ ONLY transaction ile yapılır. DB'ye yazan tek yol `InvoiceWriteService` → `WolvoxPlanExecutor`. Başka INSERT/UPDATE/DELETE kodu yazma.
-- Doğrulanmamış tablo/kolon/generator/trigger adı uydurma. Yeni bir WOLVOX davranışı ancak **referans fatura + `compare-golden`** ile doğrulandıktan sonra koda girer (`docs/development.md`).
-- Entegrasyon **e-belge göndermez**; faturayı `EFATURA_DURUM=1` bırakır. Gönderilmiş/resmi faturaya dokunulmaz. WOLVOX'a yazılmış faturada API revizyonu reddedilir.
+- WEB test DB'sine her yazım: **kullanıcı yedek alır + açık onay verir** → önce DRY_RUN prova → `.env` bayrakları **yalnızca komut süresince** açılır (`ALLOW_DIRECT_DB_WRITE=true`, `DRY_RUN=false`, gerekirse `WOLVOX_EBELGE=true`, `EDM_SEND_ENABLED=true`) → orijinal `.env` baytları `finally` ile geri yüklenir.
+- Tüm WOLVOX okumaları READ ONLY transaction ile yapılır. DB'ye yazan yalnızca iki yol var, ikisi de `WriteGuard` arkasında:
+  - `InvoiceWriteService` → `WolvoxPlanExecutor`: yeni fatura INSERT.
+  - `EBelgeStatusWriter`: EDM sonucunu **gönderilmemiş** (`EFATURA_DURUM=1`, `EFATURA_KULLAN=1`, GİB no boş, beklenen `FATURA_NO`) faturaya UPDATE. Alanlar WOLVOX'un kendi gönderimiyle aynı (16039 diff'i).
+  - Başka INSERT/UPDATE/DELETE kodu yazma.
+- **EDM:** entegrasyon e-belgeyi EDM web servisine kendisi yükler (kullanıcı kararı: **anında gönderim**; WOLVOX/Kontrol Panel kuyruğu en az 30 dk ve sizde işlenmiyor). Şu an **yalnızca taslak** (`LoadInvoice`); `SendInvoice`/`ArchiveInvoice` kodda yok. `.env`: `EDM_SEND_ENABLED=false` (yalnızca komut süresince açılır), `EDM_DRAFT_ONLY=true`. UUID yüklemeden **önce** depoya ayrılır; yeniden denemede önce EDM'de UUID aranır (çift belge yok).
+- Gönderilmiş/resmi faturaya dokunulmaz. WOLVOX'a yazılmış faturada API revizyonu reddedilir. Entegrasyonun yazdığı faturayı **WOLVOX'tan ayrıca gönderme** (aynı fatura iki kez EDM'ye gider).
+- Doğrulanmamış tablo/kolon/generator/trigger adı uydurma. Yeni bir WOLVOX davranışı ancak **referans fatura + `compare-golden`**, UBL davranışı ancak **EDM'den okunan referans XML + `ubl-build --compare`** ile doğrulandıktan sonra koda girer. Doğrulanamayan durum **açık hatayla durur** (KAMU, barkod, internet satışı + e-Fatura).
 - Aynı `external_id` ikinci faturayı oluşturmaz (SQLite deposu esas kaynak; WOLVOX'ta fatura kalıcı silinebilir).
 - Para hesabı yalnızca `decimal`. `AUTO_INVOICE=false`.
-- **Gizli bilgiler:** şifre, token, API anahtarı ve `.env` içeriği hiçbir dosyaya, commit'e, dokümana ya da sohbete yazılmaz; komut çıktılarında maskelenir. `.env`'deki değerler gerektiğinde değer yazdırılmadan okunur.
+- **Gizli bilgiler:** şifre, token, API anahtarı ve `.env` içeriği hiçbir dosyaya, commit'e, dokümana ya da sohbete yazılmaz; komut çıktılarında maskelenir. `.env`'deki değerler gerektiğinde yazdırılmadan okunur (`edm-config-check` yalnızca AYNI/FARKLI söyler). **`.env.example` git'e girer**: kullanıcı bir kez EDM şifresini oraya yazdı → her commit öncesi `.env.example`'da dolu kimlik bilgisi kontrol edilir.
+- Gerçek müşteri verisi (EDM'den okunan referans XML/PDF, snapshot'lar) yalnızca git dışı `docs/diff/` altında; firma bilgisi `config/edm-supplier.local.json`, şablonlar `config/edm-xslt/` (git dışı).
 
 ## Test faturası güvenliği (WEB şirketi)
 
-WEB şirketi production'ın kopyası. **e-Fatura otomatik gönderimi açık ve gerçek entegratör hesabı tanımlı.** Kullanıcı iki kez gerçek e-Fatura mükellefi cariye (429) test faturası kesti ve entegratöre taslak düştü. Kullanıcı test faturası keseceğini söylediğinde **her seferinde** şunları hatırlat:
-- TEST_CARI (`PBE1624`) / TEST-STOK (`ST06042`) ya da sahte test kartları kullanılsın,
-- e-belge gönderilmesin,
-- "kaydet ve dokunma".
+WEB şirketi production'ın kopyası; **gerçek EDM hesabına bağlı** (`EFATURA_AYAR.TASLAK_DURUMU=1`: WOLVOX'tan gönderilenler taslak düşer). Test faturaları: TEST_CARI (`PBE1624`, TCKN 11111111111, e-Arşiv) / TEST-STOK (`ST06042`, barkodsuz).
 
-Gerçek cari ya da gönderim görürsen yanıtın **başında** uyar ve portaldaki taslağı sildirmeyi iste.
+- **Kullanıcı fatura kesmekten yoruldu:** yeni referans için önce EDM'den okunan gerçek faturaları (`edm-list`, `edm-get`) ve kendi WEB test yazımlarını kullan; kullanıcıdan fatura kesmesini yalnızca başka yolu yoksa iste. İstersen her seferinde TEST_CARI / "kaydet ve dokunma" / e-belge gönderme hatırlatması yap.
+- Gerçek cari ya da istenmeyen gönderim görürsen yanıtın **başında** uyar ve portaldaki taslağı sildir.
+- WOLVOX'un "e-Fatura Gönderimi" ekranında **"Listelenmiş Kayıtları Gönderim Kuyruğuna Ekle"** listedeki **tüm** kayıtları ekler (WEB'de 80+ gerçek bekleyen fatura var) → yalnızca filtrelenmiş liste.
 
-Referans faturalar: 16028 (en temiz; kalıcı silinmemeli), 16029–16032. Hepsi "sil" ile işaretli ama DB'de duruyor.
+**Referans faturalar (WEB):** 16028 (e-belgesiz en temiz; silinmemeli), 16029–16032, 16039 (geriye tarihli; WOLVOX'tan PBA2026000000009 olarak gönderildi), 16040–16041 (WOLVOX'un e-Arşiv işaretli kaydı; 16041 çok satırlı e-belge referansı). **Test yazımları:** 16033–16038, 16042 (EDM numaralı taslak PBS2026000000128, geri yazıldı), 16043 (internet satışı, numarasız taslak), 16044 (API-EDM-0001, EDM_ERROR, bekliyor).
+**EDM'de temizlenecek test taslakları:** 228A204A… (numarasız), PBS2026000000128 (PBS sayacı düzeltilecek), 4DE2CD58… (internet satışı).
 
 ## Alınmış kararlar
 
-- **Entegrasyon yöntemi:** kontrollü doğrudan DB yazımı. Resmi fatura API'si yok; Web Entegrasyon modülü yalnızca WOLVOX → web yönünde çalışıyor.
-- **Teknoloji:** .NET 8 (C#), FirebirdClient 10.x (Firebird 2.5.6 ile doğrulandı), SQLite depo, ASP.NET Core minimal API, Windows servisi. Varsayılan paket runtime gömülü.
-- **Mimari:** kaynak sistem ⇄ HTTP/JSON ⇄ .NET servisi (WOLVOX sunucusunda / aynı ağda) ⇄ Firebird. PHP'de .NET gerekmez.
-- **Tutar:** satırda yuvarlama yok; KDV oran bazında ve genel toplam 4 hane (`AYAR.PARA_HASSASIYETI`); kaynakla karşılaştırma kuruş düzeyinde.
-- **Döviz:** varsayılan cari kartına göre ($) (`WOLVOX_CURRENCY_TRACKING=cari`); fatura bazında `currency_tracking:false` ile dövizsiz.
-- **Kapalı fatura:** `closed:true` → kasa tahsilatı (`WOLVOX_CASH_NAME`). Banka/POS tahsilatı canlıya geçişte (banka tanımları gerekiyor).
-- **İskonto:** satır = hareket iskontosu 1; fatura yüzde iskontosu = cari iskontosu alanları; ikisi birlikte reddedilir. KDV sonrası iskonto yok. Cari kartındaki iskonto uygulanmaz, fatura onaya düşer.
-- **Düzenleme:** yalnızca taslakta (WOLVOX'a yazılmamış kayıt → API `PUT`). Resmi faturada düzenleme yok; gerekirse kapalı fatura yaklaşımı.
+- **Entegrasyon yöntemi:** kontrollü doğrudan DB yazımı (resmi fatura API'si yok) + EDM web servisi ile e-belge.
+- **Teknoloji:** .NET 8 (C#), FirebirdClient 10.x (Firebird 2.5.6), SQLite depo, ASP.NET Core minimal API, Windows servisi, WCF istemcisi (`dotnet-svcutil` 8.0.0 yerel araç, `System.ServiceModel.Http/Primitives` 8.1.2). Varsayılan paket runtime gömülü.
+- **Mimari:** kaynak sistem ⇄ HTTP/JSON ⇄ .NET servisi ⇄ Firebird (WOLVOX) + HTTPS/SOAP ⇄ EDM. PHP'de .NET gerekmez.
+- **Tutar:** satırda yuvarlama yok; KDV oran bazında ve genel toplam 4 hane (`AYAR.PARA_HASSASIYETI`); kaynakla karşılaştırma kuruş düzeyinde. **e-belge faturada** (16041) iskonto tutarı da 4 haneye yuvarlanır ve döviz birim fiyatı `AYAR.STOK_FIYAT_HASSASIYETI` (3) haneye yuvarlanıp diğer döviz tutarları ondan türetilir (`EFATURA_AYAR.FATURA_HAREKET_FIYAT_YUVARLA=1`).
+- **Döviz:** varsayılan cari kartına göre ($) (`WOLVOX_CURRENCY_TRACKING=cari`); fatura bazında `currency_tracking:false` ile dövizsiz. Yalnızca TRY belge (USD belge para birimi yok).
+- **Kapalı fatura:** `closed:true` → kasa tahsilatı (`WOLVOX_CASH_NAME`). Banka/POS canlıya geçişte.
+- **İskonto:** satır = hareket iskontosu 1; fatura yüzde iskontosu = cari iskontosu; ikisi birlikte reddedilir. KDV sonrası iskonto yok. Cari kartındaki iskonto uygulanmaz, fatura onaya düşer.
+- **Düzenleme:** yalnızca WOLVOX'a yazılmamış kayıtta (API `PUT`). Resmi faturada düzenleme yok.
 - **Cari eşleştirme:** VKN → TCKN → kod; isimle eşleştirme yok. Stok yalnızca `stock_code`.
 - **API:** `/api/v1`, `X-Api-Key`, yalnızca localhost; tanınmayan JSON alanı → 400; aynı istek → `replayed`, farklı içerik → 409.
-- **Kaydeden:** `ENTEGRASYON`. Test sayacı 22; production sayacı e-Fatura 23 / e-Arşiv 43 (otomatik seçim engeli açık).
-- **e-Belge entegratörü: EDM.** WOLVOX sayacı yalnızca belge türünü ve iç (ERP) numarayı belirler. Resmi GİB numarası, seri ve tarih sırası kuralı (geriye tarihli fatura başka seriden) **EDM portalında** yönetilir; entegrasyon bunu yönetmez.
-- **Fatura tarihi:** `invoice_date` şu an yazımda kullanılmıyor (onay anı yazılıyor). Öneri kullanıcı onayında: `invoice_date` → fatura tarihi, kur o tarihe göre, en fazla 7 gün geriye, geriye tarihlide EDM seri uyarısı.
+- **Sayaç / belge türü (güncel):**
+  - e-belge modu (`WOLVOX_EBELGE=true`, EDM akışı): sayaç cariye göre — e-Arşiv carisi **43** (`WOLVOX_EASF`), e-Fatura carisi **23** (`WOLVOX_ESF`). WOLVOX da kutu işaretlenince 43'e geçiyor (16040/16041).
+  - e-belgesiz mod: `WOLVOX_COUNTER_ID` (22, A seri). A seri yalnızca WOLVOX_SF faturalarının ilk numarası; gönderimde EDM numarası `FATURA_NO`'ya, eski no `FATURA_NO_ERP`'ye.
+  - e-Fatura/e-Arşiv ayrımı `EFATURA_TURU` = `CARI.EFATURA_KULLAN` (1/2). Onayda `EInvoiceTypeCheck`: kart e-Arşiv + VKN GİB listesinde (`EFATURA_FIRMA`) → `DOCUMENT_TYPE_MISMATCH`; kart e-Fatura + listede yok → yalnızca uyarı (liste eksik).
+  - Ekrandaki e-Arşiv/e-Fatura kutusu = `FATURA.EFATURA_KULLAN`. `OTO_EFATURA_GONDERIMI` yazılmaz.
+- **e-Belge entegratörü: EDM.** Resmi numara `<seri><yıl><9 hane>`; seriler yıl bazlı (e-Arşiv PBS ana / PBA yan, e-Fatura PBE ana / PBB / PRO / PRE), tarih sırası kuralı EDM'de. EDM taslağa numara verirken seriyi kendisi seçer (16042 → PBS, sıradaki). **İnternet satışı ayrı seri ister.** Numara boşluğunu kullanıcı EDM sayacından düzeltir.
+- **EDM bağlantısı:** gerçek adres `https://akinsoftws.edmbilisim.com.tr/EFaturaEDM/EFaturaEDM.svc` (AKINSOFT'a özel; `werp.exe` içinde; genel `portal2` adresi bu kullanıcıyı tanımıyor). Kullanıcı = WOLVOX `EFATURA_AYAR.WS_USER`; şifre `.env`'de (WOLVOX'taki `WS_PWD` şifreli). `REQUEST_HEADER.REASON` zorunlu.
+- **UBL (WOLVOX'la aynı, bilinçli farklar hariç):** notlar `[fatura notu satır satır]`, `DVZ_KUR`, `Fatura Vadesi`, `ACIKLAMA`, `E_MAIL`, `YAZI_ILE` (grup bazlı büyük harf, `… . ₺ … . Kr`); TCKN alıcı → `Person(unvan, ".")`, VKN → `PartyName`; satır notu `[barkod|](Memo)|||`; `EkPrm` = WOLVOX iç numarası; WOLVOX'un XSLT şablonu gömülür. **Bilinçli farklar (kullanıcı kararı):** `DVZ_KUR` fatura anındaki `DOVIZ_HAREKET` kurundan (WOLVOX döviz kartındaki eski 45,2714'ü yazıyor); `CARI_BAKIYE` notu yok. Firma bilgisi **production'dan gönderilmiş** referanstan (WEB firma kartı farklı).
+- **İnternet satışı:** web satışları internet satışı (kullanıcı). API `invoice.internet_sale` (web adresi, ödeme şekli/aracı/açıklama, ödeme tarihi, kargo tarihi, taşıyıcı VKN/TCKN + ad). WOLVOX'a yazılmaz; UBL'de `WebsiteURI`, `Delivery/CarrierParty`, `PaymentMeans`, gönderim tipi `ELEKTRONIK`; EDM başlığında `INTERNETSALES` + `INTERNETSALESDETAILS`. Yalnızca e-Arşiv; alıcı e-postası zorunlu.
+- **Fatura tarihi:** `invoice_date` boş/bugün → onay anı; geçmiş gün → o gün + onay saati; en fazla 7 gün geriye (onay günü esas); kur fatura anına göre; `KAYIT_TARIHI` = onay anı, `VADESI` = kayıt günü; geriye tarihlide EDM seri uyarısı.
+- **Desteklenmeyen (açık hata):** KAMU faturası (`EFATURA_HBIRIMI_VERGINO` dolu), barkodlu stokta `FATURAHR.BARKODU`, internet satışı + e-Fatura alıcı, USD belge.
 
 ## Çalışma alışkanlıkları
 
 - Önemli görevlerin sonunda kısa rapor: **Yapılanlar · Tespitler · Test sonucu · Riskler · Sonraki adım**.
-- İndirme ve kurulum (NuGet, SDK, runtime), `.env` değişikliği, DB yazımı ve push öncesi: ne yapılacağını söyle, onay al.
-- Kullanıcı "başla" dediğinde **en son önerilen sırayı** izle; belirsizse sor. Sıra: 1) API E2E → 4) CLI temizliği → 2) Windows servisi → 3) production dokümanı (hepsi tamam).
-- Commit: yalnızca ilgili dosyaları ekle, commit öncesi gizli değer taraması yap. `.env`, `data/`, `logs/`, `publish/`, `docs/diff/`, `.claude/settings.local.json` git dışı. Uzak depo `Prodos-Bilisim/wolvox-invoice` (private), dal `main`. Commit sonu: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`
+- İndirme ve kurulum (NuGet, SDK, araç), `.env` değişikliği, DB yazımı, EDM yüklemesi ve push öncesi: ne yapılacağını söyle, onay al. Kullanıcı "devam et / başlayabilirsin" dediğinde önerilen adımları onay sayıp ilerle, ama gerçek GİB gönderimi ve production için ayrıca sor.
+- **Commit:** kullanıcı "en sona bırak" dedi → tüm iş bitince tek seferde, gizli değer taramasıyla. Yalnızca ilgili dosyalar. `.env`, `data/`, `logs/`, `publish/`, `docs/diff/`, `config/*.local.json`, `config/edm-xslt/`, `.claude/settings.local.json` git dışı. Uzak depo `Prodos-Bilisim/wolvox-invoice` (private), dal `main`. Commit mesajını Write aracıyla dosyaya yaz (PowerShell `Out-File` BOM ekliyor). Commit sonu: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`
 - `dotnet` PATH'te değil: `$env:PATH="C:\Program Files\dotnet;$env:PATH"`. `dotnet test` CLI/API'yi derlemez; önce `dotnet build`.
-- PowerShell 5.1 ve Türkçe kültür tuzakları (regex `I`, BOM'suz UTF-8, stderr + Stop): `docs/development.md` → "Bilinen tuzaklar".
+- PowerShell 5.1 ve Türkçe kültür tuzakları: `docs/development.md` → "Bilinen tuzaklar". **`.env` anahtarlarını regex'le işlerken `-cmatch` / `CultureInvariant` kullan** (`-match '^[A-Z_]+'` `I` harfini eşleştirmiyor; bu yüzden bir kez EDM kimlik bilgileri silindi).
+- Firebird `GROUP BY 1` + `EXISTS` alt sorgusu hata verir → türetilmiş tablo kullan.
 
 ## Doküman haritası
 
@@ -72,9 +95,12 @@ Referans faturalar: 16028 (en temiz; kalıcı silinmemeli), 16029–16032. Hepsi
 | `README.md` | Kullanıcı/geliştirici girişi |
 | `docs/architecture.md` | Bileşenler, akış, durumlar, güvenlik katmanları |
 | `docs/development.md` | Ortam, CLI, referans fatura yöntemi, test yazımı prosedürü, commit kuralları, tuzaklar |
-| `docs/wolvox-invoice-write-model.md` | **WOLVOX fatura yazma modeli ve tüm referans kanıtları** (senaryolar, kurallar, yaşam döngüsü) |
-| `docs/wolvox-schema.md`, `docs/wolvox-discovery.md` | Şema özeti, keşif raporu (bağlantı ayrıntıları dahil) |
-| `docs/api.md` | API v1 uç noktaları, hata kodları, revizyon/alan ekleme süreci, PHP örneği |
+| `docs/wolvox-invoice-write-model.md` | **WOLVOX fatura yazma modeli ve referans kanıtları** (§12 sayaç/geriye tarih, §13 e-Arşiv kutusu ve gönderim, e-belge yuvarlaması) |
+| `docs/edm-integration.md` | **EDM tasarımı ve kanıtları**: bağlantı, referans UBL, UBL üretici, taslak + geri yazım, API akışı, internet satışı, açık konular |
+| `docs/edm/EFaturaEDM-test.wsdl` | EDM servis tanımı (55 işlem) |
+| `docs/wolvox-schema.md`, `docs/wolvox-discovery.md` | Şema özeti, keşif raporu |
+| `docs/api.md` | API v1 uç noktaları, hata kodları, internet satışı alanları, PHP örneği |
 | `docs/deployment-windows-service.md` | Sunucu kurulum kılavuzu |
-| `docs/production-readiness.md` | Production engelleri, kısıtlı Firebird kullanıcısı, yedek/geri dönüş, port kapatma, ilk yazım kontrol listesi |
+| `docs/production-readiness.md` | Production engelleri, kısıtlı Firebird kullanıcısı, yedek/geri dönüş, port kapatma |
+| `scripts/discovery/*.sql` | Salt okunur analizler (sayaç kullanımı, geriye tarih, GİB listesi, e-belge bayrakları, yuvarlama ayarları…) |
 | `docs/wolvox-*diff*.md`, `docs/schema/` | Ham diff ve şema çıktıları (tarihsel kanıt) |

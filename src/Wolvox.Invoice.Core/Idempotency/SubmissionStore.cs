@@ -13,7 +13,9 @@ public sealed record SubmissionRecord(
     long? WolvoxInvoiceId,
     string? WolvoxInvoiceNo,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    string? EdmUuid = null,          // e-belge ETTN (EDM'ye yüklemeden ÖNCE yazılır: çift yüklemeye karşı)
+    string? EdmInvoiceNo = null);    // EDM'nin verdiği GİB numarası
 
 public enum ReserveOutcome
 {
@@ -70,6 +72,9 @@ public sealed class SubmissionStore : IDisposable
         // Geçiş: onay sonradan geldiğinde plan kurabilmek için isteğin kendisi saklanır
         if (!ColumnExists("submissions", "request_json"))
             Exec("ALTER TABLE submissions ADD COLUMN request_json TEXT");
+        // Geçiş: EDM (e-belge) alanları
+        if (!ColumnExists("submissions", "edm_uuid")) Exec("ALTER TABLE submissions ADD COLUMN edm_uuid TEXT");
+        if (!ColumnExists("submissions", "edm_invoice_no")) Exec("ALTER TABLE submissions ADD COLUMN edm_invoice_no TEXT");
     }
 
     private bool ColumnExists(string table, string column)
@@ -208,6 +213,40 @@ public sealed class SubmissionStore : IDisposable
         }
     }
 
+    /// <summary>EDM'ye yüklemeden önce: ETTN ayrılır (aynı fatura ikinci kez yüklenmez). Yalnızca CREATED ve UUID'siz kayıtta.</summary>
+    public bool TryReserveEdmUuid(string externalId, Guid uuid)
+    {
+        lock (_gate)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = """
+                UPDATE submissions SET edm_uuid = $u, status = $st, updated_at = $now
+                WHERE external_id = $id AND edm_uuid IS NULL AND status = $created
+                """;
+            cmd.Parameters.AddWithValue("$u", uuid.ToString().ToUpperInvariant());
+            cmd.Parameters.AddWithValue("$st", InvoiceStatus.EInvoicePending.ToString());
+            cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+            cmd.Parameters.AddWithValue("$id", externalId);
+            cmd.Parameters.AddWithValue("$created", InvoiceStatus.Created.ToString());
+            return cmd.ExecuteNonQuery() == 1;
+        }
+    }
+
+    /// <summary>EDM sonucu: numara ve WOLVOX'a geri yazıldıysa COMPLETED.</summary>
+    public void MarkEInvoice(string externalId, InvoiceStatus status, string? edmInvoiceNo, bool writtenBackToWolvox, string? errorCode = null)
+    {
+        lock (_gate)
+        {
+            Exec("""
+                UPDATE submissions SET status = $st, edm_invoice_no = COALESCE($no, edm_invoice_no),
+                       wolvox_invoice_no = CASE WHEN $wb = 1 AND $no IS NOT NULL THEN $no ELSE wolvox_invoice_no END,
+                       error_code = $err, updated_at = $now
+                WHERE external_id = $id
+                """, null, ("$id", externalId), ("$st", status.ToString()), ("$no", edmInvoiceNo), ("$wb", writtenBackToWolvox ? 1 : 0), ("$err", errorCode),
+                ("$now", DateTimeOffset.UtcNow.ToString("O")));
+        }
+    }
+
     public SubmissionRecord? Get(string externalId)
     {
         lock (_gate) return Get(externalId, null);
@@ -245,7 +284,8 @@ public sealed class SubmissionStore : IDisposable
         using var cmd = _conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            SELECT external_id, request_hash, status, error_code, wolvox_invoice_id, wolvox_invoice_no, created_at, updated_at
+            SELECT external_id, request_hash, status, error_code, wolvox_invoice_id, wolvox_invoice_no, created_at, updated_at,
+                   edm_uuid, edm_invoice_no
             FROM submissions WHERE external_id = $id
             """;
         cmd.Parameters.AddWithValue("$id", externalId);
@@ -256,7 +296,8 @@ public sealed class SubmissionStore : IDisposable
             r.IsDBNull(3) ? null : r.GetString(3),
             r.IsDBNull(4) ? null : r.GetInt64(4),
             r.IsDBNull(5) ? null : r.GetString(5),
-            DateTimeOffset.Parse(r.GetString(6)), DateTimeOffset.Parse(r.GetString(7)));
+            DateTimeOffset.Parse(r.GetString(6)), DateTimeOffset.Parse(r.GetString(7)),
+            r.IsDBNull(8) ? null : r.GetString(8), r.IsDBNull(9) ? null : r.GetString(9));
     }
 
     private void Exec(string sql, SqliteTransaction? tx = null, params (string Name, object? Value)[] args)

@@ -10,7 +10,9 @@ public sealed record WolvoxSettings(
     bool AutoDescription,         // AYAR.SF_OTO_ACIKLAMA
     int AutoDescriptionMaxLines,  // AYAR.SF_OTO_ACIKLAMA_ADET
     int MoneyPrecision,           // AYAR.PARA_HASSASIYETI
-    int CurrencyPrecision);       // AYAR.DOVIZ_HASSASIYET
+    int CurrencyPrecision,        // AYAR.DOVIZ_HASSASIYET
+    int PricePrecision = 3,       // AYAR.STOK_FIYAT_HASSASIYETI (e-belge döviz fiyat yuvarlaması, 16041)
+    bool EBelgePriceRounding = true); // EFATURA_AYAR.FATURA_HAREKET_FIYAT_YUVARLA
 
 /// <summary>FATURAFISSAYAC satırı: belge numarası sayacı.</summary>
 public sealed record InvoiceCounter(

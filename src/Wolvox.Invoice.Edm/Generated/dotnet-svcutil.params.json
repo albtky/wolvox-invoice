@@ -1,0 +1,16 @@
+{
+  "providerId": "Microsoft.Tools.ServiceModel.Svcutil",
+  "version": "8.0.0",
+  "options": {
+    "inputs": [
+      "../../../docs/edm/EFaturaEDM-test.wsdl"
+    ],
+    "namespaceMappings": [
+      "*, Wolvox.Invoice.Edm.Generated"
+    ],
+    "outputFile": "EdmService.cs",
+    "sync": true,
+    "targetFramework": "net8.0",
+    "typeReuseMode": "All"
+  }
+}

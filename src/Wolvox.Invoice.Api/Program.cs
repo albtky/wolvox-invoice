@@ -45,6 +45,7 @@ builder.Services.AddSingleton<IReadOnlyDictionary<string, string>>(env);
 builder.Services.AddSingleton(db);
 builder.Services.AddSingleton(_ => SubmissionStore.OpenFile(storePath));
 builder.Services.AddSingleton(_ => File.Exists(profilePath) ? DefaultValueProfile.Load(profilePath) : null!);
+builder.Services.AddSingleton(new ApiPaths(root));
 builder.Services.AddSingleton<InvoiceApiService>();
 
 var app = builder.Build();
@@ -122,6 +123,7 @@ v1.MapGet("/invoices/{externalId}", (string externalId, InvoiceApiService svc) =
         {
             external_id = rec.ExternalId, status = rec.Status, error_code = rec.ErrorCode,
             wolvox = rec.WolvoxInvoiceId is null ? null : new { invoice_id = rec.WolvoxInvoiceId, invoice_no = rec.WolvoxInvoiceNo },
+            e_invoice = rec.EdmUuid is null ? null : new { uuid = rec.EdmUuid, invoice_no = rec.EdmInvoiceNo },
             created_at = rec.CreatedAt, updated_at = rec.UpdatedAt,
         })
         : Results.NotFound(new { error_code = ErrorCodes.NotFound }));
@@ -159,6 +161,16 @@ v1.MapPost("/invoices/{externalId}/retry", async (string externalId, InvoiceApiS
         return Results.Json(new { error_code = ErrorCodes.RevisionNotAllowed, errors = new[] { $"Yalnızca FAILED ve WOLVOX'a yazılmamış kayıt yeniden denenir (durum: {rec.Status})." } }, statusCode: 409);
     var r = await svc.RetryAsync(externalId, ct);
     return Results.Json(InvoiceResponse.From(r!), statusCode: StatusFor(r!));
+});
+
+// e-belge adımını yeniden dene (E_INVOICE_PENDING + EDM_ERROR; aynı UUID, EDM'de kayıt varsa yüklemez)
+v1.MapPost("/invoices/{externalId}/e-invoice/retry", async (string externalId, InvoiceApiService svc, CancellationToken ct) =>
+{
+    var r = await svc.RetryEInvoiceAsync(externalId, ct);
+    return Results.Json(r, statusCode: r.ErrorCode switch
+    {
+        null => 200, ErrorCodes.NotFound => 404, ErrorCodes.RevisionNotAllowed => 409, "EDM_RECORD_EXISTS" => 409, "EDM_DISABLED" => 409, _ => 502,
+    });
 });
 
 v1.MapGet("/customers/search", async (string? tax_number, string? tc_number, string? code, WolvoxReadOnlyDb wdb, CancellationToken ct) =>

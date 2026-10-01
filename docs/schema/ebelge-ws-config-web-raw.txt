@@ -1,0 +1,10 @@
+# WOLVOX schema discovery (read-only)
+# Tarih: 2026-10-01T02:14:25
+# DSN: 176.240.28.12/3050:C:\AKINSOFT\Wolvox9\Database_FB\WEB\2022\WOLVOX.FDB
+
+Rolling back work.
+
+               BLKODU WS_USER WS_PWD PORTAL_USER ENTEGRATOR TASLAK_DURUMU FATURA_NO_GUNCELLE AUTO_GIB_MUKELLEF_SORGULAMA 
+===================== ======= ====== =========== ========== ============= ================== =========================== 
+                    1 DOLU    DOLU   DOLU                 2             1                  1                      <null> 
+

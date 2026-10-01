@@ -43,6 +43,7 @@ public sealed class InvoiceProcessor(
     IStockLookup stocks,
     Func<DateOnly>? today = null)
 {
+    private readonly Func<DateOnly> _today = today ?? (() => DateOnly.FromDateTime(DateTime.Now));
     private readonly InvoiceValidator _validator = new(options, today);
     private readonly CustomerMatcher _customerMatcher = new(customers);
     private readonly StockMatcher _stockMatcher = new(stocks);
@@ -161,7 +162,7 @@ public sealed class InvoiceProcessor(
         }
 
         // 5) Tutarlar
-        var calc = InvoiceCalculator.Calculate(request);
+        var calc = InvoiceCalculator.Calculate(request, eBelgeRounding: options.EBelge);
         result.Calculation = calc;
         var diffs = InvoiceCalculator.CompareTotals(calc, request.Totals);
         if (diffs.Count > 0)
@@ -171,6 +172,9 @@ public sealed class InvoiceProcessor(
         }
         if (request.Totals is null)
             result.Warnings.Add("Kaynak toplamı (totals.grand_total) gönderilmedi; tutar karşılaştırması yapılamadı.");
+        if (request.Invoice.InvoiceDate is { } invoiceDate && invoiceDate < _today())
+            result.Warnings.Add($"Geriye tarihli fatura ({invoiceDate:dd.MM.yyyy}); kur bu tarihe göre alınır. " +
+                $"EDM'de gönderirken son fatura tarihi en geç {invoiceDate:dd.MM.yyyy} olan bir seri seçilmeli.");
 
         SetStatus(result, InvoiceStatus.Ready);
 

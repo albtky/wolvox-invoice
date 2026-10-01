@@ -263,5 +263,47 @@ Kod: `WolvoxPlanExecutor` + `WriteGuard` + `DefaultValueProfile`, CLI `write-tes
 - [x] Veritabanından silme, işaretli fatura → tüm satırlar ve hareketler fiziksel silinir (senaryo 8, 16027)
 - [ ] Aktif (işaretlenmemiş) faturanın doğrudan veritabanından silinmesi (16028 snapshot'ta değişmemişti)
 - [ ] KDV %0 / istisna kodu (`ISTISNA_KODU`), tevkifat
-- [ ] `FATURAFISSAYAC` 22 / 23 / 43 satırları (önek, basamak, yıl) okunmalı (salt okunur)
-- [ ] `FATURAFISSAYAC` BLKODU=43 satırı (önek, basamak) ve e-Arşiv gönderim sonrası değişen alanlar
+- [x] `FATURAFISSAYAC` 22 / 23 / 43 satırları (önek, basamak, yıl): §12
+- [x] `FATURAFISSAYAC` BLKODU=43 satırı (önek, basamak); e-Arşiv gönderim sonrası alanlar §6
+- [x] Geriye tarihli fatura: §12
+- [ ] Entegrasyonun yazdığı A seri faturanın WOLVOX'tan EDM'ye gönderimi (resmi numara, `FATURA_NO_ERP`)
+- [ ] Geriye tarihli faturanın WEB'e gerçek yazımı + WOLVOX'ta açılıp kaydedilmesi
+
+## 12. Sayaçlar, belge türü ve geriye tarihli fatura (production geçmişi, 2026-10-01)
+
+WEB kopyasında salt okunur analiz (`scripts/discovery/counter-usage.sql`, `einvoice-registry.sql`, `backdated-invoices.sql`; çıktılar `docs/schema/*-web-raw.txt`, cari bilgisi yok).
+
+**Sayaçlar:** 22 `WOLVOX_SF` "Satış Faturası Sayacı" (SF, 6 hane, seri A), 23 `WOLVOX_ESF` (ESF, 9 hane, `PBE2021`), 43 `WOLVOX_EASF` (EASF, 9 hane, `PBA`). 25 alış faturası. 22 ile açılan faturaların tamamı A seri `008…` ile kaydediliyor; gönderilince EDM numarası `FATURA_NO`'ya, A no `FATURA_NO_ERP`'ye geçiyor. 23/43 ile açılanlar `PBE2021…`/`PBA…` ile başlıyor. Yılda ~250 fatura 22 ile, ~1000–1350 fatura 23 ile, ~320–350 fatura 43 ile. e-belge türünü gönderimde `EFATURA_TURU` belirliyor (22'den iki türde de gönderim var). **Karar: entegrasyon 22 kullanır.**
+
+**Belge türü:** `CARI.EFATURA_KULLAN` 1 = e-Fatura, 2 = e-Arşiv (FATURA.EFATURA_TURU'ya kopyalanır). `EFATURA_FIRMA` (GİB listesi) ~773 bin satır. Kart e-Arşiv + listede: 51 cari (2025+ 3 fatura). Kart e-Fatura + listede değil: 208 cari, 434 fatura sorunsuz gönderilmiş → liste eksik. Uygulama: `EInvoiceTypeCheck`.
+
+**Geriye tarihli fatura** (2025+ satış sayaçları, kayıt günü > fatura günü; en sık 7 gün):
+
+| Alan | WOLVOX |
+|---|---|
+| `FATURA.TARIHI` | seçilen gün + kayıt anının saati (ms dahil); birkaç faturada saat elle |
+| `FATURA.KAYIT_TARIHI` | kayıt anı |
+| `FATURA.VADESI` | 60 faturanın 45'inde kayıt günü (arayüz varsayılanı), kalanında fatura günü |
+| `CARIHR` borç (`FTO_`) | `TARIHI` = fatura anı (saniye), `KAYIT_TARIHI` = kayıt anı (saniye), `VADESI` = `FATURA.VADESI` |
+| `STOKHR` | `TARIHI` = fatura anı (saniye), `KAYIT_TARIHI` = kayıt anı |
+| Tahsilat (`FTK_`) + `KASAHR` | 2 örnek: `TARIHI` = fatura anı, `VADESI` = fatura günü, `KAYIT_TARIHI` = kayıt anı |
+| `FATURA_KUR` | 2025 örneklerinde fatura anındaki kur; birkaçında elle girilmiş kur |
+
+`InvoicePlanBuilder` bunu `RecordTime` ile uygular; `compare-golden` 16028 279/279 değişmedi.
+
+## 13. e-Arşiv işareti ve gönderim: 16039 (2026-10-01)
+
+16039 (ENT-TEST-0006, entegrasyonun yazdığı 28.09 tarihli A seri 008700, TEST_CARI, dövizli) WOLVOX'ta **gönderilemedi**: fatura ekranındaki **e-Arşiv** kutusu işaretsizdi. Kullanıcı kutuyu işaretleyip kaydetti (01:05), WOLVOX "e-Arşiv gönderimi yapılsın mı?" diye sordu, Evet (01:09). Önce/sonra: `show-invoice` + snapshot (`docs/diff/wolvox-invoice-db-diff-10-earsiv-send.md`, 01:08:57 → 01:13:47 yalnızca gönderim).
+
+**Kutu = `FATURA.EFATURA_KULLAN`** (e-Fatura carisinde etiket "e-Fatura"). Production geçmişi: gönderilmiş ~1850 faturanın (2 istisna dışında) tamamında 1; gönderilmemiş A seri 258 faturada 0 (`scripts/discovery/ebelge-flags.sql`).
+
+| Adım | Değişenler |
+|---|---|
+| İşaretle + kaydet (düzenleme) | `EFATURA_KULLAN` 1, `YUVARLAMA_KULLAN` 1, `DEGISTIREN/DEGISTIRME_TARIHI`; döviz değerleri **3 haneye yuvarlandı** (`FATURAHR.DVZ_*` 2.045910… → 2.046, `STOKHR.DOVIZ_FIYATI/TUTARI`, `FATURA.TOPLAM_ALT/ARA_DVZ` 2.0459 → 2.046, `TOPLAM_GENEL_DVZ` 2.4552, `CARIHR.DVZ_BTUT` 2.4552); `FATURA_KDV/FATURA_KUR/STOKHR/CARIHR` yeni BLKODU ile yeniden yazıldı (§6 düzenleme semantiği) |
+| Gönderim | yalnızca UPDATE: `FATURA_NO` = `EFATURA_FATURANO` = **PBA2026000000009**, `FATURA_NO_ERP` = 008700, `EFATURA_DURUM` 2, `EBELGE` 1, `ENTEGRATOR` 2, `EFATURA_GUID`, `EFATURA_GOND_TARIHI`, `EFATURA_ACIKLAMA='SUCCEED'`, `EFATURA_GIB_DURUM=-100`; `CARIHR/STOKHR.EVRAK_NO` yeni no; `WEBENT_LOG_TABLE`. Yeni satır yok, `FATURAHR` değişmedi |
+
+28.09 tarihli fatura EDM'de **PBA** serisine kabul edildi (PBS'de 30.09 tarihli fatura var). §6'daki 16026'nın `YUVARLAMA_KULLAN` 0→1 belirsizliği çözüldü: düzenleme/kayıttan geliyor, gönderimden değil.
+
+**Çözüldü (16040, 16041):** Kutu ilk kayıtta işaretliyse WOLVOX sayacı kendisi **43 (EASF)**'e çeviriyor, `YUVARLAMA_KULLAN=1` ve yuvarlama ilk kayıtta yapılıyor. 16041 (TEST_CARI, 3 × 33,335 %5 iskonto KDV %10 + 2,5 × 12,40 KDV %20, kur 49,0184) kuralları: iskonto tutarı `PARA_HASSASIYETI`'ne (5,00025 → **5,0003**, net 95,0047, genel 141,7052; işaretsiz 16029'da 5,00025 / 141,7053); döviz birim fiyatı `AYAR.STOK_FIYAT_HASSASIYETI` (3) haneye (0,680 / 0,253), döviz tutarları yuvarlanmış fiyattan (brüt = miktar × fiyat, iskonto round4, KDV Σ round4). Ayarlar: `EFATURA_AYAR.FATURA_HAREKET_FIYAT_YUVARLA=1`, `AYAR.STOK_FIYAT_HASSASIYETI=3`. Uygulama: `InvoiceCalculator(eBelgeRounding)`, `InvoicePlanBuilder(EBelge)`, `.env WOLVOX_EBELGE=true` (sayaç `WOLVOX_COUNTER_EFATURA`=23 / `WOLVOX_COUNTER_EARSIV`=43). **compare-golden 16041: 226/226.** Fatura (cari) iskontosunun yuvarlaması ve kapalı faturada tahsilat döviz tutarı ayrıca doğrulanmadı. `OTO_EFATURA_GONDERIMI` yazılmaz (gönderimi entegrasyon EDM'ye doğrudan yapacak).
+
+**Eski not:** WOLVOX'ta kutu **ilk kayıtta** işaretliyse yuvarlama da ilk kayıtta mı yapılıyor? Geçmişte düzenlenmemiş gönderilmiş faturaların çoğunda `YUVARLAMA_KULLAN=1` (23: 969/980, 43: 274/278), 15'inde 0. Referans fatura gerekli: TEST_CARI, dövizli, kutu ilk kayıtta işaretli, gönderime "Hayır".

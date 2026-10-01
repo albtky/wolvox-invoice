@@ -72,7 +72,7 @@ Farklı klasör veya servis adı için: `-InstallDir D:\WolvoxInvoiceApi -Servic
 | `WOLVOX_DATABASE` | `C:\AKINSOFT\Wolvox9\Database_FB\001\2022\WOLVOX.FDB` | Aktif şirket/dönem DB'si |
 | `WOLVOX_USER` / `WOLVOX_PASSWORD` | ayrı, yetkisi kısıtlı Firebird kullanıcısı | **SYSDBA kullanmayın** (production hazırlık dokümanı) |
 | `WOLVOX_TEST_*` | yalnızca test hedefinde | WEB test şirketi |
-| `WOLVOX_COUNTER_ID` | `22` | Fatura sayacı (22 satış/A, 23 e-Fatura, 43 e-Arşiv) |
+| `WOLVOX_COUNTER_ID` | `22` | Fatura sayacı. **22 (WOLVOX_SF, A seri) production için de karar verildi**: gönderimde EDM numarası alır; e-Fatura/e-Arşiv ayrımını cari kartı belirler. 23/43 da kullanılabilir (cariyle uyumsuzsa onay reddedilir). |
 | `WOLVOX_WRITE_USER` | `ENTEGRASYON` | Kayıtlarda "Kaydeden" |
 | `WOLVOX_CURRENCY_TRACKING` | `cari` | Cari kartına göre dövizli ($); `off` dövizsiz |
 | `WOLVOX_CASH_NAME` | `PRODOS` | Kapalı fatura tahsilat kasası |

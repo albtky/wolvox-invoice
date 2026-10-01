@@ -1,0 +1,9 @@
+{
+  "external_id": "GOLDEN-16041",
+  "customer": { "code": "PBE1624" },
+  "invoice": { "type": "SALE", "currency": "TRY" },
+  "items": [
+    { "stock_code": "ST06042", "quantity": 3, "unit": "ADET", "unit_price": 33.335, "vat_rate": 10, "discount_rate": 5 },
+    { "stock_code": "ST06042", "quantity": 2.5, "unit": "ADET", "unit_price": 12.40, "vat_rate": 20 }
+  ]
+}

@@ -1,0 +1,26 @@
+# WOLVOX schema discovery (read-only)
+# Tarih: 2026-10-01T01:59:40
+# DSN: 176.240.28.12/3050:C:\AKINSOFT\Wolvox9\Database_FB\WEB\2022\WOLVOX.FDB
+
+Rolling back work.
+
+OTO_BEKLEYEN            MIN_BLKODU            MAX_BLKODU            SON_DEGISIKLIK 
+============ ===================== ===================== ========================= 
+          69                  3828                 16040 2026-10-01 01:56:30.3640  
+
+
+               BLKODU EFATURA_DURUM OTO_EFATURA_GONDERIMI EFATURA_KULLAN         DEGISTIRME_TARIHI       EFATURA_GOND_TARIHI 
+===================== ============= ===================== ============== ========================= ========================= 
+                16039             2                <null>              1 2026-10-01 01:05:04.7990  2026-10-01 01:09:27.0900  
+                16040             1                     1              1 2026-10-01 01:56:30.3640                     <null> 
+
+
+TRIM                            
+=============================== 
+EFATURA_AYAR                    
+EFATURA_ESLESTIRME              
+EFATURA_ESL_DETAY1              
+EFATURA_ESL_DETAY2              
+EFATURA_FIRMA                   
+EFATURA_OPSALAN                 
+

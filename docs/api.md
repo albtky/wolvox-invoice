@@ -49,6 +49,8 @@ Her istekte `X-Api-Key: <anahtar>` başlığı zorunludur (`.env` `API_KEY`, en 
 | 404 | `NOT_FOUND` | `external_id` yok |
 | 503 | `WOLVOX_UNAVAILABLE`, `DB_UNAVAILABLE` | WOLVOX veya entegrasyon deposu erişilemiyor (tekrar denenebilir) |
 | 502 | `WOLVOX_UNAVAILABLE` (approve) | Yazım başarısız, **rollback yapıldı**; kayıt `FAILED`, `retry` ile tekrar |
+| 200 | (approve) durum `E_INVOICE_PENDING`, kayıtta `EDM_ERROR` | Fatura WOLVOX'a yazıldı ama EDM adımı başarısız; `POST /invoices/{id}/e-invoice/retry` (aynı UUID; EDM'de kayıt varsa `EDM_RECORD_EXISTS` 409) |
+| 422 | `DOCUMENT_TYPE_MISMATCH` (approve) | Cari kartında e-Arşiv seçili ama VKN GİB e-Fatura listesinde, e-belge türü boş ya da sayaçla uyumsuz. Yazılmaz; kayıt onay bekler, cari kartı düzeltilip yeniden onaylanır. |
 
 ### Durumlar
 
@@ -64,12 +66,23 @@ Her istekte `X-Api-Key: <anahtar>` başlığı zorunludur (`.env` `API_KEY`, en 
   "customer": { "tax_number": "", "tc_number": "", "code": "PBE1624", "name": "…" },
   "invoice": {
     "type": "SALE", "currency": "TRY",
+    "invoice_date": "2026-09-28",     // boş: onay günü. En fazla 7 gün geriye (onay günü esas), ileri tarih yok.
+                                      // Geriye tarihte saat = onay saati, kur o ana göre; yanıtta EDM seri uyarısı
     "description": "fatura notu (ACIKLAMA_2)",
     "discount_rate": 0,               // fatura yüzde iskontosu (cari iskontosu alanları); satır iskontosuyla birlikte kullanılamaz
     "closed": false,                  // kapalı fatura: kasaya tahsilat (WOLVOX_CASH_NAME)
     "currency_tracking": null,        // null: cari kartına göre ($), false: dövizsiz
     "scenario": null,                 // "TEMEL" | "TICARI" (boşsa cari kartındaki)
-    "spending_unit_tax_number": null  // kamu: harcama birimi VKN/TCKN
+    "spending_unit_tax_number": null, // kamu: harcama birimi VKN/TCKN (KAMU e-belge henüz desteklenmiyor)
+    "internet_sale": {                // web siparişi (e-Arşiv internet satışı); verilmezse normal fatura
+      "web_address": "https://www.prodos.com.tr",
+      "payment_method": "KREDIKARTI/BANKAKARTI",   // | EFT/HAVALE | KAPIDAODEME | ODEMEARACISI | DIGER
+      "payment_intermediary": null,   // ODEMEARACISI ise zorunlu (aracı adı)
+      "payment_note": null,           // DIGER ise zorunlu
+      "payment_date": "2026-10-01",   // fatura tarihinden sonra olamaz
+      "shipment_date": "2026-10-01",  // kargoya veriliş
+      "carrier": { "tax_number": "…", "name": "… KARGO A.Ş." }   // veya tc_number + ad soyad
+    }
   },
   "items": [
     { "stock_code": "ST06042", "quantity": 1, "unit": "ADET", "unit_price": 100.00, "vat_rate": 20, "discount_rate": 0 }

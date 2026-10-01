@@ -33,7 +33,13 @@ dotnet test WolvoxInvoice.sln
 | `show-invoice <BLKODU>` | Faturanın bağlı tüm tablolarındaki dolu alanlar | Hayır |
 | `null-profile <yazılan> <referans>` | NULL ↔ 0/'' farkları | Hayır |
 | `capture-defaults <BLKODU...>` | `config/wolvox-default-zeros.json` üretir | Hayır |
-| `write-test <json> --confirm <external_id>` | WEB test DB'sine **tek** fatura yazar, geri okur | **Evet** (izinler + onay) |
+| `write-test <json> --confirm <external_id>` | WEB test DB'sine **tek** fatura yazar, geri okur (`WOLVOX_EBELGE=true` ise e-belge) | **Evet** (izinler + onay) |
+| `ubl-build <BLKODU> [--compare <ref.xml>]` | WOLVOX faturasından UBL üretir → `docs/diff/edm/built-<id>.xml`; referansla alan alan fark | Hayır |
+| `edm-config-check` | `.env` EDM kullanıcı/şifresi ↔ WOLVOX `EFATURA_AYAR`: yalnızca AYNI/FARKLI | Hayır |
+| `edm-list [--from] [--to] [--limit]` | EDM giden fatura başlıkları (no, profil, tarih, tutar, durum) | Hayır (EDM okuma) |
+| `edm-get <no1,no2> \| --uuid <uuid> [--pdf]` | EDM'den XML/PDF okur → `docs/diff/edm/` | Hayır (EDM okuma) |
+| `edm-extract-config <ref.xml> [--supplier]` | Referans UBL'den XSLT şablonu (ve firma bilgisi) → git dışı `config/` | Yerel dosya |
+| `edm-load-draft <BLKODU> --confirm <BLKODU> [--generate-id] [--write-back] [--request <json>]` | WEB faturasını EDM'ye **taslak** yükler; `--write-back` EDM numarasını WOLVOX'a yazar | **Evet** (`EDM_SEND_ENABLED` + yazma izinleri) |
 
 ## API'yi yerelde çalıştırma
 

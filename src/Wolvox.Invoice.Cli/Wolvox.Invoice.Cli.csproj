@@ -3,6 +3,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Wolvox.Invoice.Core\Wolvox.Invoice.Core.csproj" />
     <ProjectReference Include="..\Wolvox.Invoice.Adapters.Wolvox\Wolvox.Invoice.Adapters.Wolvox.csproj" />
+    <ProjectReference Include="..\Wolvox.Invoice.Edm\Wolvox.Invoice.Edm.csproj" />
   </ItemGroup>
 
   <PropertyGroup>

@@ -5,10 +5,14 @@ namespace Wolvox.Invoice.Adapters.Wolvox.Write;
 /// <summary>Plan parametreleri (yapılandırmadan veya referans faturadan gelir).</summary>
 public sealed record PlanParameters(
     long CounterId,          // FATURAFISSAYAC.BLKODU
-    DateTime At,             // fatura zamanı
+    DateTime At,             // fatura zamanı (TARIHI; kur bu ana göre)
     string User,             // KAYDEDEN
     bool CurrencyTracking,   // false → dövizsiz
-    string? CashName);       // kapalı fatura kasası
+    string? CashName,        // kapalı fatura kasası
+    DateTime? RecordedAt = null, // kayıt anı (KAYIT_TARIHI); null = At
+    bool EBelge = false,         // e-belge: kutu işaretli + yuvarlama; sayaç cariye göre (aşağıdaki iki sayaç)
+    long EFaturaCounterId = 23,  // e-Fatura carisi (CARI.EFATURA_KULLAN=1) → WOLVOX_ESF
+    long EArsivCounterId = 43);  // e-Arşiv carisi (2) → WOLVOX_EASF (16040/16041: WOLVOX kutu işaretlenince 43'e geçiyor)
 
 public sealed record PlanBuildResult(WritePlan Plan, InvoiceCounter Counter, ExchangeRate? Rate);
 
@@ -33,32 +37,53 @@ public sealed class InvoiceWriteService(WolvoxReadOnlyDb db)
     {
         var reader = new WolvoxWriteContextReader(db);
         var settings = await reader.ReadSettingsAsync(ct);
-        var counter = await reader.ReadCounterAsync(p.CounterId, ct);
         var customer = await reader.ReadCustomerAsync(customerId, ct);
+        var counterId = p.EBelge ? (customer.EInvoiceUsage == EInvoiceTypeCheck.EFatura ? p.EFaturaCounterId : p.EArsivCounterId) : p.CounterId;
+        var counter = await reader.ReadCounterAsync(counterId, ct);
+
+        // e-belge türü: cari kartı x GİB listesi; tutarsızsa DocumentTypeException (plan kurulmaz)
+        var gibListed = await reader.IsInEInvoiceRegistryAsync(new[] { customer.TaxNumber, customer.TcNumber }, ct);
+        var typeWarnings = EInvoiceTypeCheck.Check(customer.EInvoiceUsage, gibListed);
+        EInvoiceTypeCheck.CheckCounter(counter, customer.EInvoiceUsage);
+
         var stocks = await reader.ReadStocksAsync(request.Items.Select(i => i.StockCode.Trim()).ToList(), ct);
         var rate = customer.CurrencyTracking && !string.IsNullOrEmpty(customer.CurrencySymbol)
             ? await reader.ReadRateAsync(customer.CurrencySymbol, p.At, ct)
             : null;
 
         var plan = InvoicePlanBuilder.Build(new InvoicePlanBuilder.Input(
-            request, calc, customer, stocks, settings, counter, rate, p.At, p.User, p.CurrencyTracking, p.CashName));
+            request, calc, customer, stocks, settings, counter, rate, p.At, p.User, p.CurrencyTracking, p.CashName, p.RecordedAt, p.EBelge));
+        plan.Warnings.AddRange(typeWarnings);
         return new PlanBuildResult(plan, counter, rate);
     }
+
+    /// <summary>
+    /// Fatura zamanı: <c>invoice_date</c> verilmemiş veya bugünse kayıt anı; geçmiş bir günse o gün + kayıt anının saati
+    /// (WOLVOX arayüzü geriye tarihli faturada böyle yazıyor). Geriye gün sınırı InvoiceValidator'da.
+    /// </summary>
+    public static DateTime InvoiceTime(InvoiceRequest request, DateTime now) =>
+        request.Invoice.InvoiceDate is { } d && d.ToDateTime(TimeOnly.MinValue) < now.Date
+            ? d.ToDateTime(TimeOnly.MinValue) + now.TimeOfDay
+            : now;
 
     /// <summary>İsteğe özgü döviz tercihi → yapılandırma varsayılanı.</summary>
     public static bool ResolveCurrencyTracking(InvoiceRequest request, IReadOnlyDictionary<string, string> env) =>
         request.Invoice.CurrencyTracking
         ?? !string.Equals(env.GetValueOrDefault("WOLVOX_CURRENCY_TRACKING", "cari"), "off", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Yapılandırmadan (.env) plan parametreleri.</summary>
-    public static PlanParameters ParametersFromEnv(InvoiceRequest request, IReadOnlyDictionary<string, string> env, DateTime at) =>
+    /// <summary>Yapılandırmadan (.env) plan parametreleri; <paramref name="now"/> = kayıt (onay) anı.</summary>
+    public static PlanParameters ParametersFromEnv(InvoiceRequest request, IReadOnlyDictionary<string, string> env, DateTime now) =>
         new(
             env.TryGetValue("WOLVOX_COUNTER_ID", out var c) && long.TryParse(c, out var cid) ? cid
                 : throw new InvalidOperationException(".env WOLVOX_COUNTER_ID tanımlı değil."),
-            at,
+            InvoiceTime(request, now),
             env.GetValueOrDefault("WOLVOX_WRITE_USER", "ENTEGRASYON"),
             ResolveCurrencyTracking(request, env),
-            env.GetValueOrDefault("WOLVOX_CASH_NAME"));
+            env.GetValueOrDefault("WOLVOX_CASH_NAME"),
+            now,
+            env.TryGetValue("WOLVOX_EBELGE", out var eb) && bool.TryParse(eb, out var ebv) && ebv,
+            env.TryGetValue("WOLVOX_COUNTER_EFATURA", out var ef) && long.TryParse(ef, out var efv) ? efv : 23,
+            env.TryGetValue("WOLVOX_COUNTER_EARSIV", out var ea) && long.TryParse(ea, out var eav) ? eav : 43);
 
     /// <summary>
     /// Planı uygular (tek transaction) ve yazılanı geri okuyup planla karşılaştırır.

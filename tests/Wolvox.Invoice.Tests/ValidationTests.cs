@@ -76,6 +76,43 @@ public class ValidationTests
     [Fact]
     public void BugununTarihiKabul() { var r = Request(); r.Invoice.InvoiceDate = Today; Assert.Empty(_v.Validate(r)); }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(7)]
+    public void YediGuneKadarGeriyeTarihKabul(int days) { var r = Request(); r.Invoice.InvoiceDate = Today.AddDays(-days); Assert.Empty(_v.Validate(r)); }
+
+    private static InternetSaleInfo Web() => new()
+    {
+        WebAddress = "https://www.prodos.com.tr", PaymentMethod = "KREDIKARTI/BANKAKARTI",
+        PaymentDate = Today, ShipmentDate = Today, Carrier = new CarrierInfo { TaxNumber = "9990000013", Name = "TEST KARGO A.S." },
+    };
+
+    [Fact]
+    public void InternetSatisi_GecerliKabul() { var r = Request(); r.Invoice.InternetSale = Web(); Assert.Empty(_v.Validate(r)); }
+
+    [Fact]
+    public void InternetSatisi_ZorunluAlanlar()
+    {
+        var r = Request();
+        r.Invoice.InternetSale = new InternetSaleInfo { WebAddress = "prodos", PaymentMethod = "NAKIT" };
+        var f = Fields(r).ToList();
+        Assert.Contains("invoice.internet_sale.web_address", f);
+        Assert.Contains("invoice.internet_sale.payment_method", f);
+        Assert.Contains("invoice.internet_sale.payment_date", f);
+        Assert.Contains("invoice.internet_sale.shipment_date", f);
+        Assert.Contains("invoice.internet_sale.carrier", f);
+    }
+
+    [Fact]
+    public void InternetSatisi_OdemeAracisiAdiZorunlu()
+    {
+        var r = Request(); var w = Web(); w.PaymentMethod = "ODEMEARACISI"; r.Invoice.InternetSale = w;
+        Assert.Contains("invoice.internet_sale.payment_intermediary", Fields(r));
+    }
+
+    [Fact]
+    public void YediGundenEskiTarihReddedilir() { var r = Request(); r.Invoice.InvoiceDate = Today.AddDays(-8); Assert.Contains("invoice.invoice_date", Fields(r)); }
+
     [Fact]
     public void FaturaIskontosuKabulEdilir() { var r = Request(); r.Invoice.DiscountRate = 10; Assert.Empty(_v.Validate(r)); }
 

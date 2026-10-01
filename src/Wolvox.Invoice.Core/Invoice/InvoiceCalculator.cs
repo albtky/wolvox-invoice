@@ -42,18 +42,24 @@ public static class InvoiceCalculator
     public static decimal Round(decimal value, int digits) => Math.Round(value, digits, MidpointRounding.AwayFromZero);
     public static decimal Round2(decimal value) => Round(value, 2);
 
-    public static CalculatedInvoice Calculate(InvoiceRequest request, int precision = DefaultPrecision)
+    /// <param name="eBelgeRounding">
+    /// e-belge (e-Arşiv/e-Fatura kutusu işaretli) faturada WOLVOX iskonto tutarını hassasiyete yuvarlıyor
+    /// (16041: 100.005 × %5 = 5.00025 → 5.0003, net 95.0047; işaretsiz 16029'da 5.00025). Fatura (cari) iskontosuna
+    /// da aynı kural uygulanır — o kısım ayrıca doğrulanmadı.
+    /// </param>
+    public static CalculatedInvoice Calculate(InvoiceRequest request, int precision = DefaultPrecision, bool eBelgeRounding = false)
     {
         var lines = new List<CalculatedLine>(request.Items.Count);
         var invoiceDiscountRate = request.Invoice.DiscountRate;
+        decimal Disc(decimal v) => eBelgeRounding ? Round(v, precision) : v;
 
         for (var i = 0; i < request.Items.Count; i++)
         {
             var item = request.Items[i];
             var gross = item.Quantity * item.UnitPrice;
-            var lineDiscount = gross * item.DiscountRate / 100m;
+            var lineDiscount = Disc(gross * item.DiscountRate / 100m);
             var afterLineDiscount = gross - lineDiscount;
-            var invoiceDiscount = afterLineDiscount * invoiceDiscountRate / 100m;
+            var invoiceDiscount = Disc(afterLineDiscount * invoiceDiscountRate / 100m);
             var net = afterLineDiscount - invoiceDiscount;
             var vat = net * item.VatRate / 100m;
 

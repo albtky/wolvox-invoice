@@ -6,10 +6,11 @@ namespace Wolvox.Invoice.Adapters.Wolvox.Write;
 /// <summary>Plan için gereken ayar, sayaç, kur ve ana veri detaylarını READ ONLY transaction ile okur.</summary>
 public sealed class WolvoxWriteContextReader(WolvoxReadOnlyDb db)
 {
-    public Task<WolvoxSettings> ReadSettingsAsync(CancellationToken ct = default) =>
-        db.QueryAsync("""
+    public async Task<WolvoxSettings> ReadSettingsAsync(CancellationToken ct = default)
+    {
+        var s = await db.QueryAsync("""
             SELECT FIRST 1 SF_KDV_ORANI, DEPO_ADI, FT_CARIHRK_ISLE, FT_STOKHRK_ISLE, SF_KPBDVZ_CR,
-                   SF_OTO_ACIKLAMA, SF_OTO_ACIKLAMA_ADET, PARA_HASSASIYETI, DOVIZ_HASSASIYET
+                   SF_OTO_ACIKLAMA, SF_OTO_ACIKLAMA_ADET, PARA_HASSASIYETI, DOVIZ_HASSASIYET, STOK_FIYAT_HASSASIYETI
             FROM AYAR
             """, null, async r =>
         {
@@ -23,8 +24,13 @@ public sealed class WolvoxWriteContextReader(WolvoxReadOnlyDb db)
                 (GetInt(r, 5) ?? 0) == 1,
                 GetInt(r, 6) ?? 10,
                 GetInt(r, 7) ?? 2,
-                GetInt(r, 8) ?? 4);
+                GetInt(r, 8) ?? 4,
+                GetInt(r, 9) ?? 3);
         }, ct);
+        var rounding = await db.QueryAsync("SELECT FIRST 1 FATURA_HAREKET_FIYAT_YUVARLA FROM EFATURA_AYAR", null,
+            async r => await r.ReadAsync(ct) && (GetInt(r, 0) ?? 0) == 1, ct);
+        return s with { EBelgePriceRounding = rounding };
+    }
 
     public Task<InvoiceCounter> ReadCounterAsync(long counterId, CancellationToken ct = default) =>
         db.QueryAsync("""
@@ -49,6 +55,27 @@ public sealed class WolvoxWriteContextReader(WolvoxReadOnlyDb db)
             return new ExchangeRate(GetString(r, 0) ?? symbol,
                 GetDecimalFromDouble(r, 1) ?? 0, GetDecimalFromDouble(r, 2) ?? 0, r.GetDateTime(3));
         }, ct);
+
+    /// <summary>Döviz kartındaki semboller (DOVIZ.DOVIZ_SIMGESI, BLKODU sırasıyla): e-belge DVZ_KUR notu için.</summary>
+    public Task<List<string>> ReadCurrencySymbolsAsync(CancellationToken ct = default) =>
+        db.QueryAsync("SELECT DOVIZ_SIMGESI FROM DOVIZ ORDER BY BLKODU", null, async r =>
+        {
+            var list = new List<string>();
+            while (await r.ReadAsync(ct)) if (GetString(r, 0)?.Trim() is { Length: > 0 } s) list.Add(s);
+            return list;
+        }, ct);
+
+    /// <summary>VKN/TCKN'lerden biri GİB e-Fatura mükellef listesinde (EFATURA_FIRMA, indeks EFTFRM_VERGINO) var mı.</summary>
+    public async Task<bool> IsInEInvoiceRegistryAsync(IEnumerable<string?> taxIds, CancellationToken ct = default)
+    {
+        foreach (var id in taxIds.Where(t => !string.IsNullOrWhiteSpace(t)).Select(t => t!.Trim()).Distinct())
+        {
+            var found = await db.QueryAsync("SELECT FIRST 1 1 FROM EFATURA_FIRMA WHERE VERGI_NO = @v",
+                p => p.Add("@v", id), async r => await r.ReadAsync(ct), ct);
+            if (found) return true;
+        }
+        return false;
+    }
 
     public Task<CustomerDetails> ReadCustomerAsync(long id, CancellationToken ct = default) =>
         db.QueryAsync("""

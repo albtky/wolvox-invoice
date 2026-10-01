@@ -30,6 +30,9 @@ public static class ErrorCodes
     public const string StockNotFound = "STOCK_NOT_FOUND";
     public const string TotalMismatch = "TOTAL_MISMATCH";
 
+    /// <summary>Cari kartının e-belge türü GİB listesi veya sayaçla çelişiyor (onayda tespit edilir).</summary>
+    public const string DocumentTypeMismatch = "DOCUMENT_TYPE_MISMATCH";
+
     /// <summary>Kayıt WOLVOX'a yazılmış / gönderilmiş / iptal edilmiş; revizyon veya iptal yapılamaz.</summary>
     public const string RevisionNotAllowed = "REVISION_NOT_ALLOWED";
 
