@@ -169,7 +169,7 @@ v1.MapPost("/invoices/{externalId}/e-invoice/retry", async (string externalId, I
     var r = await svc.RetryEInvoiceAsync(externalId, ct);
     return Results.Json(r, statusCode: r.ErrorCode switch
     {
-        null => 200, ErrorCodes.NotFound => 404, ErrorCodes.RevisionNotAllowed => 409, "EDM_RECORD_EXISTS" => 409, "EDM_DISABLED" => 409, _ => 502,
+        null => 200, ErrorCodes.NotFound => 404, ErrorCodes.RevisionNotAllowed => 409, "EDM_RECORD_EXISTS" => 409, "EDM_DISABLED" => 409, "WRITE_NOT_ALLOWED" => 409, _ => 502,
     });
 });
 

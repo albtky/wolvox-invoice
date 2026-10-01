@@ -314,6 +314,31 @@ public class InvoicePlanBuilderTests
         Assert.Equal(2.8908m, Lit(plan.RowsOf("CARIHR").Single(), "DVZ_BTUT"));
     }
 
+    /// <summary>Referans 16046 (WOLVOX alıştan iade, e-Arşiv): compare-golden 150/150.</summary>
+    [Fact]
+    public void AlistanIade_16046()
+    {
+        var req = Request("RET-16046", Item(price: 100, vat: 20));
+        req.Invoice.Type = "PURCHASE_RETURN";
+        req.Invoice.ReturnOf = new ReturnReference { InvoiceNo = "YZA2026000000001", InvoiceDate = new DateOnly(2026, 9, 28) };
+        var plan = InvoicePlanBuilder.Build(new InvoicePlanBuilder.Input(
+            req, InvoiceCalculator.Calculate(req, eBelgeRounding: true), TestCari, Stocks, Settings,
+            new InvoiceCounter(43, "EASF", 9, "PBA", null, null), Usd, At, "uzak", EBelge: true));
+        var f = plan.RowsOf("FATURA").Single();
+        Assert.Equal(6, Lit(f, "FATURA_DURUMU"));
+        Assert.Equal("IADE", Lit(f, "EFATURA_TIPI"));
+        Assert.Equal(6, Lit(plan.RowsOf("CARIHR").Single(), "FATURA_DURUMU"));
+        Assert.Equal(1, Lit(plan.RowsOf("STOKHR").Single(), "IADE"));
+        var ref1 = plan.RowsOf("FATURA_TEVKIFAT_IADE").Single();
+        Assert.Equal("YZA2026000000001", Lit(ref1, "EVRAK_NO"));
+        Assert.Equal(new DateTime(2026, 9, 28), Lit(ref1, "TARIHI"));
+        Assert.Contains(plan.Generators, g => g.Generator == "FATURA_TEVKIFAT_IADE_GEN");
+
+        var sale = Golden16028();   // satışta iade alanları yok
+        Assert.Empty(sale.RowsOf("FATURA_TEVKIFAT_IADE"));
+        Assert.DoesNotContain("IADE", sale.RowsOf("STOKHR").First().Columns.Keys);
+    }
+
     [Fact]
     public void EBelge_YuvarlanmamisIskontoReddedilir()
     {

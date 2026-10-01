@@ -89,6 +89,92 @@ public class UblTests
         Assert.Equal("", x.Root.Element(cbc + "ID")!.Value);   // taslak: numarayı EDM verir
     }
 
+    private static Wolvox.Invoice.Adapters.Wolvox.Write.GoldenInvoiceReader.GoldenInvoice WolvoxEArsiv() => new(16044, new()
+    {
+        ["FATURA"] = new() { new()
+        {
+            ["EFATURA_TURU"] = 2, ["EFATURA_SENARYO"] = 1, ["EFATURA_GONDTIPI"] = 1, ["TARIHI"] = new DateTime(2026, 10, 1, 6, 11, 24),
+            ["VADESI"] = new DateTime(2026, 10, 1), ["TOPLAM_GENEL_KPB"] = 120.0, ["TOPLAM_ALT_KPB"] = 100.0, ["TOPLAM_ARA_KPB"] = 100.0,
+            ["TOPLAM_ISK_KPB"] = 0.0, ["ACIKLAMA"] = "TEST-STOK", ["E_MAIL"] = "test@test.com", ["VERGI_NO"] = "11111111111",
+            ["TICARI_UNVANI"] = "TEST_CARI", ["FATURA_NO"] = "PBA000002640",
+        } },
+        ["FATURAHR"] = new() { new()
+        {
+            ["MIKTARI"] = 1.0, ["BIRIMI"] = "ADET", ["KPB_ARA_TUTAR"] = 100.0, ["KPB_TOPLAM_TUTAR"] = 100.0, ["KPB_KDVLI_TUTAR"] = 120.0,
+            ["KDV_ORANI"] = 20.0, ["STOK_ADI"] = "TEST-STOK", ["STOKKODU"] = "ST06042", ["KPB_FIYATI"] = 100.0,
+        } },
+        ["FATURA_KDV"] = new() { new() { ["KDV_ORANI"] = 20.0, ["KDV_MATRAHI"] = 100.0, ["KDV_TUTARI"] = 20.0 } },
+    });
+
+    [Fact]
+    public void InternetSatisiNotu_YalnizcaInternetSatisinda()
+    {
+        var supplier = Party("TCKN", "11111111111", null, "SATICI");
+        var web = new UblInternetSale("https://www.prodos.com.tr", "KREDIKARTI/BANKAKARTI", "48", null, null,
+            new DateOnly(2026, 10, 1), new DateOnly(2026, 10, 1), "VKN", "9990000013", "TEST KARGO A.S.");
+        var opts = new Wolvox.Invoice.Adapters.Wolvox.EInvoice.UblFromWolvox.Options(supplier, null, new[] { ("$", 49.0184m) });
+
+        var normal = Wolvox.Invoice.Adapters.Wolvox.EInvoice.UblFromWolvox.Build(WolvoxEArsiv(), opts);
+        var internet = Wolvox.Invoice.Adapters.Wolvox.EInvoice.UblFromWolvox.Build(WolvoxEArsiv(), opts with { InternetSale = web });
+
+        Assert.DoesNotContain(Wolvox.Invoice.Adapters.Wolvox.EInvoice.UblFromWolvox.InternetSaleStatement, normal.Notes);
+        Assert.Equal("KAGIT", normal.SendingType);
+        Assert.Equal(Wolvox.Invoice.Adapters.Wolvox.EInvoice.UblFromWolvox.InternetSaleStatement, internet.Notes[^1]);
+        Assert.Equal("ELEKTRONIK", internet.SendingType);
+        Assert.Equal("YAZI_ILE:Yüzyirmi . ₺", internet.Notes[^2]);
+    }
+
+    /// <summary>16046 / PBE2025000000605: EFATURA_TIPI IADE → InvoiceTypeCode IADE + BillingReference (FATURA_TEVKIFAT_IADE).</summary>
+    [Fact]
+    public void IadeFaturasi_TipVeBillingReference()
+    {
+        var src = WolvoxEArsiv();
+        src.Tables["FATURA"][0]["EFATURA_TIPI"] = "IADE";
+        src.Tables["FATURA_TEVKIFAT_IADE"] = new() { new() { ["EVRAK_NO"] = "YZA2026000000001", ["TARIHI"] = new DateTime(2026, 9, 28) } };
+        var ubl = Wolvox.Invoice.Adapters.Wolvox.EInvoice.UblFromWolvox.Build(src,
+            new(Party("TCKN", "11111111111", null, "SATICI"), null, new[] { ("$", 49.0348m) }));
+        var x = UblWriter.Write(ubl);
+        XNamespace cac = UblWriter.Cac, cbc = UblWriter.Cbc;
+        Assert.Equal("IADE", x.Root!.Element(cbc + "InvoiceTypeCode")!.Value);
+        var r = x.Root.Element(cac + "BillingReference")!.Element(cac + "InvoiceDocumentReference")!;
+        Assert.Equal("YZA2026000000001", r.Element(cbc + "ID")!.Value);
+        Assert.Equal("2026-09-28", r.Element(cbc + "IssueDate")!.Value);
+        Assert.Equal("IADE", r.Element(cbc + "DocumentTypeCode")!.Value);
+        Assert.Equal("İade Edilen Fatura", r.Element(cbc + "DocumentType")!.Value);
+        var names = x.Root.Elements().Select(e => e.Name.LocalName).ToList();
+        Assert.True(names.IndexOf("LineCountNumeric") < names.IndexOf("BillingReference"));
+        Assert.True(names.IndexOf("BillingReference") < names.IndexOf("AdditionalDocumentReference"));
+
+        src.Tables.Remove("FATURA_TEVKIFAT_IADE");
+        Assert.Throws<InvalidOperationException>(() => Wolvox.Invoice.Adapters.Wolvox.EInvoice.UblFromWolvox.Build(src,
+            new(Party("TCKN", "11111111111", null, "SATICI"), null, Array.Empty<(string, decimal)>())));
+    }
+
+    /// <summary>PBB2026000000024 (KDV dahil 1100): fiyat 3 hane KDV hariçten, satır/matrah/toplam 2 hane, satır KDV ham, başlık KDV 2 hane / alt toplam 4 hane.</summary>
+    [Fact]
+    public void TutarYuvarlama_WolvoxGibi()
+    {
+        var src = WolvoxEArsiv();
+        var f = src.Tables["FATURA"][0];
+        f["TOPLAM_ALT_KPB"] = 916.6666666666667; f["TOPLAM_ARA_KPB"] = 916.6666666666667; f["TOPLAM_GENEL_KPB"] = 1100.0;
+        var h = src.Tables["FATURAHR"][0];
+        h["KPB_FIYATI"] = 1100.0; h["KPB_KDV_HARICFY"] = 916.6666666666667; h["KPB_ARA_TUTAR"] = 916.6666666666667;
+        h["KPB_TOPLAM_TUTAR"] = 916.6666666666667; h["KPB_KDVLI_TUTAR"] = 1100.0;
+        src.Tables["FATURA_KDV"][0]["KDV_MATRAHI"] = 916.666666666667; src.Tables["FATURA_KDV"][0]["KDV_TUTARI"] = 183.3333;
+        var x = UblWriter.Write(Wolvox.Invoice.Adapters.Wolvox.EInvoice.UblFromWolvox.Build(src,
+            new(Party("TCKN", "11111111111", null, "SATICI"), null, Array.Empty<(string, decimal)>())));
+        XNamespace cac = UblWriter.Cac, cbc = UblWriter.Cbc;
+        var line = x.Root!.Element(cac + "InvoiceLine")!;
+        Assert.Equal("916.667", line.Element(cac + "Price")!.Element(cbc + "PriceAmount")!.Value);
+        Assert.Equal("916.67", line.Element(cbc + "LineExtensionAmount")!.Value);
+        Assert.Equal("183.333333333333", line.Element(cac + "TaxTotal")!.Element(cbc + "TaxAmount")!.Value);
+        var tax = x.Root.Element(cac + "TaxTotal")!;
+        Assert.Equal("183.33", tax.Element(cbc + "TaxAmount")!.Value);
+        Assert.Equal("183.3333", tax.Element(cac + "TaxSubtotal")!.Element(cbc + "TaxAmount")!.Value);
+        Assert.Equal("916.67", tax.Element(cac + "TaxSubtotal")!.Element(cbc + "TaxableAmount")!.Value);
+        Assert.Equal("1100", x.Root.Element(cac + "LegalMonetaryTotal")!.Element(cbc + "PayableAmount")!.Value);
+    }
+
     [Fact]
     public void EFatura_VknAlici_PartyName_SendingTypeYok()
     {

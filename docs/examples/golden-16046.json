@@ -1,0 +1,13 @@
+{
+  "external_id": "GOLDEN-16046",
+  "customer": { "code": "PBE1624" },
+  "invoice": {
+    "type": "PURCHASE_RETURN",
+    "currency": "TRY",
+    "return_of": { "invoice_no": "YZA2026000000001", "invoice_date": "2026-09-28" }
+  },
+  "items": [
+    { "stock_code": "ST06042", "quantity": 1, "unit": "ADET", "unit_price": 100.00, "vat_rate": 20 }
+  ],
+  "totals": { "grand_total": 120.00 }
+}

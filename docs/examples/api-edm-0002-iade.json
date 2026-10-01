@@ -1,0 +1,14 @@
+{
+  "external_id": "API-EDM-0002",
+  "customer": { "code": "PBE1624" },
+  "invoice": {
+    "type": "PURCHASE_RETURN",
+    "currency": "TRY",
+    "description": "API UCTAN UCA IADE TEST FATURASI - SILINEBILIR",
+    "return_of": { "invoice_no": "PDE2026000000001", "invoice_date": "2026-10-01" }
+  },
+  "items": [
+    { "stock_code": "ST06042", "quantity": 1, "unit": "ADET", "unit_price": 100.00, "vat_rate": 20 }
+  ],
+  "totals": { "grand_total": 120.00 }
+}

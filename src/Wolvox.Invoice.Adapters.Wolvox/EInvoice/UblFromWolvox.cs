@@ -17,6 +17,8 @@ public static class UblFromWolvox
 {
     private static readonly CultureInfo Tr = CultureInfo.GetCultureInfo("tr-TR");
 
+    public const string InternetSaleStatement = "Bu satış internet üzerinden yapılmıştır.";
+
     public sealed record Options(
         UblParty Supplier,
         byte[]? Xslt,
@@ -25,6 +27,7 @@ public static class UblFromWolvox
         Guid? Uuid = null,                                     // null → FATURA.EFATURA_GUID, o da yoksa yeni
         string? SendingType = null,                            // e-Arşiv; null → EFATURA_GONDTIPI (1 = KAGIT)
         DateTime? XsltDate = null,
+        int PricePrecision = 3,                                // AYAR.STOK_FIYAT_HASSASIYETI
         UblInternetSale? InternetSale = null);                // web satışı: gönderim tipi ELEKTRONIK + GİB internet satışı alanları
 
     /// <summary>İstekteki internet satışı bilgisi → UBL modeli (doğrulama InvoiceValidator'da yapılmış olmalı).</summary>
@@ -47,8 +50,10 @@ public static class UblFromWolvox
 
         // KAMU (PBE2026000000401 / 15949): EFATURA_HBIRIMI_VERGINO dolu → ProfileID KAMU + BuyerCustomerParty (harcama birimi)
         // + PaymentMeans (30, IBAN). Alıcı kurum adı/adresi ve IBAN kaynağı doğrulanmadı → üretilmez.
-        if (Str(f, "EFATURA_HBIRIMI_VERGINO") is not null)
-            throw new NotSupportedException("KAMU faturası (harcama birimi VKN dolu) için UBL üretimi henüz doğrulanmadı.");
+        // Harcama birimi VKN'si TICARI senaryoda yok sayılıyor (16031 → PBE2026000000429 TICARIFATURA, kamu bölümü yok);
+        // TEMEL senaryoda KAMU profili oluyor (15949) → yalnızca o birleşim durdurulur.
+        if (Str(f, "EFATURA_HBIRIMI_VERGINO") is not null && Int(f, "EFATURA_TURU") == 1 && Int(f, "EFATURA_SENARYO") != 2)
+            throw new NotSupportedException("KAMU faturası (temel senaryo + harcama birimi VKN) için UBL üretimi henüz doğrulanmadı.");
 
         var turu = Int(f, "EFATURA_TURU");
         var profile = turu switch
@@ -68,17 +73,27 @@ public static class UblFromWolvox
         if (o.InternetSale is not null && Str(f, "E_MAIL") is null)
             throw new InvalidOperationException("İnternet satışında fatura elektronik teslim edilir: carinin e-posta adresi (FATURA.E_MAIL) boş.");
 
+        // İade (16046 / PBE2025000000605): EFATURA_TIPI IADE → InvoiceTypeCode IADE + BillingReference (FATURA_TEVKIFAT_IADE)
+        var isReturn = string.Equals(Str(f, "EFATURA_TIPI"), "IADE", StringComparison.Ordinal);
+        if (isReturn && src.Tables.GetValueOrDefault("FATURA_TEVKIFAT_IADE") is not { Count: > 0 })
+            throw new InvalidOperationException("İade faturasında iadeye konu fatura (FATURA_TEVKIFAT_IADE) yok.");
+        if (!isReturn && Str(f, "EFATURA_TIPI") is { } tip && tip != "SATIS")
+            throw new NotSupportedException($"EFATURA_TIPI={tip} için UBL üretimi doğrulanmadı.");
+
         var at = (DateTime)f["TARIHI"]!;
         var payable = Dec(f, "TOPLAM_GENEL_KPB");
         var notes = new List<string>();
         // Fatura notu satır satır ayrı Note (PBS2026000000123: 4 satırlık not → 4 Note)
         if (Str(f, "ACIKLAMA_2") is { } note)
-            notes.AddRange(note.Split(new[] { "\r\n", "\n", "\r" }, StringSplitOptions.None).Where(s => s.Length > 0));
+            notes.AddRange(note.Split(new[] { "\r\n", "\n", "\r" }, StringSplitOptions.None).Select(s => s.Trim()).Where(s => s.Length > 0));   // WOLVOX satır sonu boşluğunu siler (PBE2025000000605)
         notes.Add("DVZ_KUR:" + string.Join(",", o.Rates.Select(r => $"{r.Symbol}=S_{r.Sell.ToString("0.0000", Tr)}")));
         if (f["VADESI"] is DateTime vade) notes.Add($"Fatura Vadesi : {vade.ToString("d.MM.yyyy", CultureInfo.InvariantCulture)}");
         notes.Add($"ACIKLAMA:{Str(f, "ACIKLAMA")}");
         notes.Add($"E_MAIL:{Str(f, "E_MAIL")}");
         notes.Add($"YAZI_ILE:{TurkishAmountInWords.Format(payable)}");
+        // İnternet satışı (VUK 433/509): faturada bu ifade bulunmalı; WOLVOX şablonu yazmıyor (kullanıcı kararı 2026-10-02).
+        // EDM iade bölümü notlarını bundan sonra kendisi ekler.
+        if (o.InternetSale is not null) notes.Add(InternetSaleStatement);
 
         var ublLines = lines.Select((h, i) =>
         {
@@ -89,13 +104,14 @@ public static class UblFromWolvox
                 No: i + 1,
                 Quantity: Dec(h, "MIKTARI"),
                 UnitCode: UnitCodes.For(Str(h, "BIRIMI")),
-                LineExtension: net,
+                LineExtension: R2(net),
                 Allowance: Allowance(h, gross, net),
                 VatRate: rate,
-                VatAmount: Dec(h, "KPB_KDVLI_TUTAR") - net,
+                VatAmount: Dec(h, "KPB_KDVLI_TUTAR") - net,          // ham (WOLVOX: 183.333333333333)
                 ItemName: Str(h, "STOK_ADI") ?? "",
                 ItemCode: Str(h, "STOKKODU"),
-                Price: Dec(h, "KPB_FIYATI"),
+                // KDV hariç birim fiyat, stok fiyat hassasiyetine (KDV dahil girişte 1100 → 916.667, PBB2026000000024)
+                Price: Math.Round(Dec(h, "KPB_KDV_HARICFY") is var hf and not 0 ? hf : Dec(h, "KPB_FIYATI"), o.PricePrecision, MidpointRounding.AwayFromZero),
                 Note: (Str(h, "BARKODU") is { } bc ? bc + "|" : "") + "(Memo)|||");
         }).ToList();
 
@@ -114,14 +130,20 @@ public static class UblFromWolvox
             Xslt: o.Xslt is null ? null : new UblXslt(Guid.NewGuid(), DateOnly.FromDateTime(o.XsltDate ?? DateTime.Now), o.Xslt),
             Supplier: o.Supplier,
             Customer: Customer(f),
-            Taxes: kdv.Select(k => new UblTaxSubtotal(Dec(k, "KDV_ORANI"), Dec(k, "KDV_MATRAHI"), Dec(k, "KDV_TUTARI"))).ToList(),
-            LineExtensionTotal: Dec(f, "TOPLAM_ALT_KPB"),
-            TaxExclusive: Dec(f, "TOPLAM_ARA_KPB"),
-            TaxInclusive: payable,
-            AllowanceTotal: Dec(f, "TOPLAM_ISK_KPB"),
-            Payable: payable,
+            // Matrah ve toplamlar 2 hane, KDV alt toplamı veritabanındaki gibi (4 hane; PBB2026000000024: 916.67 / 183.3333)
+            Taxes: kdv.Select(k => new UblTaxSubtotal(Dec(k, "KDV_ORANI"), R2(Dec(k, "KDV_MATRAHI")), Dec(k, "KDV_TUTARI"))).ToList(),
+            LineExtensionTotal: R2(Dec(f, "TOPLAM_ALT_KPB")),
+            TaxExclusive: R2(Dec(f, "TOPLAM_ARA_KPB")),
+            TaxInclusive: R2(payable),
+            AllowanceTotal: R2(Dec(f, "TOPLAM_ISK_KPB")),
+            Payable: R2(payable),
             Lines: ublLines,
-            InternetSale: o.InternetSale);
+            InternetSale: o.InternetSale,
+            InvoiceTypeCode: isReturn ? "IADE" : "SATIS",
+            BillingReferences: isReturn
+                ? src.Tables.GetValueOrDefault("FATURA_TEVKIFAT_IADE", new())
+                    .Select(r => new UblBillingReference(Str(r, "EVRAK_NO") ?? "", DateOnly.FromDateTime((DateTime)r["TARIHI"]!))).ToList()
+                : null);
     }
 
     private static UblAllowance? Allowance(Dictionary<string, object?> h, decimal gross, decimal net)
@@ -130,7 +152,7 @@ public static class UblFromWolvox
         if (disc == 0) return null;
         // Oranlı: hareket iskontosu 1 veya cari iskontosu (PBE2026000000429: MultiplierFactorNumeric 0.1); tutar (stok) iskontosu oransız (PBS2026000000125)
         var rate = Dec(h, "ISK_ORAN_1") is var r1 and not 0 ? r1 : Dec(h, "ISK_ORAN_CARI") is var rc and not 0 ? rc : (decimal?)null;
-        return new UblAllowance(rate / 100m, disc, gross);
+        return new UblAllowance(rate / 100m, R2(disc), R2(gross));
     }
 
     private static UblParty Customer(Dictionary<string, object?> f)
@@ -150,6 +172,9 @@ public static class UblFromWolvox
             Email: Str(f, "E_MAIL"),
             AddressHasIdElement: true);
     }
+
+    /// <summary>UBL tutarları 2 hane (WOLVOX: satır/matrah/toplamlar; satır KDV'si hariç).</summary>
+    private static decimal R2(decimal v) => Math.Round(v, 2, MidpointRounding.AwayFromZero);
 
     private static string? Str(Dictionary<string, object?> row, string col) =>
         row.GetValueOrDefault(col) is { } v && v.ToString()!.Trim() is { Length: > 0 } s ? s : null;

@@ -45,6 +45,9 @@ public sealed record UblTaxSubtotal(decimal Rate, decimal Taxable, decimal Tax);
 
 public sealed record UblXslt(Guid Id, DateOnly IssueDate, byte[] Content);
 
+/// <summary>İadeye konu fatura (BillingReference/InvoiceDocumentReference; WOLVOX: DocumentTypeCode IADE, "İade Edilen Fatura").</summary>
+public sealed record UblBillingReference(string Id, DateOnly IssueDate);
+
 /// <summary>
 /// İnternet satışı (GİB e-Arşiv kılavuzu): satıcı WebsiteURI, PaymentMeans (kod + ödeme tarihi [+ açıklama]),
 /// Delivery (CarrierParty + Despatch/ActualDespatchDate). WOLVOX'ta referansı yok; EDM doğrulamasıyla teyit edilir.
@@ -80,9 +83,12 @@ public sealed record UblInvoice(
     decimal Payable,
     IReadOnlyList<UblLine> Lines,
     string Currency = "TRY",
-    UblInternetSale? InternetSale = null)
+    UblInternetSale? InternetSale = null,
+    string InvoiceTypeCode = "SATIS",                          // SATIS | IADE
+    IReadOnlyList<UblBillingReference>? BillingReferences = null)
 {
-    public decimal TaxTotal => Taxes.Sum(t => t.Tax);
+    /// <summary>Başlık KDV toplamı 2 hane (alt toplamlar 4 hane kalır; PBB2026000000024: 183.33 / 183.3333).</summary>
+    public decimal TaxTotal => Math.Round(Taxes.Sum(t => t.Tax), 2, MidpointRounding.AwayFromZero);
 
     public static string ProfileId(UblProfile p) => p switch
     {

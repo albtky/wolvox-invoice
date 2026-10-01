@@ -37,10 +37,18 @@ public static class UblWriter
             B("UUID", inv.Uuid.ToString().ToUpperInvariant()),
             B("IssueDate", date),
             B("IssueTime", inv.IssueAt.ToString("HH:mm:ss", CultureInfo.InvariantCulture)),
-            B("InvoiceTypeCode", "SATIS"),
+            B("InvoiceTypeCode", inv.InvoiceTypeCode),
             inv.Notes.Select(n => B("Note", n)),
             B("DocumentCurrencyCode", inv.Currency),
             B("LineCountNumeric", inv.Lines.Count.ToString(CultureInfo.InvariantCulture)));
+
+        // İade: BillingReference (UBL sırası: LineCountNumeric → BillingReference → AdditionalDocumentReference), PBE2025000000605
+        foreach (var br in inv.BillingReferences ?? Array.Empty<UblBillingReference>())
+            root.Add(A("BillingReference", A("InvoiceDocumentReference",
+                B("ID", br.Id),
+                B("IssueDate", br.IssueDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)),
+                B("DocumentTypeCode", "IADE"),
+                B("DocumentType", "İade Edilen Fatura"))));
 
         if (inv.SendingType is not null)
             root.Add(A("AdditionalDocumentReference", B("ID", "0"), B("IssueDate", date),

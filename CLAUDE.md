@@ -15,16 +15,16 @@ WOLVOX ile ilgili görevlerde `.claude/skills/wolvox-invoice-automation/SKILL.md
 | e-belge yazımı (`WOLVOX_EBELGE=true`) | Tamam: kutu işaretli, sayaç cariye göre 23/43, WOLVOX e-belge yuvarlaması |
 | UBL üretimi | Tamam: WOLVOX'un EDM'ye gönderdiği XML'le birebir (yalnızca bilinçli farklar) |
 | EDM web servisi | **Taslak** akışı WEB'de uçtan uca çalışıyor: API onay → WOLVOX yazımı → UBL → `LoadInvoice` → numara WOLVOX'a geri yazım |
-| İnternet satışı | API + UBL + EDM başlığı tamam; numarasız taslak kabul edildi. **Numaralı yükleme için EDM portalında internet satışı serisi tanımı bekleniyor** |
+| Alıştan iade | Tamam (yazım + UBL): referans 16046 (compare-golden 150/150), API `type: PURCHASE_RETURN` + `return_of`; WOLVOX iade UBL'iyle (PBE…588) eşleşiyor. API uçtan uca: API-EDM-0002 → WEB 16047 → EDM taslak **PBS2026000000130** (IADE + İadeye Konu Olan Faturalar), geri yazıldı |
+| İnternet satışı | Tamam (taslak): kullanıcı EDM'de **PDE** serisini tanımladı; API-EDM-0001 `e-invoice/retry` ile **PDE2026000000001** aldı, WOLVOX'a geri yazıldı (COMPLETED) |
 | HTTP API v1 + Windows servisi paketi | Tamam; servis **henüz hiçbir makinede kurulmadı** |
 | **Gerçek gönderim (GİB)** | **Kodda yok.** Doğru EDM metodu (SendInvoice / ArchiveInvoice, taslağın UUID ile gönderimi, numara) EDM teknik desteğine soruluyor; kullanıcı kararı olmadan açılmaz |
 | **Production'a yazma** | **KAPALI.** Engeller: `docs/production-readiness.md` §0 |
 
 **Sıradaki işler:**
-1. Kullanıcı EDM'de internet satışı serisini tanımlayınca bekleyen API-EDM-0001'i `POST /api/v1/invoices/API-EDM-0001/e-invoice/retry` ile yeniden dene.
-2. EDM'nin cevabıyla gerçek gönderim tasarımı (kullanıcı kararı).
-3. KAMU faturası (`BuyerCustomerParty` + IBAN kaynağı) ve barkodlu stok (`FATURAHR.BARKODU` planda yok) — referans gerekirse EDM'den okunur.
-4. Production engelleri (yazma kilidi, kısıtlı Firebird kullanıcısı, yedek provası).
+1. EDM'nin cevabıyla gerçek gönderim tasarımı (kullanıcı kararı).
+2. KAMU faturası (`BuyerCustomerParty` + IBAN kaynağı) ve barkodlu stok (`FATURAHR.BARKODU` planda yok) — referans gerekirse EDM'den okunur.
+3. Production engelleri (yazma kilidi, kısıtlı Firebird kullanıcısı, yedek provası).
 
 **PHP bağlantı modeli (push/pull): kullanıcı "daha sonra bakacağım" dedi; kendisi açmadan tekrar sorma.**
 
@@ -52,8 +52,8 @@ WEB şirketi production'ın kopyası; **gerçek EDM hesabına bağlı** (`EFATUR
 - Gerçek cari ya da istenmeyen gönderim görürsen yanıtın **başında** uyar ve portaldaki taslağı sildir.
 - WOLVOX'un "e-Fatura Gönderimi" ekranında **"Listelenmiş Kayıtları Gönderim Kuyruğuna Ekle"** listedeki **tüm** kayıtları ekler (WEB'de 80+ gerçek bekleyen fatura var) → yalnızca filtrelenmiş liste.
 
-**Referans faturalar (WEB):** 16028 (e-belgesiz en temiz; silinmemeli), 16029–16032, 16039 (geriye tarihli; WOLVOX'tan PBA2026000000009 olarak gönderildi), 16040–16041 (WOLVOX'un e-Arşiv işaretli kaydı; 16041 çok satırlı e-belge referansı). **Test yazımları:** 16033–16038, 16042 (EDM numaralı taslak PBS2026000000128, geri yazıldı), 16043 (internet satışı, numarasız taslak), 16044 (API-EDM-0001, EDM_ERROR, bekliyor).
-**EDM'de temizlenecek test taslakları:** 228A204A… (numarasız), PBS2026000000128 (PBS sayacı düzeltilecek), 4DE2CD58… (internet satışı).
+**Referans faturalar (WEB):** 16028 (e-belgesiz en temiz; silinmemeli), 16029–16032, 16039 (geriye tarihli; WOLVOX'tan PBA2026000000009 olarak gönderildi), 16040–16041 (WOLVOX'un e-Arşiv işaretli kaydı; 16041 çok satırlı e-belge referansı), 16046 (WOLVOX alıştan iade, e-Arşiv, gönderilmedi). **Test yazımları:** 16033–16038, 16042 (EDM numaralı taslak PBS2026000000128, geri yazıldı), 16043 (internet satışı, numarasız taslak), 16044 (API-EDM-0001; önce EDM_ERROR, retry ile PDE2026000000001, COMPLETED), 16047 (API-EDM-0002 alıştan iade → PBS2026000000130, COMPLETED).
+**EDM'de temizlenecek test taslakları:** 228A204A… (numarasız), PBS2026000000128 (PBS sayacı düzeltilecek), 4DE2CD58… (internet satışı, numarasız), PDE2026000000001 (internet satışı; PDE sayacı düzeltilecek), PBS2026000000130 (alıştan iade).
 
 ## Alınmış kararlar
 
@@ -72,12 +72,14 @@ WEB şirketi production'ın kopyası; **gerçek EDM hesabına bağlı** (`EFATUR
   - e-belgesiz mod: `WOLVOX_COUNTER_ID` (22, A seri). A seri yalnızca WOLVOX_SF faturalarının ilk numarası; gönderimde EDM numarası `FATURA_NO`'ya, eski no `FATURA_NO_ERP`'ye.
   - e-Fatura/e-Arşiv ayrımı `EFATURA_TURU` = `CARI.EFATURA_KULLAN` (1/2). Onayda `EInvoiceTypeCheck`: kart e-Arşiv + VKN GİB listesinde (`EFATURA_FIRMA`) → `DOCUMENT_TYPE_MISMATCH`; kart e-Fatura + listede yok → yalnızca uyarı (liste eksik).
   - Ekrandaki e-Arşiv/e-Fatura kutusu = `FATURA.EFATURA_KULLAN`. `OTO_EFATURA_GONDERIMI` yazılmaz.
-- **e-Belge entegratörü: EDM.** Resmi numara `<seri><yıl><9 hane>`; seriler yıl bazlı (e-Arşiv PBS ana / PBA yan, e-Fatura PBE ana / PBB / PRO / PRE), tarih sırası kuralı EDM'de. EDM taslağa numara verirken seriyi kendisi seçer (16042 → PBS, sıradaki). **İnternet satışı ayrı seri ister.** Numara boşluğunu kullanıcı EDM sayacından düzeltir.
+- **e-Belge entegratörü: EDM.** Resmi numara `<seri><yıl><9 hane>`; seriler yıl bazlı (e-Arşiv PBS ana / PBA yan, e-Fatura PBE ana / PBB / PRO / PRE), tarih sırası kuralı EDM'de. EDM taslağa numara verirken seriyi kendisi seçer (16042 → PBS, sıradaki). **İnternet satışı ayrı seri ister** (EDM'de tanımlı: **PDE**; numarayı EDM bu seriden verir). Numara boşluğunu kullanıcı EDM sayacından düzeltir.
 - **EDM bağlantısı:** gerçek adres `https://akinsoftws.edmbilisim.com.tr/EFaturaEDM/EFaturaEDM.svc` (AKINSOFT'a özel; `werp.exe` içinde; genel `portal2` adresi bu kullanıcıyı tanımıyor). Kullanıcı = WOLVOX `EFATURA_AYAR.WS_USER`; şifre `.env`'de (WOLVOX'taki `WS_PWD` şifreli). `REQUEST_HEADER.REASON` zorunlu.
 - **UBL (WOLVOX'la aynı, bilinçli farklar hariç):** notlar `[fatura notu satır satır]`, `DVZ_KUR`, `Fatura Vadesi`, `ACIKLAMA`, `E_MAIL`, `YAZI_ILE` (grup bazlı büyük harf, `… . ₺ … . Kr`); TCKN alıcı → `Person(unvan, ".")`, VKN → `PartyName`; satır notu `[barkod|](Memo)|||`; `EkPrm` = WOLVOX iç numarası; WOLVOX'un XSLT şablonu gömülür. **Bilinçli farklar (kullanıcı kararı):** `DVZ_KUR` fatura anındaki `DOVIZ_HAREKET` kurundan (WOLVOX döviz kartındaki eski 45,2714'ü yazıyor); `CARI_BAKIYE` notu yok. Firma bilgisi **production'dan gönderilmiş** referanstan (WEB firma kartı farklı).
-- **İnternet satışı:** web satışları internet satışı (kullanıcı). API `invoice.internet_sale` (web adresi, ödeme şekli/aracı/açıklama, ödeme tarihi, kargo tarihi, taşıyıcı VKN/TCKN + ad). WOLVOX'a yazılmaz; UBL'de `WebsiteURI`, `Delivery/CarrierParty`, `PaymentMeans`, gönderim tipi `ELEKTRONIK`; EDM başlığında `INTERNETSALES` + `INTERNETSALESDETAILS`. Yalnızca e-Arşiv; alıcı e-postası zorunlu.
+- **İnternet satışı:** web satışları internet satışı (kullanıcı). API `invoice.internet_sale` (web adresi, ödeme şekli/aracı/açıklama, ödeme tarihi, kargo tarihi, taşıyıcı VKN/TCKN + ad). WOLVOX'a yazılmaz; UBL'de `WebsiteURI`, `Delivery/CarrierParty`, `PaymentMeans`, gönderim tipi `ELEKTRONIK`; EDM başlığında `INTERNETSALES` + `INTERNETSALESDETAILS`. Yalnızca e-Arşiv; alıcı e-postası zorunlu. EDM internet satışı belgesine "İade Detayları" notlarını kendisi ekliyor (VUK 433/509 zorunlu iade bölümü; tüketicinin iade formu) → **kalsın** (kullanıcı kararı 2026-10-02). İnternet satışında "Bu satış internet üzerinden yapılmıştır." notu eklenir.
 - **Fatura tarihi:** `invoice_date` boş/bugün → onay anı; geçmiş gün → o gün + onay saati; en fazla 7 gün geriye (onay günü esas); kur fatura anına göre; `KAYIT_TARIHI` = onay anı, `VADESI` = kayıt günü; geriye tarihlide EDM seri uyarısı.
-- **Desteklenmeyen (açık hata):** KAMU faturası (`EFATURA_HBIRIMI_VERGINO` dolu), barkodlu stokta `FATURAHR.BARKODU`, internet satışı + e-Fatura alıcı, USD belge.
+- **Alıştan iade** (16046): `FATURA_DURUMU` 6, `EFATURA_TIPI` IADE, `STOKHR.IADE` 1, `CARIHR.FATURA_DURUMU` 6, `FATURA_TEVKIFAT_IADE` (iadeye konu fatura no + tarih; WOLVOX "e-Fatura Detaylar → Fatura Bilgileri"). UBL: `InvoiceTypeCode IADE` + `BillingReference`.
+- **UBL tutarları:** fiyat KDV hariç 3 hane; satır tutarı, matrah ve toplamlar 2 hane; başlık KDV alt toplamı 4 hane; satır KDV ham.
+- **Desteklenmeyen (açık hata):** KAMU faturası (**TEMEL senaryo** + `EFATURA_HBIRIMI_VERGINO`; TICARI'de VKN yok sayılır), barkodlu stokta `FATURAHR.BARKODU`, internet satışı + e-Fatura alıcı, USD belge.
 
 ## Çalışma alışkanlıkları
 

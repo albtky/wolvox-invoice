@@ -135,6 +135,8 @@ public sealed class GoldenInvoiceReader(WolvoxReadOnlyDb db)
             ["FATURAHR"] = await Rows("SELECT * FROM FATURAHR WHERE BLFTKODU = @v ORDER BY SIRA_NO, BLKODU", faturaId, ct),
             ["FATURA_KDV"] = await Rows("SELECT * FROM FATURA_KDV WHERE BLFTKODU = @v ORDER BY KDV_ORANI, BLKODU", faturaId, ct),
             ["FATURA_KUR"] = await Rows("SELECT * FROM FATURA_KUR WHERE BLFTKODU = @v ORDER BY BLKODU", faturaId, ct),
+            // İade faturası: iadeye konu fatura (no + tarih), 16046
+            ["FATURA_TEVKIFAT_IADE"] = await Rows("SELECT * FROM FATURA_TEVKIFAT_IADE WHERE BLFTKODU = @v ORDER BY BLKODU", faturaId, ct),
             ["STOKHR"] = await Rows("SELECT * FROM STOKHR WHERE ENTEGRASYON = @v ORDER BY BLFHKODU, BLKODU", $"FT_{faturaId}", ct),
             // borç (FTO_) önce, kapalı faturada tahsilat (FTK_) sonra
             ["CARIHR"] = await Rows("""

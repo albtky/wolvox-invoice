@@ -1,0 +1,32 @@
+# WOLVOX schema discovery (read-only)
+# Tarih: 2026-10-02T01:27:37
+# DSN: 176.240.28.12/3050:C:\AKINSOFT\Wolvox9\Database_FB\WEB\2022\WOLVOX.FDB
+
+Rolling back work.
+
+               BLKODU EFATURA_FATURANO FATURA_DURUMU EFATURA_TIPI    DOVIZ_KULLAN DOVIZ_BIRIMI EFATURA_TURU 
+===================== ================ ============= =============== ============ ============ ============ 
+                13358 PBE2025000000588             6 IADE                       1 $                       1 
+                13441 PBE2025000000605             6 IADE                       1 $                       1 
+                15949 PBE2026000000401             1 SATIS                      1 $                       1 
+                16005 PBS2026000000123             1 SATIS                      1 $                       2 
+                16031 PBE2026000000429             1 SATIS                      1 $                       1 
+                16039 PBA2026000000009             1 SATIS                      1 $                       2 
+
+
+             BLFTKODU EVRAK_NO                                          TARIHI 
+===================== ============================== ========================= 
+                13358 BLA2025000015715               2025-07-04 00:00:00.0000  
+                13441 DT32025000015716               2025-07-16 00:00:00.0000  
+
+
+FATURA_DURUMU EFATURA_TIPI            ADET 
+============= =============== ============ 
+            1 ISTISNA                   14 
+            1 SATIS                   2337 
+            1 TEVKIFAT                   1 
+            2 IADE                      12 
+            3 SATIS                      6 
+            5 IADE                     469 
+            6 IADE                      30 
+

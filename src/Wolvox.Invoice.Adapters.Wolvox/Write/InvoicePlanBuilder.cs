@@ -86,6 +86,11 @@ public static class InvoicePlanBuilder
         // ---- e-belge (16041): kutu işaretli; EFATURA_AYAR.FATURA_HAREKET_FIYAT_YUVARLA ise döviz birim fiyatı
         //      AYAR.STOK_FIYAT_HASSASIYETI'ne yuvarlanır ve diğer döviz tutarları yuvarlanmış fiyattan türetilir ----
         var eRound = eBelge && settings.EBelgePriceRounding;
+        // Alıştan iade (16046): FATURA/CARIHR.FATURA_DURUMU 6, EFATURA_TIPI IADE, STOKHR.IADE 1, FATURA_TEVKIFAT_IADE satırı
+        var isReturn = req.Invoice.Type == "PURCHASE_RETURN";
+        if (isReturn && req.Invoice.ReturnOf is not { InvoiceNo: not null, InvoiceDate: not null })
+            throw new InvalidOperationException("İade faturasında iadeye konu fatura no ve tarihi gerekli.");
+        var faturaDurumu = isReturn ? 6 : 1;
         if (eBelge && calc.Lines.Any(l => l.LineDiscount != Round(l.LineDiscount, calc.Precision) || l.InvoiceDiscount != Round(l.InvoiceDiscount, calc.Precision)))
             throw new InvalidOperationException("e-belge faturada iskonto tutarları hassasiyete yuvarlanmış olmalı (InvoiceCalculator eBelgeRounding).");
         if (eBelge && counter.Type is not ("ESF" or "EASF"))
@@ -128,7 +133,7 @@ public static class InvoicePlanBuilder
         // ---- FATURA ----
         var f = plan.Add("FATURA", InvoiceAlias)
             .Set("BLKODU", faturaId)
-            .Set("FATURA_DURUMU", 1)                       // satış
+            .Set("FATURA_DURUMU", faturaDurumu)            // 1 satış, 6 alıştan iade
             .Set("FATURA_TIPI", 1)
             .Set("BLCRKODU", cust.Id)
             .Set("CARIKODU", cust.Code)
@@ -175,7 +180,7 @@ public static class InvoicePlanBuilder
             // e-belge: gönderimi WOLVOX yapar; biz "gönderilecek" durumunda bırakırız
             .Set("EFATURA_DURUM", 1)
             .Set("EFATURA_TURU", cust.EInvoiceUsage)
-            .Set("EFATURA_TIPI", "SATIS")
+            .Set("EFATURA_TIPI", isReturn ? "IADE" : "SATIS")
             .Set("EFATURA_SENARYO", req.Invoice.Scenario switch { "TEMEL" => 1, "TICARI" => 2, _ => cust.EInvoiceScenario })
             .Set("EFATURA_HBIRIMI_VERGINO", string.IsNullOrWhiteSpace(req.Invoice.SpendingUnitTaxNumber) ? null : req.Invoice.SpendingUnitTaxNumber.Trim())
             .Set("EFATURA_GONDTIPI", cust.EInvoiceSendType)
@@ -289,6 +294,16 @@ public static class InvoicePlanBuilder
                 .Set("DOVIZ_SATIS", kur.Sell);
         }
 
+        // ---- FATURA_TEVKIFAT_IADE: iadeye konu fatura (WOLVOX "e-Fatura Detaylar → Fatura Bilgileri"), 16046 ----
+        if (isReturn)
+        {
+            plan.Add("FATURA_TEVKIFAT_IADE", "FATURA_TEVKIFAT_IADE#1")
+                .Set("BLKODU", plan.Generator("FATURA_TEVKIFAT_IADE_GEN", "FATURA_TEVKIFAT_IADE#1"))
+                .Set("BLFTKODU", refFatura)
+                .Set("TARIHI", req.Invoice.ReturnOf!.InvoiceDate!.Value.ToDateTime(TimeOnly.MinValue))
+                .Set("EVRAK_NO", req.Invoice.ReturnOf.InvoiceNo!.Trim());
+        }
+
         // ---- STOKHR (satır başına, çıkış) ----
         if (settings.PostStockMovement)
         {
@@ -319,6 +334,7 @@ public static class InvoicePlanBuilder
                     .Set("KPB_CTUT", l.Net)
                     .Set("MALIYETE_EKLE", 1)
                     .Set("KPBDVZ", 1);
+                if (isReturn) sh.Set("IADE", 1);
                 if (rate is not null)
                 {
                     sh.Set("DOVIZ_KULLAN", 1)
@@ -345,7 +361,7 @@ public static class InvoicePlanBuilder
                 .Set("KAYDEDEN", user)
                 .Set("ACIKLAMA", description)
                 .Set("ISLEM_TURU", 9)
-                .Set("FATURA_DURUMU", 1)
+                .Set("FATURA_DURUMU", faturaDurumu)
                 .Set("KPB_BTUT", calc.GrandTotal)
                 .Set("KPBDVZ", 1);
             if (rate is not null)

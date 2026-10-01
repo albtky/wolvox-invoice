@@ -292,6 +292,12 @@ public sealed class InvoiceApiService(
             if (!edm.SendEnabled)
                 return new InvoiceResponse { ExternalId = externalId, Status = rec.Status, ErrorCode = "EDM_DISABLED", Errors = { "EDM_SEND_ENABLED=false." } };
             var uuid = Guid.Parse(rec.EdmUuid);
+            // Numara gelirse WOLVOX'a geri yazılacak: yazma izinleri EDM'ye gitmeden önce doğrulanır
+            try { WriteGuard.Ensure(options, env, db.Options); }
+            catch (InvalidOperationException ex)
+            {
+                return new InvoiceResponse { ExternalId = externalId, Status = rec.Status, ErrorCode = "WRITE_NOT_ALLOWED", Errors = { ex.Message } };
+            }
 
             // EDM'de bu UUID var mı? (önceki deneme yanıt alamadan yüklemiş olabilir)
             await using (var client = await Wolvox.Invoice.Edm.EdmReadClient.LoginAsync(edm))

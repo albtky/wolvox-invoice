@@ -75,15 +75,29 @@ Taslak durum değerleri (`SUCCEED`, `-100`) WOLVOX'un WEB taslak gönderiminden;
 
 `approve`: doğrulama → WOLVOX'a yazım (`WOLVOX_EBELGE=true`: kutu işaretli, sayaç 23/43, yuvarlama) → **EDM adımı** (`EDM_SEND_ENABLED=true` ise): UUID depoya ayrılır (`TryReserveEdmUuid`) → `EInvoiceService.LoadDraftAsync` (UBL + `LoadInvoice`, `GENERATEINVOICEIDONLOAD=true`) → numara gelirse `EBelgeStatusWriter` ile WOLVOX'a geri yazım. Durum: `COMPLETED` (taslak + geri yazım), `E_INVOICE_PENDING` (+`EDM_ERROR`). EDM hatası faturayı geri almaz; otomatik tekrar yok. `POST /api/v1/invoices/{id}/e-invoice/retry`: aynı UUID, önce EDM'de bu UUID aranır (varsa yeniden yüklenmez). `GET /invoices/{id}` → `e_invoice {uuid, invoice_no}`. Depo: `submissions.edm_uuid`, `edm_invoice_no`. Test betiği: `scripts/api/e2e-edm-draft.ps1`.
 
-**API-EDM-0001 (16044, internet satışı):** WOLVOX'a yazım temiz (280/280); EDM numaralı yüklemeyi **reddetti**: "iletilen belge tarihine uygun belge no üretilemedi, EDM portalde Tanımlar → Fatura Seri No menüsünden **İnternet Satış faturası için yeni seri** tanımlamalısınız". EDM'de kayıt oluşmadı (UUID 1756E0EF… bulunamadı). Seri tanımlanınca `e-invoice/retry`.
+**API-EDM-0001 (16044, internet satışı):** WOLVOX'a yazım temiz (280/280); EDM numaralı yüklemeyi **reddetti**: "iletilen belge tarihine uygun belge no üretilemedi, EDM portalde Tanımlar → Fatura Seri No menüsünden **İnternet Satış faturası için yeni seri** tanımlamalısınız". EDM'de kayıt oluşmadı (UUID 1756E0EF… bulunamadı). Kullanıcı EDM'de internet satışı serisi **PDE**'yi tanımladı (2026-10-02) → `POST /api/v1/invoices/API-EDM-0001/e-invoice/retry`: EDM'de UUID yok → aynı UUID ile yüklendi → **PDE2026000000001**, WOLVOX 16044'e geri yazıldı (`FATURA_NO`/`EFATURA_FATURANO` PDE…001, `FATURA_NO_ERP` PBA000002640, CARIHR/STOKHR `EVRAK_NO`), durum `COMPLETED`. EDM PDF'inde Belge No, Web Sitesi, "Elektronik Olarak iletilmiştir" ve İade Detayları doğru. Yeniden deneme yolu artık `WriteGuard`'ı EDM'ye gitmeden önce doğruluyor (`WRITE_NOT_ALLOWED` 409).
 
 ### Gerçek gönderim (GİB'e iletme) — AÇIK
 
 Kodda yok. Geçmiş veride WOLVOX production gönderimleri `PROCESSING`/`25`; WEB (`TASLAK_DURUMU=1`) gönderimleri taslak (`SUCCEED`/`-100`, numaralı). WSDL'de `SendInvoice` (SENDER/RECEIVER/INVOICE[]), `ArchiveInvoice` (ARCHIVE), `SetArchiveInvoice` var; e-Arşiv'in hangi işlemle ve yüklenmiş taslağın UUID ile gönderilip gönderilemeyeceği dokümanda yok → **EDM teknik desteğine sorulacak**. Gerçek gönderim testi gerçek resmi belge üretir; kullanıcı kararı olmadan yapılmaz.
 
+### İade faturası UBL (2026-10-02)
+
+EDM'deki 29 giden iade faturasının hepsi WOLVOX'tan, e-Fatura TEMELFATURA. Kural (PBE2025000000605/588, PBE2026000000279): `InvoiceTypeCode IADE` + `BillingReference/InvoiceDocumentReference { ID, IssueDate, DocumentTypeCode IADE, DocumentType "İade Edilen Fatura" }` (LineCountNumeric'ten sonra, AdditionalDocumentReference'tan önce); kaynak `FATURA_TEVKIFAT_IADE`. "İADE FATURASIDIR / FATURA NO / TARİHİ" notları kullanıcının fatura notu (otomatik değil). `ubl-build 13358` ↔ PBE…588: yalnızca not farkları (2025'te `DVZ_KUR` yoktu, `CARI_BAKIYE` bilinçli yok).
+
+**API uçtan uca iade:** API-EDM-0002 (`PURCHASE_RETURN`, return_of PDE2026000000001 / 2026-10-01) → WEB 16047 (`PBA000002642`, 7 satır, geri okuma 284 temiz, `FATURA_TEVKIFAT_IADE` yazıldı) → EDM `LoadInvoice` → **PBS2026000000130** (EDM türü "Returned", EARSIVFATURA; iade e-Arşiv için ayrı seri gerekmedi) → WOLVOX'a geri yazım, `COMPLETED`. EDM PDF: "Fatura Tipi: IADE" ve "İadeye Konu Olan Faturalar" tablosu.
+
+### Tutar yuvarlaması (2026 WOLVOX; PBB2026000000024, PBS…126, PBE…430, PBE…279)
+
+Fiyat = KDV hariç birim fiyat, `STOK_FIYAT_HASSASIYETI` (3) hane (KDV dahil 1100 → 916.667); satır `LineExtensionAmount`, satır/başlık `TaxableAmount`, `LegalMonetaryTotal` ve başlık `TaxTotal/TaxAmount` **2 hane**; başlık `TaxSubtotal/TaxAmount` veritabanındaki 4 hane (183.3333); satır `TaxAmount` ham (183.333333333333). 2025 faturalarında fiyat 2 haneydi (13441: 580.74 ↔ bizim 580.742 — sürüm farkı). Fatura notu satırlarının sonundaki boşluk WOLVOX'ta siliniyor.
+
+**KAMU kuralı (düzeltildi):** harcama birimi VKN'si **TICARI** senaryoda yok sayılıyor (16031 → PBE2026000000429 TICARIFATURA, kamu bölümü yok); **TEMEL** senaryoda KAMU profili (15949). Yalnızca TEMEL + harcama birimi durdurulur.
+
 ### İnternet satışı (kullanıcı kararı 2026-10-01: web satışları internet satışı)
 
-**EDM taslak testi (16043, numarasız):** kabul (`LOAD - SUCCEED`); PDF'te satıcı "Web Sitesi", "E-Arşiv İzni Kapsamında Elektronik Olarak iletilmiştir" ve şablonun internet satışı "İade Detayları" bölümü çıktı. Numaralı yükleme için EDM'de internet satışı serisi gerekiyor (yukarı bakın). API: `invoice.internet_sale { web_address, payment_method, payment_intermediary, payment_note, payment_date, shipment_date, carrier { tax_number | tc_number, name } }` (WOLVOX'a yazılmaz; yalnızca e-belge).
+**EDM taslak testi (16043, numarasız):** kabul (`LOAD - SUCCEED`); PDF'te satıcı "Web Sitesi", "E-Arşiv İzni Kapsamında Elektronik Olarak iletilmiştir" ve şablonun internet satışı "İade Detayları" bölümü çıktı. Numaralı yükleme için EDM'de internet satışı serisi gerekiyor (yukarı bakın). **İade bölümü (EDM ekliyor):** internet satışı işaretli belgeye EDM sunucu tarafında 9 not ekliyor ("İade Detayları", iade edenin adı soyadı/adres/imza, malın cinsi, miktar, birim, fiyat, tutar; bizim 6 notumuz → EDM'de 15). Normal e-Arşiv'de yok. VUK 433/509: internet satışı e-Arşiv faturasında iade bölümü zorunlu (tüketicinin iade formu); e-Fatura alıcıda gerekmez. **Kullanıcı kararı (2026-10-02): kalsın.** Mevzuattaki **"Bu satış internet üzerinden yapılmıştır."** ifadesi WOLVOX şablonunda yok → internet satışında UBL'ye son not olarak eklenir (kullanıcı onayı 2026-10-02; `UblFromWolvox.InternetSaleStatement`).
+
+API: `invoice.internet_sale { web_address, payment_method, payment_intermediary, payment_note, payment_date, shipment_date, carrier { tax_number | tc_number, name } }` (WOLVOX'a yazılmaz; yalnızca e-belge).
 
 
 WOLVOX geçmişinde internet satışı alanları (`FATURA.EFATURA_ODEME_TURU/_DIGER`, `KARGO_FIRMASI/NO/TARIHI`) dolu **hiç fatura yok** (`scripts/discovery/internet-sales.sql`) → WOLVOX referansı yok; ilk taslak denemesinde EDM doğrulaması esas alınacak.

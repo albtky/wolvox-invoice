@@ -29,7 +29,14 @@ public sealed class CustomerInfo
 
 public sealed class InvoiceHeader
 {
+    /// <summary>
+    /// SALE: satış faturası. PURCHASE_RETURN: alıştan iade (tedarikçiye iade; WOLVOX FATURA_DURUMU=6, EFATURA_TIPI=IADE,
+    /// referans 16046) — <see cref="ReturnOf"/> zorunlu.
+    /// </summary>
     public string Type { get; set; } = "SALE";
+
+    /// <summary>İadeye konu fatura (PURCHASE_RETURN): WOLVOX "e-Fatura Detaylar → Fatura Bilgileri" → FATURA_TEVKIFAT_IADE.</summary>
+    public ReturnReference? ReturnOf { get; set; }
 
     /// <summary>e-Fatura senaryosu: "TEMEL" (1) veya "TICARI" (2) → FATURA.EFATURA_SENARYO. Boşsa cari kartındaki değer.</summary>
     public string? Scenario { get; set; }
@@ -64,6 +71,13 @@ public sealed class InvoiceHeader
     /// yalnızca e-belgeye (UBL + EDM başlığı) girer. Bkz. docs/edm-integration.md "İnternet satışı".
     /// </summary>
     public InternetSaleInfo? InternetSale { get; set; }
+}
+
+public sealed class ReturnReference
+{
+    /// <summary>İade edilen faturanın numarası (ör. tedarikçinin e-Fatura no'su YZA2026000000001).</summary>
+    public string? InvoiceNo { get; set; }
+    public DateOnly? InvoiceDate { get; set; }
 }
 
 public sealed class InternetSaleInfo

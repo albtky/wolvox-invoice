@@ -65,7 +65,8 @@ Her istekte `X-Api-Key: <anahtar>` başlığı zorunludur (`.env` `API_KEY`, en 
   "external_id": "PRODOS-WEB-928392",
   "customer": { "tax_number": "", "tc_number": "", "code": "PBE1624", "name": "…" },
   "invoice": {
-    "type": "SALE", "currency": "TRY",
+    "type": "SALE", "currency": "TRY", // SALE | PURCHASE_RETURN (alıştan iade; return_of zorunlu)
+    "return_of": null,                // PURCHASE_RETURN: { "invoice_no": "YZA2026000000001", "invoice_date": "2026-09-28" }
     "invoice_date": "2026-09-28",     // boş: onay günü. En fazla 7 gün geriye (onay günü esas), ileri tarih yok.
                                       // Geriye tarihte saat = onay saati, kur o ana göre; yanıtta EDM seri uyarısı
     "description": "fatura notu (ACIKLAMA_2)",

@@ -88,6 +88,24 @@ public class ValidationTests
     };
 
     [Fact]
+    public void AlistanIade_ReferansZorunlu()
+    {
+        var r = Request(); r.Invoice.Type = "PURCHASE_RETURN";
+        Assert.Contains("invoice.return_of", Fields(r));
+        r.Invoice.ReturnOf = new ReturnReference { InvoiceNo = "YZA2026000000001", InvoiceDate = Today.AddDays(-4) };
+        Assert.Empty(_v.Validate(r));
+        r.Invoice.ReturnOf.InvoiceDate = Today.AddDays(1);
+        Assert.Contains("invoice.return_of.invoice_date", Fields(r));
+    }
+
+    [Fact]
+    public void SatistaIadeReferansiKabulEdilmez()
+    {
+        var r = Request(); r.Invoice.ReturnOf = new ReturnReference { InvoiceNo = "X", InvoiceDate = Today };
+        Assert.Contains("invoice.return_of", Fields(r));
+    }
+
+    [Fact]
     public void InternetSatisi_GecerliKabul() { var r = Request(); r.Invoice.InternetSale = Web(); Assert.Empty(_v.Validate(r)); }
 
     [Fact]

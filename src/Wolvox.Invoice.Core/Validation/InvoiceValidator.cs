@@ -64,8 +64,21 @@ public sealed partial class InvoiceValidator
         }
         else
         {
-            if (!string.Equals(h.Type, "SALE", StringComparison.Ordinal))
-                Add("invoice.type", "şu an yalnızca SALE destekleniyor");
+            if (h.Type is not ("SALE" or "PURCHASE_RETURN"))
+                Add("invoice.type", "SALE veya PURCHASE_RETURN olmalı");
+            if (h.Type == "PURCHASE_RETURN")
+            {
+                if (h.ReturnOf is not { } rf || string.IsNullOrWhiteSpace(rf.InvoiceNo) || rf.InvoiceDate is null)
+                    Add("invoice.return_of", "iade faturasında iadeye konu fatura no ve tarihi zorunlu");
+                else if (rf.InvoiceNo.Trim().Length > 30)
+                    Add("invoice.return_of.invoice_no", "en fazla 30 karakter");
+                else if (rf.InvoiceDate > (h.InvoiceDate ?? _today()))
+                    Add("invoice.return_of.invoice_date", "iade faturası tarihinden sonra olamaz");
+                if (h.InternetSale is not null) Add("invoice.internet_sale", "iade faturasında kullanılamaz");
+                if (h.Closed) Add("invoice.closed", "kapalı iade faturası doğrulanmadı");
+            }
+            else if (h.ReturnOf is not null)
+                Add("invoice.return_of", "yalnızca PURCHASE_RETURN faturasında");
             if (!_options.AllowedCurrencies.Contains(h.Currency))
                 Add("invoice.currency", $"desteklenen: {string.Join(", ", _options.AllowedCurrencies)}");
             if (h.InvoiceDate is { } date && date > _today())
