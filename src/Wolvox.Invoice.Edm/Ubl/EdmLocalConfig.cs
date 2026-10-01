@@ -5,7 +5,8 @@ namespace Wolvox.Invoice.Edm.Ubl;
 
 /// <summary>
 /// Makineye özel e-belge ayarları (git dışı): satıcı (firma) bilgisi config/edm-supplier.local.json,
-/// görsel şablonlar config/edm-xslt/{earsiv,efatura}.xslt. İlk kez WOLVOX'un gönderdiği bir referans XML'den çıkarılır.
+/// görsel şablonlar config/edm-xslt/{earsiv,efatura}.xslt (KAMU da efatura.xslt: PBE2026000000401 ile 429 aynı),
+/// KAMU ödeme hesabı config/edm-kamu.local.json. İlk kez WOLVOX'un gönderdiği bir referans XML'den çıkarılır.
 /// </summary>
 public static class EdmLocalConfig
 {
@@ -21,8 +22,32 @@ public static class EdmLocalConfig
 
     public static byte[] LoadXslt(string root, UblProfile profile) => File.ReadAllBytes(XsltPath(root, profile));
 
-    /// <summary>Referans UBL'den satıcı bilgisini ve XSLT'yi çıkarıp kaydeder. Dönen: yazılan dosyalar.</summary>
-    public static List<string> ExtractFrom(XDocument reference, string root, bool writeSupplier)
+    /// <summary>KAMU faturasındaki firma IBAN'ı. WOLVOX'ta kaynağı bulunamadı (BANKA_HESAP.IBAN_NO boş); gönderilmiş KAMU referansından çıkarılır.</summary>
+    public static string KamuAccountPath(string root) => Path.Combine(root, "config", "edm-kamu.local.json");
+
+    /// <summary>Dosya yoksa null (KAMU faturası çağıranda açık hatayla durur).</summary>
+    public static UblPayeeAccount? LoadKamuAccount(string root)
+    {
+        if (!File.Exists(KamuAccountPath(root))) return null;
+        var a = JsonSerializer.Deserialize<UblPayeeAccount>(File.ReadAllText(KamuAccountPath(root)), Json)
+                ?? throw new InvalidOperationException("edm-kamu.local.json okunamadı.");
+        var iban = a.Iban.Replace(" ", "");
+        if (!IsValidTrIban(iban)) throw new InvalidOperationException("edm-kamu.local.json: IBAN geçerli bir TR IBAN değil.");
+        return a with { Iban = iban };
+    }
+
+    /// <summary>TR + 24 hane, ISO 13616 mod 97 kontrolü.</summary>
+    public static bool IsValidTrIban(string iban)
+    {
+        if (iban.Length != 26 || !iban.StartsWith("TR", StringComparison.Ordinal) || !iban.Skip(2).All(char.IsAsciiDigit)) return false;
+        var rearranged = iban[4..] + "2927" + iban[2..4];   // T=29, R=27
+        var rem = 0;
+        foreach (var c in rearranged) rem = (rem * 10 + (c - '0')) % 97;
+        return rem == 1;
+    }
+
+    /// <summary>Referans UBL'den satıcı bilgisini ve XSLT'yi (KAMU referansında istenirse IBAN'ı) çıkarıp kaydeder. Dönen: yazılan dosyalar.</summary>
+    public static List<string> ExtractFrom(XDocument reference, string root, bool writeSupplier, bool writeKamu = false)
     {
         XNamespace cac = UblWriter.Cac, cbc = UblWriter.Cbc;
         var written = new List<string>();
@@ -60,6 +85,18 @@ public static class EdmLocalConfig
                 addr.Element(cbc + "ID") is not null);
             File.WriteAllText(SupplierPath(root), JsonSerializer.Serialize(party, Json));
             written.Add(SupplierPath(root));
+        }
+
+        if (writeKamu)
+        {
+            if (reference.Root!.Element(cbc + "ProfileID")?.Value != "KAMU")
+                throw new InvalidOperationException("--kamu için KAMU profilli bir referans gerekir.");
+            var acc = reference.Root!.Element(cac + "PaymentMeans")?.Element(cac + "PayeeFinancialAccount")
+                      ?? throw new InvalidOperationException("Referansta PaymentMeans/PayeeFinancialAccount yok.");
+            var account = new UblPayeeAccount(acc.Element(cbc + "ID")!.Value.Replace(" ", ""), acc.Element(cbc + "CurrencyCode")?.Value ?? "TRY");
+            if (!IsValidTrIban(account.Iban)) throw new InvalidOperationException("Referanstaki IBAN geçerli bir TR IBAN değil.");
+            File.WriteAllText(KamuAccountPath(root), JsonSerializer.Serialize(account, Json));
+            written.Add(KamuAccountPath(root));
         }
         return written;
     }

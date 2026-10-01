@@ -29,7 +29,7 @@ dotnet test WolvoxInvoice.sln
 | `process <json>` | Doğrula/eşleştir/hesapla; external_id'yi **kalıcı depoda** rezerve eder | WOLVOX'a hayır |
 | `plan <json> --counter <id> [--at] [--user] [--cash]` | DRY_RUN yazma planı | Hayır |
 | `compare-golden <json> --golden <BLKODU>` | Planı WOLVOX'un kestiği faturayla kolon kolon karşılaştırır → `docs/diff/plan-vs-golden-<id>.md` | Hayır |
-| `golden-request <BLKODU>` | WOLVOX faturasından eşdeğer istek → `docs/diff/golden-<id>.json` | Hayır |
+| `golden-request <BLKODU>` | WOLVOX faturasından eşdeğer istek → `docs/diff/golden-<id>.json` (alıştan iadede `PURCHASE_RETURN` + `return_of`) | Hayır |
 | `show-invoice <BLKODU>` | Faturanın bağlı tüm tablolarındaki dolu alanlar | Hayır |
 | `null-profile <yazılan> <referans>` | NULL ↔ 0/'' farkları | Hayır |
 | `capture-defaults <BLKODU...>` | `config/wolvox-default-zeros.json` üretir | Hayır |
@@ -38,7 +38,7 @@ dotnet test WolvoxInvoice.sln
 | `edm-config-check` | `.env` EDM kullanıcı/şifresi ↔ WOLVOX `EFATURA_AYAR`: yalnızca AYNI/FARKLI | Hayır |
 | `edm-list [--from] [--to] [--limit]` | EDM giden fatura başlıkları (no, profil, tarih, tutar, durum) | Hayır (EDM okuma) |
 | `edm-get <no1,no2> \| --uuid <uuid> [--pdf]` | EDM'den XML/PDF okur → `docs/diff/edm/` | Hayır (EDM okuma) |
-| `edm-extract-config <ref.xml> [--supplier]` | Referans UBL'den XSLT şablonu (ve firma bilgisi) → git dışı `config/` | Yerel dosya |
+| `edm-extract-config <ref.xml> [--supplier] [--kamu]` | Referans UBL'den XSLT şablonu (ve firma bilgisi; KAMU referansından firma IBAN'ı → `config/edm-kamu.local.json`) → git dışı `config/` | Yerel dosya |
 | `edm-load-draft <BLKODU> --confirm <BLKODU> [--generate-id] [--write-back] [--request <json>]` | WEB faturasını EDM'ye **taslak** yükler; `--write-back` EDM numarasını WOLVOX'a yazar | **Evet** (`EDM_SEND_ENABLED` + yazma izinleri) |
 
 ## API'yi yerelde çalıştırma
@@ -104,5 +104,7 @@ Yeni bir alan, iskonto türü, belge türü vb. desteklenecekse:
 - **Windows PowerShell 5.1:** BOM'suz UTF-8 `.ps1` dosyalarındaki Türkçe/özel karakterler (`→`, `—`) ayrıştırma hatası verir. Betikleri **BOM'lu UTF-8** kaydedin.
 - **PS 5.1 + `$ErrorActionPreference='Stop'` + `2>&1`:** yerel komutların stderr satırları betiği keser. Toplu işlerde `Continue` kullanıp çıkış koduna bakın.
 - **isql çıktısı:** metin alanındaki CR/LF ve ASCII 31 satırı böler. Diff betiği SQL tarafında kaçışlıyor; "eksik kolonlu satır" uyarısı çıkarsa snapshot'ı güncel betikle yeniden alın.
+- **PowerShell dizi düzleşmesi:** tek çiftli `@(@(a, b))` tek boyutlu diziye düzleşir; bul/değiştir yardımcıları sessizce hiçbir şey yapmaz (bir kez doküman bölümleri bu yüzden kayboldu). Dosya düzenlemede Edit aracı ya da tek tek `.Replace(a, b)` kullanın; sonra değişikliği doğrulayın.
+- **PowerShell `[ordered]@{15949='…'}`:** tamsayı anahtar `$h[$k]` ile **indeks** olarak yorumlanır → anahtarları dize yapın.
 - **Sunucu bağlantısı ara sıra kopuyor** (`Unable to complete network request`): bir kez tekrar deneyin.
 - **Firebird 2.5:** şifrenin ilk 8 karakteri anlamlı; generator yetkisi yok; kullanıcılar sunucu genelinde, GRANT'lar DB başına.

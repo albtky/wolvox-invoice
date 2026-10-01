@@ -136,9 +136,10 @@ try
             }
         case "edm-extract-config":
             // Referans UBL'den görsel şablonu (ve --supplier ile firma bilgisini) git dışı config'e çıkarır.
-            if (args.Length < 2) { Console.Error.WriteLine("edm-extract-config <referans.xml> [--supplier]"); return 2; }
+            // --kamu: KAMU referansındaki firma IBAN'ı → config/edm-kamu.local.json (değer yazdırılmaz)
+            if (args.Length < 2) { Console.Error.WriteLine("edm-extract-config <referans.xml> [--supplier] [--kamu]"); return 2; }
             foreach (var path in Wolvox.Invoice.Edm.Ubl.EdmLocalConfig.ExtractFrom(
-                         System.Xml.Linq.XDocument.Load(args[1]), Path.GetDirectoryName(envPath)!, args.Contains("--supplier")))
+                         System.Xml.Linq.XDocument.Load(args[1]), Path.GetDirectoryName(envPath)!, args.Contains("--supplier"), args.Contains("--kamu")))
                 Console.WriteLine($"Yazıldı: {path}");
             return 0;
         case "ubl-build":
@@ -423,6 +424,10 @@ static async Task<int> GoldenRequest(long id, WolvoxReadOnlyDb db, string envPat
         if (D(h.GetValueOrDefault(col)) != 0) Console.WriteLine($"UYARI: FATURA.{col} uygulanmış; istek modeli bunu desteklemiyor.");
     // Fatura yüzde iskontosu = cari iskontosu (yalnızca tutarı uygulanmışsa)
     var invoiceDiscount = D(h.GetValueOrDefault("ISK_TUTAR_CARI")) != 0 ? R(D(h.GetValueOrDefault("ISK_ORAN_CARI"))) : 0m;
+    // Alıştan iade (16046): FATURA_DURUMU 6 + iadeye konu fatura FATURA_TEVKIFAT_IADE'den
+    var returnOf = D(h.GetValueOrDefault("FATURA_DURUMU")) == 6 && g.Tables.GetValueOrDefault("FATURA_TEVKIFAT_IADE") is { Count: > 0 } iade
+        ? new ReturnReference { InvoiceNo = (iade[0]["EVRAK_NO"] as string)?.Trim(), InvoiceDate = DateOnly.FromDateTime((DateTime)iade[0]["TARIHI"]!) }
+        : null;
 
     var request = new InvoiceRequest
     {
@@ -430,7 +435,8 @@ static async Task<int> GoldenRequest(long id, WolvoxReadOnlyDb db, string envPat
         Customer = new CustomerInfo { Code = (h["CARIKODU"] as string)?.Trim() },
         Invoice = new InvoiceHeader
         {
-            Type = "SALE", Currency = "TRY",
+            Type = returnOf is null ? "SALE" : "PURCHASE_RETURN", Currency = "TRY",
+            ReturnOf = returnOf,
             Description = (h.GetValueOrDefault("ACIKLAMA_2") as string)?.Trim(),
             Closed = g.Tables["CARIHR"].Any(r => (r["ENTEGRASYON"] as string)?.StartsWith("FTK_") == true),
             CurrencyTracking = D(h.GetValueOrDefault("DOVIZ_KULLAN")) == 1 ? null : false,
@@ -539,22 +545,9 @@ static async Task<int> UblBuild(long id, string[] args, WolvoxReadOnlyDb db, str
 {
     var root = Path.GetDirectoryName(envPath)!;
     var src = await new GoldenInvoiceReader(db).ReadAsync(id);
-    var f = src.Tables["FATURA"][0];
-    var at = (DateTime)f["TARIHI"]!;
 
-    // DVZ_KUR: döviz kartındaki her para birimi için fatura anındaki satış kuru (DOVIZ_HAREKET)
-    var reader = new WolvoxWriteContextReader(db);
-    var rates = new List<(string, decimal)>();
-    foreach (var sym in await reader.ReadCurrencySymbolsAsync())
-        if (await reader.ReadRateAsync(sym, at) is { } r) rates.Add((sym, r.Sell));
-
-    var profileGuess = Convert.ToInt32(f["EFATURA_TURU"] ?? 0) == 2 ? Wolvox.Invoice.Edm.Ubl.UblProfile.EArsivFatura : Wolvox.Invoice.Edm.Ubl.UblProfile.TemelFatura;
-    var xsltPath = Wolvox.Invoice.Edm.Ubl.EdmLocalConfig.XsltPath(root, profileGuess);
-    var ubl = Wolvox.Invoice.Adapters.Wolvox.EInvoice.UblFromWolvox.Build(src, new(
-        Wolvox.Invoice.Edm.Ubl.EdmLocalConfig.LoadSupplier(root),
-        File.Exists(xsltPath) ? await File.ReadAllBytesAsync(xsltPath) : null,
-        rates));
-    var doc = Wolvox.Invoice.Edm.Ubl.UblWriter.Write(ubl);
+    // Taslak yüklemeyle aynı yol (DVZ_KUR, XSLT, KAMU alıcı kurumu); numara ve UUID WOLVOX kaydından
+    var (ubl, doc) = await new Wolvox.Invoice.Adapters.Wolvox.EInvoice.EInvoiceService(db, root).BuildAsync(src, null, null, id: null);
 
     var outDir = Path.Combine(root, "docs", "diff", "edm");
     Directory.CreateDirectory(outDir);

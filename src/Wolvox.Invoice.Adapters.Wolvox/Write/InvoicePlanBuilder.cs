@@ -181,10 +181,13 @@ public static class InvoicePlanBuilder
             .Set("EFATURA_DURUM", 1)
             .Set("EFATURA_TURU", cust.EInvoiceUsage)
             .Set("EFATURA_TIPI", isReturn ? "IADE" : "SATIS")
-            .Set("EFATURA_SENARYO", req.Invoice.Scenario switch { "TEMEL" => 1, "TICARI" => 2, _ => cust.EInvoiceScenario })
+            .Set("EFATURA_SENARYO", Scenario(req, cust))
             .Set("EFATURA_HBIRIMI_VERGINO", string.IsNullOrWhiteSpace(req.Invoice.SpendingUnitTaxNumber) ? null : req.Invoice.SpendingUnitTaxNumber.Trim())
             .Set("EFATURA_GONDTIPI", cust.EInvoiceSendType)
-            .Set("EFATURA_HESAP", cust.EInvoiceAccount);
+            // EFATURA_HESAP: e-belge para birimi, 1 = TL, 2 = döviz (EDM'de USD olan tüm belgelerde 2). Entegrasyon yalnızca TL belge üretir.
+            .Set("EFATURA_HESAP", 1);
+        if (cust.EInvoiceAccount is { } acc && acc != 1)
+            plan.Warnings.Add($"Cari kartında e-belge döviz cinsinden (EFATURA_HESAP={acc}); entegrasyon TL belge yazar (EFATURA_HESAP=1).");
         if (eBelge) f.Set("EFATURA_KULLAN", 1);         // ekrandaki e-Arşiv/e-Fatura kutusu (16039/16040)
         if (eRound) f.Set("YUVARLAMA_KULLAN", 1);
 
@@ -225,6 +228,7 @@ public static class InvoicePlanBuilder
                 .Set("BIRIMI_2", unit)
                 .Set("BIRIM_CARPANI", 1m)
                 .Set("BIRIMLER", st.UnitsBlob)
+                .Set("BARKODU", st.Barcode)                 // stok kartındaki ana barkod (UBL satır notu da buradan)
                 .Set("MIKTARI", l.Quantity)
                 .Set("MIKTARI_2", l.Quantity)
                 .Set("KDV_ORANI", l.VatRate)
@@ -419,6 +423,10 @@ public static class InvoicePlanBuilder
 
         return plan;
     }
+
+    /// <summary>FATURA.EFATURA_SENARYO: istekteki senaryo (TEMEL 1 / TICARI 2), yoksa cari kartı.</summary>
+    public static int? Scenario(InvoiceRequest req, CustomerDetails cust) =>
+        req.Invoice.Scenario switch { "TEMEL" => 1, "TICARI" => 2, _ => cust.EInvoiceScenario };
 
     private static DateTime TruncateToSecond(DateTime t) => new(t.Year, t.Month, t.Day, t.Hour, t.Minute, t.Second);
 

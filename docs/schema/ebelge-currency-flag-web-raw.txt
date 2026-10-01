@@ -1,0 +1,27 @@
+# WOLVOX schema discovery (read-only)
+# Tarih: 2026-10-02T02:13:38
+# DSN: 176.240.28.12/3050:C:\AKINSOFT\Wolvox9\Database_FB\WEB\2022\WOLVOX.FDB
+
+Rolling back work.
+
+EFATURA_FATURANO EFATURA_HESAP DOVIZ_KULLAN DOVIZ_BIRIMI 
+================ ============= ============ ============ 
+PBE2026000000395             1            1 $            
+PBE2026000000396             2            1 $            
+PBE2026000000397             1            1 $            
+PBE2026000000398             2            1 $            
+PBE2026000000399             2            1 $            
+PBE2026000000400             1            1 $            
+PBE2026000000404             2            1 $            
+PBE2026000000415             1            0 <null>       
+PBE2026000000423             2            1 $            
+PBS2026000000123             1            1 $            
+
+
+EFATURA_TURU        HESAP         ADET 
+============ ============ ============ 
+           1            1         1195 
+           1            2          329 
+           2            1          398 
+           2            2            8 
+

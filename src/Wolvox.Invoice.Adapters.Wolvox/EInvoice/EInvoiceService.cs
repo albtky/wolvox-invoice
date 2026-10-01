@@ -70,7 +70,21 @@ public sealed class EInvoiceService(WolvoxReadOnlyDb db, string root)
         var ubl = UblFromWolvox.Build(src, new UblFromWolvox.Options(
             EdmLocalConfig.LoadSupplier(root),
             File.Exists(xsltPath) ? await File.ReadAllBytesAsync(xsltPath, ct) : null,
-            rates, Id: id, Uuid: uuid, InternetSale: internetSale));
+            rates, Id: id, Uuid: uuid, InternetSale: internetSale,
+            Kamu: UblFromWolvox.IsKamu(f) ? await ReadKamuAsync(reader, f, ct) : null,
+            CustomerCard: await reader.ReadCustomerAsync(Convert.ToInt64(f["BLCRKODU"]), ct)));
         return (ubl, UblWriter.Write(ubl));
+    }
+
+    /// <summary>KAMU: alıcı kurum harcama birimi VKN'sinin cari kartından, IBAN git dışı config/edm-kamu.local.json'dan.</summary>
+    private async Task<UblKamu> ReadKamuAsync(WolvoxWriteContextReader reader, Dictionary<string, object?> f, CancellationToken ct)
+    {
+        var account = EdmLocalConfig.LoadKamuAccount(root)
+            ?? throw new InvalidOperationException(
+                "KAMU faturası: firma IBAN'ı yapılandırılmamış (config/edm-kamu.local.json). " +
+                "WOLVOX'un gönderdiği bir KAMU faturasından çıkarın: edm-extract-config <KAMU referans.xml> --kamu");
+        var vkn = ((string)f["EFATURA_HBIRIMI_VERGINO"]!).Trim();
+        var (name, district, city) = await reader.ReadSpendingUnitAsync(vkn, Convert.ToInt64(f["BLCRKODU"]), ct);
+        return new UblKamu(vkn, name, district, city, account);
     }
 }

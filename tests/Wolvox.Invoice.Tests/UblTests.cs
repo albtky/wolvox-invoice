@@ -1,4 +1,5 @@
 using System.Xml.Linq;
+using Wolvox.Invoice.Adapters.Wolvox.Write;
 using Wolvox.Invoice.Edm.Ubl;
 
 namespace Wolvox.Invoice.Tests;
@@ -189,5 +190,83 @@ public class UblTests
         Assert.Null(cust.Element(cac + "Person"));
         Assert.DoesNotContain(x.Root.Elements(cac + "AdditionalDocumentReference"), r => r.Element(cbc + "DocumentTypeCode")?.Value == "SendingType");
         Assert.Equal("0.1", x.Descendants(cbc + "MultiplierFactorNumeric").Single().Value);
+    }
+
+    private const string ExampleIban = "TR330006100519786457841326";   // yayımlanmış örnek IBAN (gerçek hesap değil)
+
+    /// <summary>KAMU (PBE2026000000401–427): profil KAMU, BuyerCustomerParty + PaymentMeans 30/IBAN, AccountingCustomerParty'den sonra.</summary>
+    [Fact]
+    public void Kamu_AliciKurumVeIban()
+    {
+        var src = WolvoxEArsiv();
+        var f = src.Tables["FATURA"][0];
+        f["EFATURA_TURU"] = 1; f["VERGI_NO"] = TestData.ValidVkn; f["EFATURA_HBIRIMI_VERGINO"] = TestData.ValidVkn;
+        var kamu = new UblKamu(TestData.ValidVkn, "TEST KURUM", "İZMİT", "KOCAELİ", new UblPayeeAccount(ExampleIban));
+        var opts = new Wolvox.Invoice.Adapters.Wolvox.EInvoice.UblFromWolvox.Options(Party("TCKN", "11111111111", null, "SATICI"), null,
+            Array.Empty<(string, decimal)>(), Kamu: kamu);
+        var x = UblWriter.Write(Wolvox.Invoice.Adapters.Wolvox.EInvoice.UblFromWolvox.Build(src, opts));
+        XNamespace cac = UblWriter.Cac, cbc = UblWriter.Cbc;
+
+        Assert.Equal("KAMU", x.Root!.Element(cbc + "ProfileID")!.Value);
+        var names = x.Root.Elements().Select(e => e.Name.LocalName).ToList();
+        Assert.Equal(names.IndexOf("AccountingCustomerParty") + 1, names.IndexOf("BuyerCustomerParty"));
+        Assert.Equal(names.IndexOf("BuyerCustomerParty") + 1, names.IndexOf("PaymentMeans"));
+        Assert.Equal(names.IndexOf("PaymentMeans") + 1, names.IndexOf("TaxTotal"));
+        var buyer = x.Root.Element(cac + "BuyerCustomerParty")!.Element(cac + "Party")!;
+        Assert.Equal(new[] { "PartyIdentification", "PartyName", "PostalAddress" }, buyer.Elements().Select(e => e.Name.LocalName));
+        Assert.Equal(new[] { "BuildingName=", "CitySubdivisionName=İZMİT", "CityName=KOCAELİ", "Country=Türkiye" },
+            buyer.Element(cac + "PostalAddress")!.Elements().Select(e => $"{e.Name.LocalName}={e.Value}"));
+        var pm = x.Root.Element(cac + "PaymentMeans")!;
+        Assert.Equal("30", pm.Element(cbc + "PaymentMeansCode")!.Value);
+        Assert.Equal(ExampleIban, pm.Element(cac + "PayeeFinancialAccount")!.Element(cbc + "ID")!.Value);
+        Assert.Equal("TRY", pm.Element(cac + "PayeeFinancialAccount")!.Element(cbc + "CurrencyCode")!.Value);
+
+        // Ticari senaryoda harcama birimi yok sayılır (16031 → PBE2026000000429 TICARIFATURA)
+        f["EFATURA_SENARYO"] = 2;
+        Assert.Equal(UblProfile.TicariFatura, Wolvox.Invoice.Adapters.Wolvox.EInvoice.UblFromWolvox.Build(src, opts).Profile);
+    }
+
+    [Fact]
+    public void Kamu_DogrulanmamisDurumlar_Durur()
+    {
+        var src = WolvoxEArsiv();
+        var f = src.Tables["FATURA"][0];
+        f["EFATURA_TURU"] = 1; f["VERGI_NO"] = TestData.ValidVkn; f["EFATURA_HBIRIMI_VERGINO"] = TestData.ValidVkn;
+        var opts = new Wolvox.Invoice.Adapters.Wolvox.EInvoice.UblFromWolvox.Options(Party("TCKN", "11111111111", null, "SATICI"), null,
+            Array.Empty<(string, decimal)>());
+        Assert.Throws<InvalidOperationException>(() => Wolvox.Invoice.Adapters.Wolvox.EInvoice.UblFromWolvox.Build(src, opts));  // IBAN/kurum yok
+        f["EFATURA_HBIRIMI_VERGINO"] = "9990000013";   // harcama birimi ≠ cari (14963)
+        Assert.Throws<NotSupportedException>(() => Wolvox.Invoice.Adapters.Wolvox.EInvoice.UblFromWolvox.Build(src, opts));
+    }
+
+    [Fact]
+    public void TrIbanKontrolu()
+    {
+        Assert.True(EdmLocalConfig.IsValidTrIban(ExampleIban));
+        Assert.False(EdmLocalConfig.IsValidTrIban("TR330006100519786457841327"));   // kontrol hanesi bozuk
+        Assert.False(EdmLocalConfig.IsValidTrIban("DE89370400440532013000"));
+    }
+
+    /// <summary>16017 → PBE2026000000424: alıcı cari kartından, adresteki satır sonu tek boşluk; satır KDV'si double farkı (33.3333333333333).</summary>
+    [Fact]
+    public void Alici_CariKartindan_AdresTekSatir_SatirKdvDouble()
+    {
+        var src = WolvoxEArsiv();
+        var h = src.Tables["FATURAHR"][0];
+        h["KPB_TOPLAM_TUTAR"] = 166.66666666666666; h["KPB_KDVLI_TUTAR"] = 200.0;
+        var card = new CustomerDetails(1, "PBE1624", "TEST_CARI KART", null, null, null, "11111111111", "ALEMDAR",
+            "2620000000", "Adres: Test Mah.\r\nTelefon: 0262", "KOCAELİ", "İZMİT", "TÜRKİYE", "kart@test.com",
+            false, null, null, 2, 1, 1, 1);
+        var ubl = Wolvox.Invoice.Adapters.Wolvox.EInvoice.UblFromWolvox.Build(src,
+            new(Party("TCKN", "11111111111", null, "SATICI"), null, Array.Empty<(string, decimal)>(), CustomerCard: card));
+        Assert.Equal("TEST_CARI KART", ubl.Customer.FirstName);
+        Assert.Equal("ALEMDAR", ubl.Customer.TaxOffice);
+        Assert.Equal("Adres: Test Mah. Telefon: 0262", ubl.Customer.Address.StreetName);
+        Assert.Equal("İZMİT", ubl.Customer.Address.CitySubdivisionName);
+        Assert.Equal("33.3333333333333", UblWriter.Num(ubl.Lines[0].VatAmount));
+
+        // Faturadaki kimlik kartla uyuşmazsa durur
+        Assert.Throws<InvalidOperationException>(() => Wolvox.Invoice.Adapters.Wolvox.EInvoice.UblFromWolvox.Build(src,
+            new(Party("TCKN", "11111111111", null, "SATICI"), null, Array.Empty<(string, decimal)>(), CustomerCard: card with { TcNumber = "22222222222" })));
     }
 }

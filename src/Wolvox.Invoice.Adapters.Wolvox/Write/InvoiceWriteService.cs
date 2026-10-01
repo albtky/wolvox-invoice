@@ -45,6 +45,8 @@ public sealed class InvoiceWriteService(WolvoxReadOnlyDb db)
         var gibListed = await reader.IsInEInvoiceRegistryAsync(new[] { customer.TaxNumber, customer.TcNumber }, ct);
         var typeWarnings = EInvoiceTypeCheck.Check(customer.EInvoiceUsage, gibListed);
         EInvoiceTypeCheck.CheckCounter(counter, customer.EInvoiceUsage);
+        EInvoiceTypeCheck.CheckPublicInstitution(customer.PublicInstitution, customer.EInvoiceUsage,
+            InvoicePlanBuilder.Scenario(request, customer), customer.TaxNumber, request.Invoice.SpendingUnitTaxNumber);
 
         var stocks = await reader.ReadStocksAsync(request.Items.Select(i => i.StockCode.Trim()).ToList(), ct);
         var rate = customer.CurrencyTracking && !string.IsNullOrEmpty(customer.CurrencySymbol)

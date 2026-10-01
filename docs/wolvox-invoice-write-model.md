@@ -196,7 +196,9 @@ Doğrulanan kurallar:
 16031 ile doğrulanan kurallar:
 - **Fatura yüzde iskontosu = cari iskontosu.** `FATURA.ISK_KUL_CARI=1`, `ISK_ORAN_CARI`, `ISK_TUTAR_CARI(_DVZ)`, `TOPLAM_ISK_STOK`. Satırda `ISK_ORAN_CARI`, `ISK_TUTAR_CARI`, `ISK_SNTUTAR_CARI(_DVZ)`. KDV öncesi. İstekteki `invoice.discount_rate` buna eşlendi. Satır iskontosuyla birlikte kullanımı (uygulama sırası) doğrulanmadığı için reddediliyor.
 - **e-Fatura senaryosu:** `EFATURA_SENARYO` 1 = temel, 2 = ticari. İstekte `invoice.scenario` (`TEMEL`/`TICARI`), boşsa cari kartındaki değer.
-- **Harcama birimi (kamu):** `FATURA.EFATURA_HBIRIMI_VERGINO`. İstekte `invoice.spending_unit_tax_number` (VKN/TCKN kontrol hanesi doğrulanır).
+- **Harcama birimi (kamu):** `FATURA.EFATURA_HBIRIMI_VERGINO`. İstekte `invoice.spending_unit_tax_number` (VKN/TCKN kontrol hanesi doğrulanır). WEB 2025+: 342 KAMU faturasının hepsinde `CARI.KAMU_KURUMU=1` ⇔ harcama birimi dolu, 341'inde = carinin VKN'si → plan kurulurken `EInvoiceTypeCheck.CheckPublicInstitution` (ayrıntı `docs/edm-integration.md` "KAMU faturası").
+- **Satır barkodu:** `FATURAHR.BARKODU` = `STOK.BARKODU` (ek barkodla seçilen satırda WOLVOX o barkodu yazar; API stok koduyla → ana barkod). 16016/16015 `compare-golden` farksız.
+- **Belge para birimi:** `FATURA.EFATURA_HESAP` = 1 (TL belge) her zaman; 2 = döviz belge (desteklenmiyor, cari kartı 2 ise uyarı).
 - **e-Fatura sayacı:** `SAYAC_ESF_23_GEN` → `PBE2021` + 9 hane. `EFATURA_TURU = CARI.EFATURA_KULLAN` (1).
 - **Gönderim sonrası:** Döviz alanları 3 haneye yuvarlanıyor ve `YUVARLAMA_KULLAN=1` oluyor (WOLVOX'un gönderim işlemi; plan ilk kayıt halini üretir).
 

@@ -39,4 +39,23 @@ public class EInvoiceTypeCheckTests
     [Fact]
     public void EArsivSayaci_EFaturaCariyeUyumsuz() =>
         Assert.Throws<DocumentTypeException>(() => EInvoiceTypeCheck.CheckCounter(new InvoiceCounter(43, "EASF", 9, "PBA", null, null), 1));
+
+    // KAMU: kamu kurumu carisi ⇔ harcama birimi dolu (WEB 2025+: 342/342), e-Fatura temel senaryo, harcama birimi = cari VKN'si
+    [Fact]
+    public void Kamu_HarcamaBirimiCariVkn_Sorunsuz() =>
+        EInvoiceTypeCheck.CheckPublicInstitution(true, 1, 1, TestData.ValidVkn, TestData.ValidVkn);
+
+    [Fact]
+    public void KamuDegil_HarcamaBirimsiz_Sorunsuz() =>
+        EInvoiceTypeCheck.CheckPublicInstitution(false, 1, 1, TestData.ValidVkn, null);
+
+    [Theory]
+    [InlineData(true, 1, 1, null)]        // kamu kurumu ama harcama birimi yok
+    [InlineData(false, 1, 1, "VKN")]      // harcama birimi var ama kart kamu kurumu değil (16031 gibi)
+    [InlineData(true, 2, 1, "VKN")]       // kamu kurumu e-Arşiv
+    [InlineData(true, 1, 2, "VKN")]       // kamu kurumu ticari senaryo
+    [InlineData(true, 1, 1, "BASKA")]     // harcama birimi carinin VKN'sinden farklı (14963, gönderilmemiş)
+    public void Kamu_DogrulanmamisBirlesim_Durdurulur(bool publicInstitution, int usage, int scenario, string? unit) =>
+        Assert.Throws<DocumentTypeException>(() => EInvoiceTypeCheck.CheckPublicInstitution(publicInstitution, usage, scenario, TestData.ValidVkn,
+            unit switch { "VKN" => TestData.ValidVkn, "BASKA" => "9990000013", _ => unit }));
 }

@@ -82,7 +82,7 @@ public sealed class WolvoxWriteContextReader(WolvoxReadOnlyDb db)
             SELECT BLKODU, CARIKODU, TICARI_UNVANI, ADI, SOYADI, VERGI_NO, TC_KIMLIK_NO, VERGI_DAIRESI,
                    TEL1, ADRESI_1, ILI_1, ILCESI_1, ULKESI_1, E_MAIL,
                    DOVIZ_KULLAN, DOVIZ_BIRIMI, STOK_FIYATI,
-                   EFATURA_KULLAN, EFATURA_SENARYO, EFATURA_GONDTIPI, EFATURA_HESAP
+                   EFATURA_KULLAN, EFATURA_SENARYO, EFATURA_GONDTIPI, EFATURA_HESAP, KAMU_KURUMU
             FROM CARI WHERE BLKODU = @id
             """, p => p.Add("@id", id), async r =>
         {
@@ -92,7 +92,27 @@ public sealed class WolvoxWriteContextReader(WolvoxReadOnlyDb db)
                 NullIfEmpty(GetString(r, 5)), NullIfEmpty(GetString(r, 6)), GetString(r, 7),
                 GetString(r, 8), GetString(r, 9), GetString(r, 10), GetString(r, 11), GetString(r, 12), GetString(r, 13),
                 (GetInt(r, 14) ?? 0) == 1, GetString(r, 15), GetInt(r, 16),
-                GetInt(r, 17), GetInt(r, 18), GetInt(r, 19), GetInt(r, 20));
+                GetInt(r, 17), GetInt(r, 18), GetInt(r, 19), GetInt(r, 20), (GetInt(r, 21) ?? 0) == 1);
+        }, ct);
+
+    /// <summary>
+    /// KAMU alıcı kurumu (BuyerCustomerParty): harcama birimi VKN'sinin cari kartı — ad, CARI.ILCESI_1, CARI.ILI_1
+    /// (PBE2026000000419: faturada "İzmit", kartta ve UBL'de "İZMİT"). Aynı VKN'de birden çok kart varsa faturanın carisi.
+    /// </summary>
+    public Task<(string Name, string? District, string? City)> ReadSpendingUnitAsync(string taxNumber, long invoiceCustomerId,
+        CancellationToken ct = default) =>
+        db.QueryAsync("SELECT BLKODU, TICARI_UNVANI, ILCESI_1, ILI_1 FROM CARI WHERE VERGI_NO = @v", p => p.Add("@v", taxNumber), async r =>
+        {
+            var rows = new List<(long Id, string? Name, string? District, string? City)>();
+            while (await r.ReadAsync(ct))
+                rows.Add((r.GetInt64(0), NullIfEmpty(GetString(r, 1)?.Trim()), NullIfEmpty(GetString(r, 2)?.Trim()), NullIfEmpty(GetString(r, 3)?.Trim())));
+            var pick = rows.Where(x => x.Id == invoiceCustomerId).Concat(rows.Count == 1 ? rows : []).FirstOrDefault();
+            if (pick == default)
+                throw new InvalidOperationException(rows.Count == 0
+                    ? "KAMU faturası: harcama birimi VKN'sine ait cari kartı yok."
+                    : $"KAMU faturası: harcama birimi VKN'sinde {rows.Count} cari kartı var; alıcı kurum seçilemedi.");
+            return (pick.Name ?? throw new InvalidOperationException($"KAMU faturası: harcama birimi carisinin (CARI {pick.Id}) ticari unvanı boş."),
+                pick.District, pick.City);
         }, ct);
 
     public async Task<IReadOnlyDictionary<string, StockDetails>> ReadStocksAsync(IReadOnlyCollection<string> codes, CancellationToken ct = default)
@@ -102,7 +122,7 @@ public sealed class WolvoxWriteContextReader(WolvoxReadOnlyDb db)
         {
             var names = batch.Select((_, i) => $"@c{i}").ToArray();
             await db.QueryAsync(
-                $"SELECT BLKODU, STOKKODU, STOK_ADI, BIRIMI, DEPO_ADI, DOVIZ_KULLAN, DOVIZ_BIRIMI, BIRIMLER FROM STOK WHERE STOKKODU IN ({string.Join(", ", names)})",
+                $"SELECT BLKODU, STOKKODU, STOK_ADI, BIRIMI, DEPO_ADI, DOVIZ_KULLAN, DOVIZ_BIRIMI, BIRIMLER, BARKODU FROM STOK WHERE STOKKODU IN ({string.Join(", ", names)})",
                 p => { for (var i = 0; i < batch.Length; i++) p.Add(names[i], batch[i]); }, async r =>
                 {
                     while (await r.ReadAsync(ct))
@@ -111,7 +131,7 @@ public sealed class WolvoxWriteContextReader(WolvoxReadOnlyDb db)
                         var units = r.IsDBNull(7) ? null
                             : r.GetValue(7) is byte[] b ? System.Text.Encoding.GetEncoding(1254).GetString(b) : r.GetValue(7).ToString();
                         result[code] = new StockDetails(r.GetInt64(0), code, GetString(r, 2) ?? "", GetString(r, 3),
-                            GetString(r, 4), (GetInt(r, 5) ?? 0) == 1, GetString(r, 6), units);
+                            GetString(r, 4), (GetInt(r, 5) ?? 0) == 1, GetString(r, 6), units, NullIfEmpty(GetString(r, 8)?.Trim()));
                     }
                     return 0;
                 }, ct);

@@ -27,9 +27,9 @@ Ayrıntı: [docs/api.md](docs/api.md) (uç noktalar, hata kodları, internet sat
 
 ## Desteklenen fatura özellikleri
 
-Satış faturası · çok satır · KDV %0/1/10/20 · kuruşlu tutar ve ondalıklı miktar · satır iskontosu **veya** fatura yüzde iskontosu · dolar takipli ya da dövizsiz · fatura notu · kapalı fatura (kasa tahsilatı) · geriye tarihli fatura (en fazla 7 gün) · e-Fatura senaryosu (temel/ticari) · **e-Arşiv / e-Fatura** (sayaç cariye göre, WOLVOX e-belge yuvarlaması) · **internet satışı** (web adresi, ödeme, kargo) · cari mükellefiyet kontrolü (GİB listesi).
+Satış faturası · çok satır · KDV %0/1/10/20 · kuruşlu tutar ve ondalıklı miktar · satır iskontosu **veya** fatura yüzde iskontosu · dolar takipli ya da dövizsiz · fatura notu · kapalı fatura (kasa tahsilatı) · geriye tarihli fatura (en fazla 7 gün) · e-Fatura senaryosu (temel/ticari) · **e-Arşiv / e-Fatura** (sayaç cariye göre, WOLVOX e-belge yuvarlaması) · **internet satışı** (web adresi, ödeme, kargo) · **alıştan iade** · **KAMU faturası** (harcama birimi = carinin VKN'si) · barkodlu stok (satır barkodu) · cari mükellefiyet kontrolü (GİB listesi).
 
-Henüz yok: EDM'ye gerçek (GİB'e) gönderim, KAMU faturası, barkodlu stokta satır barkodu, banka/POS tahsilatı, iade faturası, döviz cinsinden belge, cari/stok otomatik oluşturma, e-belge durum takibi.
+Henüz yok: EDM'ye gerçek (GİB'e) gönderim, satıştan iade, harcama birimi carisinden farklı KAMU faturası, banka/POS tahsilatı, döviz cinsinden belge, cari/stok otomatik oluşturma, e-belge durum takibi.
 
 ## Geliştirici için hızlı başlangıç
 
@@ -51,7 +51,7 @@ dotnet run --project src/Wolvox.Invoice.Cli -- check-connection --target test
 dotnet run --project src/Wolvox.Invoice.Api
 ```
 
-e-belge için ayrıca: `.env`'de `EDM_API_URL`, `EDM_API_USER`, `EDM_API_PASSWORD`; firma bilgisi ve görsel şablon bir kez EDM'den okunan referans faturadan çıkarılır (`edm-get`, `edm-extract-config`; dosyalar git dışı `config/` altında).
+e-belge için ayrıca: `.env`'de `EDM_API_URL`, `EDM_API_USER`, `EDM_API_PASSWORD`; firma bilgisi, görsel şablon ve KAMU faturasındaki firma IBAN'ı bir kez EDM'den okunan referans faturadan çıkarılır (`edm-get`, `edm-extract-config [--supplier] [--kamu]`; dosyalar git dışı `config/` altında, sunucuya ayrıca kopyalanır).
 
 Tüm CLI komutları (`plan`, `compare-golden`, `write-test`, `ubl-build`, `edm-get`, `edm-list`, `edm-load-draft` …), referans fatura ile doğrulama yöntemi, test yazımı prosedürü ve bilinen tuzaklar: [docs/development.md](docs/development.md), [docs/edm-integration.md](docs/edm-integration.md).
 

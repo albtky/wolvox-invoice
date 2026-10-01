@@ -39,9 +39,11 @@ public sealed record CustomerDetails(
     string? TaxNumber, string? TcNumber, string? TaxOffice,
     string? Phone, string? Address, string? City, string? District, string? Country, string? Email,
     bool CurrencyTracking, string? CurrencySymbol, int? PriceList,
-    int? EInvoiceUsage, int? EInvoiceScenario, int? EInvoiceSendType, int? EInvoiceAccount);
+    int? EInvoiceUsage, int? EInvoiceScenario, int? EInvoiceSendType, int? EInvoiceAccount,
+    bool PublicInstitution = false);   // CARI.KAMU_KURUMU (2025+ 342 KAMU faturasının hepsinde 1 ve harcama birimi dolu)
 
 /// <summary>Satıra kopyalanan STOK alanları.</summary>
 public sealed record StockDetails(
     long Id, string Code, string Name, string? Unit, string? Depot, bool CurrencyTracking, string? CurrencySymbol,
-    string? UnitsBlob = null); // STOK.BIRIMLER (BLOB) → FATURAHR.BIRIMLER (ör. 'V01')
+    string? UnitsBlob = null,  // STOK.BIRIMLER (BLOB) → FATURAHR.BIRIMLER (ör. 'V01')
+    string? Barcode = null);   // STOK.BARKODU → FATURAHR.BARKODU (2025+ satırların 3780'i; ek barkod 212, boş 348)

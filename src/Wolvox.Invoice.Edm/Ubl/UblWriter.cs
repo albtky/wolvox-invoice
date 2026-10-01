@@ -5,7 +5,7 @@ namespace Wolvox.Invoice.Edm.Ubl;
 
 /// <summary>
 /// <see cref="UblInvoice"/> → UBL-TR XML. Eleman sırası ve boş elemanlar WOLVOX'un EDM'ye gönderdiği
-/// referanslarla aynı (PBA2026000000009, PBS2026000000125, PBE2026000000429, PBB2026000000024).
+/// referanslarla aynı (PBA2026000000009, PBS2026000000125, PBE2026000000429, PBB2026000000024; KAMU PBE2026000000401).
 /// İmza (ext:UBLExtensions içeriği, cac:Signature) gönderimde EDM tarafından eklenir; burada boş bırakılır.
 /// </summary>
 public static class UblWriter
@@ -69,6 +69,21 @@ public static class UblWriter
         var supplier = inv.InternetSale is { } web ? inv.Supplier with { Website = web.WebAddress } : inv.Supplier;
         root.Add(A("AccountingSupplierParty", Party(supplier)));
         root.Add(A("AccountingCustomerParty", Party(inv.Customer)));
+        if (inv.Kamu is { } k)
+        {
+            // KAMU (PBE2026000000401): AccountingCustomerParty → BuyerCustomerParty → PaymentMeans → TaxTotal
+            root.Add(A("BuyerCustomerParty", A("Party",
+                A("PartyIdentification", new XElement(Cbc + "ID", new XAttribute("schemeID", "VKN"), k.BuyerVkn)),
+                A("PartyName", B("Name", k.BuyerName)),
+                A("PostalAddress",
+                    B("BuildingName", ""),
+                    B("CitySubdivisionName", k.BuyerDistrict ?? ""),
+                    B("CityName", k.BuyerCity ?? ""),
+                    A("Country", B("Name", "Türkiye"))))));
+            root.Add(A("PaymentMeans",
+                B("PaymentMeansCode", "30"),
+                A("PayeeFinancialAccount", B("ID", k.Account.Iban), B("CurrencyCode", k.Account.Currency))));
+        }
         if (inv.InternetSale is { } s)
         {
             // UBL 2.1 sırası: ... AccountingCustomerParty, Delivery, PaymentMeans, ..., TaxTotal
@@ -152,6 +167,6 @@ public static class UblWriter
     private static XElement B(string name, string value) => new(Cbc + name, value);
     private static XElement M(string name, decimal v, string cur) => new(Cbc + name, new XAttribute("currencyID", cur), Num(v));
 
-    /// <summary>WOLVOX gibi: gereksiz sıfırsız, nokta ondalık ("100", "19.8", "916.67").</summary>
-    public static string Num(decimal v) => v.ToString("0.############", CultureInfo.InvariantCulture);
+    /// <summary>WOLVOX gibi: gereksiz sıfırsız, nokta ondalık ("100", "19.8", "916.67"); satır KDV'si 13 ondalığa kadar (33.3333333333333, PBE2026000000424).</summary>
+    public static string Num(decimal v) => v.ToString("0.###############", CultureInfo.InvariantCulture);
 }

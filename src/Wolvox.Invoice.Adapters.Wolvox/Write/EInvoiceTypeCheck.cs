@@ -42,6 +42,34 @@ public static class EInvoiceTypeCheck
         return warnings;
     }
 
+    /// <summary>
+    /// KAMU tutarlılığı. WEB 2025+ (scripts/discovery/kamu-invoice.sql, kamu-buyer.sql): 342 KAMU faturasının hepsinde
+    /// CARI.KAMU_KURUMU = 1 + harcama birimi dolu + e-Fatura temel senaryo; kamu kurumu carisinde harcama birimsiz fatura yok;
+    /// 341'inde harcama birimi = carinin VKN'si (farklı olan tek fatura 14963 gönderilmemiş). Doğrulanmamış birleşim durdurulur.
+    /// </summary>
+    /// <param name="scenario">FATURA.EFATURA_SENARYO olacak değer (istek ya da cari kartı)</param>
+    public static void CheckPublicInstitution(bool publicInstitution, int? eInvoiceUsage, int? scenario, string? customerTaxNumber,
+        string? spendingUnitTaxNumber)
+    {
+        var unit = string.IsNullOrWhiteSpace(spendingUnitTaxNumber) ? null : spendingUnitTaxNumber.Trim();
+        if (!publicInstitution)
+        {
+            if (unit is not null)
+                throw new DocumentTypeException(
+                    "invoice.spending_unit_tax_number yalnızca kamu kurumu carisinde kullanılır; cari kartında 'kamu kurumu' (KAMU_KURUMU) işaretli değil.");
+            return;
+        }
+        if (eInvoiceUsage != EFatura || scenario != 1)
+            throw new DocumentTypeException(
+                "Kamu kurumu carisi: KAMU faturası yalnızca e-Fatura temel senaryoda doğrulandı " +
+                $"(cari EFATURA_KULLAN={eInvoiceUsage?.ToString() ?? "boş"}, senaryo={scenario?.ToString() ?? "boş"}).");
+        if (unit is null)
+            throw new DocumentTypeException(
+                "Kamu kurumu carisi: invoice.spending_unit_tax_number (harcama birimi VKN) zorunlu; WOLVOX'taki KAMU faturalarında carinin kendi VKN'si.");
+        if (unit != customerTaxNumber?.Trim())
+            throw new DocumentTypeException("Harcama birimi VKN'si carinin VKN'sinden farklı; bu KAMU durumu doğrulanmadı.");
+    }
+
     /// <summary>Yapılandırılan sayaç e-belge sayacıysa carinin belge türüyle uyumlu olmalı (SF her iki türde kullanılır).</summary>
     public static void CheckCounter(InvoiceCounter counter, int? eInvoiceUsage)
     {

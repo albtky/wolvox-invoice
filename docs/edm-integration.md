@@ -42,7 +42,7 @@ Gönderimde WOLVOX'un değiştirdiği alanlar (16039, `docs/wolvox-invoice-write
 
 ### UBL üretici (2026-10-01)
 
-`src/Wolvox.Invoice.Edm/Ubl/` (model, `UblWriter`, `UblComparer`, `TurkishAmountInWords`, `UnitCodes`, `EdmLocalConfig`) + `Adapters.Wolvox/EInvoice/UblFromWolvox` (WOLVOX kaydı → model). CLI: `ubl-build <BLKODU> [--compare <ref.xml>]`, `edm-list`, `edm-get <no1,no2>`, `edm-extract-config <ref.xml> [--supplier]`.
+`src/Wolvox.Invoice.Edm/Ubl/` (model, `UblWriter`, `UblComparer`, `TurkishAmountInWords`, `UnitCodes`, `EdmLocalConfig`) + `Adapters.Wolvox/EInvoice/UblFromWolvox` (WOLVOX kaydı → model). CLI: `ubl-build <BLKODU> [--compare <ref.xml>]`, `edm-list`, `edm-get <no1,no2>`, `edm-extract-config <ref.xml> [--supplier] [--kamu]`. `ubl-build` taslak yüklemeyle aynı yolu (`EInvoiceService.BuildAsync`) kullanır.
 
 Referanslarla karşılaştırma (yalnızca bilinçli farklar kaldı):
 
@@ -50,15 +50,36 @@ Referanslarla karşılaştırma (yalnızca bilinçli farklar kaldı):
 |---|---|
 | 16005 ↔ PBS2026000000123 (production e-Arşiv, VKN alıcı, 4 satırlık not) | yalnızca `CARI_BAKIYE` (kullanıcı kararıyla yok) |
 | 16039 ↔ PBA2026000000009, 16031 ↔ PBE2026000000429 (WEB'den gönderilen) | + `DVZ_KUR` (karar: fatura anındaki kur) + satıcı adresi (WEB firma kartı production'dan farklı) |
-| 15949 ↔ PBE2026000000401 (KAMU) | **desteklenmiyor** (aşağı bakın) |
+| KAMU: 15949/15950/15951/15964/15998/16006/16017 ↔ PBE2026000000401/402/403/405/419/421/424 | yalnızca `CARI_BAKIYE` (+16017'de `DVZ_KUR`) |
+| 13358 ↔ PBE2025000000588 (iade, 2025) | yalnızca notlar |
 
 Kurallar: TCKN alıcı → `Person(FirstName = unvan, FamilyName = ".")`, VKN → `PartyName`; alıcı adresinde boş `cbc:ID`; fatura notu satır satır ayrı `Note`; satır notu `[FATURAHR.BARKODU|](Memo)|||`; tutar `0.############` (nokta); YAZI_ILE grup bazlı büyük harf (`İkibinDörtyüzkırksekiz . ₺`, kuruş `… . Kr`); iskonto satırda `AllowanceCharge` (oranlıysa `MultiplierFactorNumeric`), toplamda `AllowanceTotalAmount`. Satıcı bilgisi **production'dan gönderilmiş** referanstan (`config/edm-supplier.local.json`, git dışı); XSLT `config/edm-xslt/` (git dışı).
 
 **Açık / bilinçli farklar:**
 - `DVZ_KUR`: WOLVOX döviz kartındaki eski kuru yazıyor (production'da da 45,2714); kullanıcı kararı: fatura anındaki `DOVIZ_HAREKET` kuru.
 - `CARI_BAKIYE`: eklenmiyor (kullanıcı kararı).
-- **KAMU** (`EFATURA_HBIRIMI_VERGINO` dolu): `ProfileID KAMU` + `BuyerCustomerParty` (harcama birimi VKN/ad/adres) + `PaymentMeans` (30 + IBAN). Kurum adı/adresi ve IBAN kaynağı bulunmadı → `NotSupportedException`.
-- **Yazma planı eksiği:** WOLVOX barkodlu stokta `FATURAHR.BARKODU` yazıyor (satır notunun kaynağı); `InvoicePlanBuilder` yazmıyor. Barkodlu stokla referans fatura gerekli.
+- **Alıcı (AccountingCustomerParty) = gönderim anındaki cari kartı**, faturadaki kopya değil (2026-10-02): 15998 → PBE…419'da kart fatura kaydından sonra değiştirilmiş (13:17 → 13:18, gönderim 13:19), UBL'de ad/vergi dairesi/ilçe/adres kartın son hali; 15964 → 405'te vergi dairesi kartta "ALEMDAR", faturada "alemdar". Kimlik (VKN/TCKN) faturadan; kartla uyuşmazsa durur. Adresteki satır sonu tek boşluk (16017 → 424). Ülke kartın `ULKESI_1` değeri ("TÜRKİYE"). `scripts/discovery/ubl-customer-source.sql`.
+- **Sayı biçimi:** satır KDV'si double farkı, 15 anlamlı hane, 13 ondalığa kadar (`35000 − 29166.6666666667 → 5833.33333333333`, `200 − 166.666… → 33.3333333333333`).
+
+### KAMU faturası (2026-10-02)
+
+Veri (WEB 2025+, `scripts/discovery/kamu-invoice.sql`, `kamu-buyer.sql`): 342 KAMU faturasının **hepsinde** `CARI.KAMU_KURUMU=1` + `EFATURA_HBIRIMI_VERGINO` dolu + e-Fatura temel senaryo; kamu kurumu carisinde harcama birimsiz fatura yok. 341'inde harcama birimi = faturanın carisinin VKN'si; farklı olan tek fatura (14963) gönderilmemiş.
+
+UBL (8 referans, PBE2026000000401–427; XSLT `efatura.xslt` ile aynı):
+- `ProfileID KAMU` (e-Fatura + temel senaryo + harcama birimi; TICARI'de harcama birimi yok sayılır → TICARIFATURA).
+- `BuyerCustomerParty` (AccountingCustomerParty'den hemen sonra): `PartyIdentification` (VKN) + `PartyName` + `PostalAddress { BuildingName boş, CitySubdivisionName = CARI.ILCESI_1, CityName = CARI.ILI_1, Country "Türkiye" }`; vergi dairesi/iletişim yok. Kaynak harcama birimi VKN'sinin **cari kartı** (419: faturada "İzmit", kartta ve UBL'de "İZMİT"); aynı VKN'de birden çok kart varsa faturanın carisi.
+- `PaymentMeans { PaymentMeansCode 30, PayeeFinancialAccount { ID = IBAN, CurrencyCode TRY } }` (BuyerCustomerParty'den sonra, TaxTotal'dan önce). IBAN 8 faturada aynı (firmanın Garanti TL hesabı). **WOLVOX'ta kaynağı bulunamadı**: `BANKA_HESAP.IBAN_NO` 5 kartta boş, `EFATURA_OPSALAN`/`EFATURA_AYAR`'da yok; yalnızca bir kamu carisinin banka alanına elle girilmiş. Bu yüzden firma bilgisi gibi gönderilmiş referanstan çıkarılır: `edm-extract-config docs\diff\edm\PBE2026000000401.xml --kamu` → git dışı `config/edm-kamu.local.json` (TR IBAN mod-97 kontrolü). Dosya yoksa KAMU faturası açık hatayla durur.
+- Desteklenmeyen (açık hata): harcama birimi ≠ faturanın carisi, harcama birimi TCKN.
+
+API (`EInvoiceTypeCheck.CheckPublicInstitution`, plan kurulurken; fatura WOLVOX'a yazılmadan durur, `DOCUMENT_TYPE_MISMATCH`): kamu kurumu carisinde `invoice.spending_unit_tax_number` zorunlu ve carinin VKN'si olmalı; cari e-Fatura + temel senaryo olmalı; kamu kurumu olmayan cariye harcama birimi verilemez.
+
+### Satır barkodu (2026-10-02)
+
+`FATURAHR.BARKODU` = `STOK.BARKODU` (WEB 2025+ 3780 satır; ek barkodla seçilen 212 satırda WOLVOX o barkodu yazar, ör. 15949 "555"; 348 satırda ikisi de boş). API stok koduyla çalışır → ana barkod yazılır (16016/16015 `compare-golden` farksız). UBL satır notu `barkod|(Memo)|||` bu alandan. `scripts/discovery/line-barcode.sql`.
+
+### Belge para birimi (`EFATURA_HESAP`)
+
+1 = TL belge, 2 = döviz (EDM'de USD olan tüm belgeler 2; 16016 → PBE2026000000423 USD). Plan her zaman 1 yazar (cari kartı 2 ise uyarı); `UblFromWolvox` 2'yi reddeder. `scripts/discovery/ebelge-currency-flag.sql`.
 
 ### Taslak yükleme + WOLVOX'a geri yazım (2026-10-01, uçtan uca çalıştı)
 
@@ -91,7 +112,7 @@ EDM'deki 29 giden iade faturasının hepsi WOLVOX'tan, e-Fatura TEMELFATURA. Kur
 
 Fiyat = KDV hariç birim fiyat, `STOK_FIYAT_HASSASIYETI` (3) hane (KDV dahil 1100 → 916.667); satır `LineExtensionAmount`, satır/başlık `TaxableAmount`, `LegalMonetaryTotal` ve başlık `TaxTotal/TaxAmount` **2 hane**; başlık `TaxSubtotal/TaxAmount` veritabanındaki 4 hane (183.3333); satır `TaxAmount` ham (183.333333333333). 2025 faturalarında fiyat 2 haneydi (13441: 580.74 ↔ bizim 580.742 — sürüm farkı). Fatura notu satırlarının sonundaki boşluk WOLVOX'ta siliniyor.
 
-**KAMU kuralı (düzeltildi):** harcama birimi VKN'si **TICARI** senaryoda yok sayılıyor (16031 → PBE2026000000429 TICARIFATURA, kamu bölümü yok); **TEMEL** senaryoda KAMU profili (15949). Yalnızca TEMEL + harcama birimi durdurulur.
+**KAMU kuralı:** harcama birimi VKN'si **TICARI** senaryoda yok sayılıyor (16031 → PBE2026000000429 TICARIFATURA, kamu bölümü yok); **TEMEL** senaryoda KAMU profili (15949). Ayrıntı: "KAMU faturası" bölümü.
 
 ### İnternet satışı (kullanıcı kararı 2026-10-01: web satışları internet satışı)
 

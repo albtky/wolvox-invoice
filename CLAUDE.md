@@ -4,16 +4,18 @@ AKINSOFT WOLVOX 9 ERP'ye güvenli ve izlenebilir fatura entegrasyonu + EDM üzer
 
 WOLVOX ile ilgili görevlerde `.claude/skills/wolvox-invoice-automation/SKILL.md` de geçerlidir. Bu dosyadaki güncel kararlar SKILL.md'deki genel önerilerin önüne geçer.
 
-## Şu anki durum (2026-10-01)
+## Şu anki durum (2026-10-02)
 
 | Aşama | Durum |
 |---|---|
 | Keşif, şema, manuel fatura diff analizi | Tamam |
 | Çekirdek (doğrulama, eşleştirme, decimal hesap, idempotency) | Tamam |
-| Yazma planı + referans fatura karşılaştırması | Tamam (16028: 279/279; e-belge 16041: 226/226) |
+| Yazma planı + referans fatura karşılaştırması | Tamam (16028: 282/282; e-belge 16041: 228/228; iade 16046: 151/151) |
 | Fatura tarihi (geriye tarihli, 7 gün) | Tamam; WEB'de yazıldı (16039) ve WOLVOX'tan EDM'ye gönderildi |
 | e-belge yazımı (`WOLVOX_EBELGE=true`) | Tamam: kutu işaretli, sayaç cariye göre 23/43, WOLVOX e-belge yuvarlaması |
-| UBL üretimi | Tamam: WOLVOX'un EDM'ye gönderdiği XML'le birebir (yalnızca bilinçli farklar) |
+| UBL üretimi | Tamam: WOLVOX'un EDM'ye gönderdiği XML'le birebir (yalnızca bilinçli farklar; 11 referans) |
+| KAMU faturası | Tamam (UBL + API kontrolü): 7 KAMU referansı (PBE…401–424) yalnızca `CARI_BAKIYE` farkı. IBAN git dışı `config/edm-kamu.local.json` (`edm-extract-config … --kamu`). EDM'ye KAMU taslağı **yüklenmedi** (gerçek kurum carisi gerekir) |
+| Barkodlu stok | Tamam: `FATURAHR.BARKODU` = `STOK.BARKODU` (16016/16015 farksız) |
 | EDM web servisi | **Taslak** akışı WEB'de uçtan uca çalışıyor: API onay → WOLVOX yazımı → UBL → `LoadInvoice` → numara WOLVOX'a geri yazım |
 | Alıştan iade | Tamam (yazım + UBL): referans 16046 (compare-golden 150/150), API `type: PURCHASE_RETURN` + `return_of`; WOLVOX iade UBL'iyle (PBE…588) eşleşiyor. API uçtan uca: API-EDM-0002 → WEB 16047 → EDM taslak **PBS2026000000130** (IADE + İadeye Konu Olan Faturalar), geri yazıldı |
 | İnternet satışı | Tamam (taslak): kullanıcı EDM'de **PDE** serisini tanımladı; API-EDM-0001 `e-invoice/retry` ile **PDE2026000000001** aldı, WOLVOX'a geri yazıldı (COMPLETED) |
@@ -23,8 +25,8 @@ WOLVOX ile ilgili görevlerde `.claude/skills/wolvox-invoice-automation/SKILL.md
 
 **Sıradaki işler:**
 1. EDM'nin cevabıyla gerçek gönderim tasarımı (kullanıcı kararı).
-2. KAMU faturası (`BuyerCustomerParty` + IBAN kaynağı) ve barkodlu stok (`FATURAHR.BARKODU` planda yok) — referans gerekirse EDM'den okunur.
-3. Production engelleri (yazma kilidi, kısıtlı Firebird kullanıcısı, yedek provası).
+2. Production engelleri (yazma kilidi, kısıtlı Firebird kullanıcısı, yedek provası). Sunucu kurulumunda git dışı `config/` dosyaları (firma, XSLT, KAMU IBAN) ayrıca kopyalanır.
+3. Satıştan iade: kullanıcı "şimdilik önemli değil" dedi.
 
 **PHP bağlantı modeli (push/pull): kullanıcı "daha sonra bakacağım" dedi; kendisi açmadan tekrar sorma.**
 
@@ -38,7 +40,7 @@ WOLVOX ile ilgili görevlerde `.claude/skills/wolvox-invoice-automation/SKILL.md
   - Başka INSERT/UPDATE/DELETE kodu yazma.
 - **EDM:** entegrasyon e-belgeyi EDM web servisine kendisi yükler (kullanıcı kararı: **anında gönderim**; WOLVOX/Kontrol Panel kuyruğu en az 30 dk ve sizde işlenmiyor). Şu an **yalnızca taslak** (`LoadInvoice`); `SendInvoice`/`ArchiveInvoice` kodda yok. `.env`: `EDM_SEND_ENABLED=false` (yalnızca komut süresince açılır), `EDM_DRAFT_ONLY=true`. UUID yüklemeden **önce** depoya ayrılır; yeniden denemede önce EDM'de UUID aranır (çift belge yok).
 - Gönderilmiş/resmi faturaya dokunulmaz. WOLVOX'a yazılmış faturada API revizyonu reddedilir. Entegrasyonun yazdığı faturayı **WOLVOX'tan ayrıca gönderme** (aynı fatura iki kez EDM'ye gider).
-- Doğrulanmamış tablo/kolon/generator/trigger adı uydurma. Yeni bir WOLVOX davranışı ancak **referans fatura + `compare-golden`**, UBL davranışı ancak **EDM'den okunan referans XML + `ubl-build --compare`** ile doğrulandıktan sonra koda girer. Doğrulanamayan durum **açık hatayla durur** (KAMU, barkod, internet satışı + e-Fatura).
+- Doğrulanmamış tablo/kolon/generator/trigger adı uydurma. Yeni bir WOLVOX davranışı ancak **referans fatura + `compare-golden`**, UBL davranışı ancak **EDM'den okunan referans XML + `ubl-build --compare`** ile doğrulandıktan sonra koda girer. Doğrulanamayan durum **açık hatayla durur** (harcama birimi ≠ cari olan KAMU, internet satışı + e-Fatura, döviz belge).
 - Aynı `external_id` ikinci faturayı oluşturmaz (SQLite deposu esas kaynak; WOLVOX'ta fatura kalıcı silinebilir).
 - Para hesabı yalnızca `decimal`. `AUTO_INVOICE=false`.
 - **Gizli bilgiler:** şifre, token, API anahtarı ve `.env` içeriği hiçbir dosyaya, commit'e, dokümana ya da sohbete yazılmaz; komut çıktılarında maskelenir. `.env`'deki değerler gerektiğinde yazdırılmadan okunur (`edm-config-check` yalnızca AYNI/FARKLI söyler). **`.env.example` git'e girer**: kullanıcı bir kez EDM şifresini oraya yazdı → her commit öncesi `.env.example`'da dolu kimlik bilgisi kontrol edilir.
@@ -74,12 +76,14 @@ WEB şirketi production'ın kopyası; **gerçek EDM hesabına bağlı** (`EFATUR
   - Ekrandaki e-Arşiv/e-Fatura kutusu = `FATURA.EFATURA_KULLAN`. `OTO_EFATURA_GONDERIMI` yazılmaz.
 - **e-Belge entegratörü: EDM.** Resmi numara `<seri><yıl><9 hane>`; seriler yıl bazlı (e-Arşiv PBS ana / PBA yan, e-Fatura PBE ana / PBB / PRO / PRE), tarih sırası kuralı EDM'de. EDM taslağa numara verirken seriyi kendisi seçer (16042 → PBS, sıradaki). **İnternet satışı ayrı seri ister** (EDM'de tanımlı: **PDE**; numarayı EDM bu seriden verir). Numara boşluğunu kullanıcı EDM sayacından düzeltir.
 - **EDM bağlantısı:** gerçek adres `https://akinsoftws.edmbilisim.com.tr/EFaturaEDM/EFaturaEDM.svc` (AKINSOFT'a özel; `werp.exe` içinde; genel `portal2` adresi bu kullanıcıyı tanımıyor). Kullanıcı = WOLVOX `EFATURA_AYAR.WS_USER`; şifre `.env`'de (WOLVOX'taki `WS_PWD` şifreli). `REQUEST_HEADER.REASON` zorunlu.
-- **UBL (WOLVOX'la aynı, bilinçli farklar hariç):** notlar `[fatura notu satır satır]`, `DVZ_KUR`, `Fatura Vadesi`, `ACIKLAMA`, `E_MAIL`, `YAZI_ILE` (grup bazlı büyük harf, `… . ₺ … . Kr`); TCKN alıcı → `Person(unvan, ".")`, VKN → `PartyName`; satır notu `[barkod|](Memo)|||`; `EkPrm` = WOLVOX iç numarası; WOLVOX'un XSLT şablonu gömülür. **Bilinçli farklar (kullanıcı kararı):** `DVZ_KUR` fatura anındaki `DOVIZ_HAREKET` kurundan (WOLVOX döviz kartındaki eski 45,2714'ü yazıyor); `CARI_BAKIYE` notu yok. Firma bilgisi **production'dan gönderilmiş** referanstan (WEB firma kartı farklı).
+- **UBL (WOLVOX'la aynı, bilinçli farklar hariç):** notlar `[fatura notu satır satır]`, `DVZ_KUR`, `Fatura Vadesi`, `ACIKLAMA`, `E_MAIL`, `YAZI_ILE` (grup bazlı büyük harf, `… . ₺ … . Kr`); TCKN alıcı → `Person(unvan, ".")`, VKN → `PartyName`; satır notu `[barkod|](Memo)|||`; `EkPrm` = WOLVOX iç numarası; WOLVOX'un XSLT şablonu gömülür. **Bilinçli farklar (kullanıcı kararı):** `DVZ_KUR` fatura anındaki `DOVIZ_HAREKET` kurundan (WOLVOX döviz kartındaki eski 45,2714'ü yazıyor); `CARI_BAKIYE` notu yok. Firma bilgisi **production'dan gönderilmiş** referanstan (WEB firma kartı farklı). **Alıcı (AccountingCustomerParty) gönderim anındaki cari kartından** (15998/PBE…419: kart fatura sonrası değişmiş, UBL'de kartın hali); kimlik faturadan, kartla uyuşmazsa durur; adres satır sonu → tek boşluk.
 - **İnternet satışı:** web satışları internet satışı (kullanıcı). API `invoice.internet_sale` (web adresi, ödeme şekli/aracı/açıklama, ödeme tarihi, kargo tarihi, taşıyıcı VKN/TCKN + ad). WOLVOX'a yazılmaz; UBL'de `WebsiteURI`, `Delivery/CarrierParty`, `PaymentMeans`, gönderim tipi `ELEKTRONIK`; EDM başlığında `INTERNETSALES` + `INTERNETSALESDETAILS`. Yalnızca e-Arşiv; alıcı e-postası zorunlu. EDM internet satışı belgesine "İade Detayları" notlarını kendisi ekliyor (VUK 433/509 zorunlu iade bölümü; tüketicinin iade formu) → **kalsın** (kullanıcı kararı 2026-10-02). İnternet satışında "Bu satış internet üzerinden yapılmıştır." notu eklenir.
 - **Fatura tarihi:** `invoice_date` boş/bugün → onay anı; geçmiş gün → o gün + onay saati; en fazla 7 gün geriye (onay günü esas); kur fatura anına göre; `KAYIT_TARIHI` = onay anı, `VADESI` = kayıt günü; geriye tarihlide EDM seri uyarısı.
 - **Alıştan iade** (16046): `FATURA_DURUMU` 6, `EFATURA_TIPI` IADE, `STOKHR.IADE` 1, `CARIHR.FATURA_DURUMU` 6, `FATURA_TEVKIFAT_IADE` (iadeye konu fatura no + tarih; WOLVOX "e-Fatura Detaylar → Fatura Bilgileri"). UBL: `InvoiceTypeCode IADE` + `BillingReference`.
-- **UBL tutarları:** fiyat KDV hariç 3 hane; satır tutarı, matrah ve toplamlar 2 hane; başlık KDV alt toplamı 4 hane; satır KDV ham.
-- **Desteklenmeyen (açık hata):** KAMU faturası (**TEMEL senaryo** + `EFATURA_HBIRIMI_VERGINO`; TICARI'de VKN yok sayılır), barkodlu stokta `FATURAHR.BARKODU`, internet satışı + e-Fatura alıcı, USD belge.
+- **UBL tutarları:** fiyat KDV hariç 3 hane; satır tutarı, matrah ve toplamlar 2 hane; başlık KDV alt toplamı 4 hane; satır KDV ham (double farkı, 15 anlamlı hane).
+- **KAMU:** e-Fatura + temel senaryo + `EFATURA_HBIRIMI_VERGINO` → `ProfileID KAMU` + `BuyerCustomerParty` (harcama birimi VKN'sinin cari kartı: ad, `ILCESI_1`, `ILI_1`, "Türkiye") + `PaymentMeans` 30 / IBAN (WOLVOX'ta kaynağı yok → git dışı `config/edm-kamu.local.json`). TICARI'de harcama birimi yok sayılır. API: kamu kurumu carisinde (`CARI.KAMU_KURUMU`) `spending_unit_tax_number` zorunlu ve = carinin VKN'si; kamu olmayan cariye verilemez (`DOCUMENT_TYPE_MISMATCH`).
+- **Satır barkodu:** `FATURAHR.BARKODU` = `STOK.BARKODU` (ek barkodla seçimde WOLVOX o barkodu yazar; API stok koduyla → ana barkod). **`EFATURA_HESAP`** her zaman 1 (TL belge).
+- **Desteklenmeyen (açık hata):** harcama birimi faturanın carisinden farklı / TCKN olan KAMU (gönderilmiş örnek yok), internet satışı + e-Fatura alıcı, döviz belge (`EFATURA_HESAP=2`), satıştan iade.
 
 ## Çalışma alışkanlıkları
 
@@ -87,7 +91,7 @@ WEB şirketi production'ın kopyası; **gerçek EDM hesabına bağlı** (`EFATUR
 - İndirme ve kurulum (NuGet, SDK, araç), `.env` değişikliği, DB yazımı, EDM yüklemesi ve push öncesi: ne yapılacağını söyle, onay al. Kullanıcı "devam et / başlayabilirsin" dediğinde önerilen adımları onay sayıp ilerle, ama gerçek GİB gönderimi ve production için ayrıca sor.
 - **Commit:** kullanıcı "en sona bırak" dedi → tüm iş bitince tek seferde, gizli değer taramasıyla. Yalnızca ilgili dosyalar. `.env`, `data/`, `logs/`, `publish/`, `docs/diff/`, `config/*.local.json`, `config/edm-xslt/`, `.claude/settings.local.json` git dışı. Uzak depo `Prodos-Bilisim/wolvox-invoice` (private), dal `main`. Commit mesajını Write aracıyla dosyaya yaz (PowerShell `Out-File` BOM ekliyor). Commit sonu: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`
 - `dotnet` PATH'te değil: `$env:PATH="C:\Program Files\dotnet;$env:PATH"`. `dotnet test` CLI/API'yi derlemez; önce `dotnet build`.
-- PowerShell 5.1 ve Türkçe kültür tuzakları: `docs/development.md` → "Bilinen tuzaklar". **`.env` anahtarlarını regex'le işlerken `-cmatch` / `CultureInvariant` kullan** (`-match '^[A-Z_]+'` `I` harfini eşleştirmiyor; bu yüzden bir kez EDM kimlik bilgileri silindi).
+- PowerShell 5.1 ve Türkçe kültür tuzakları: `docs/development.md` → "Bilinen tuzaklar". **`.env` anahtarlarını regex'le işlerken `-cmatch` / `CultureInvariant` kullan** (`-match '^[A-Z_]+'` `I` harfini eşleştirmiyor; bu yüzden bir kez EDM kimlik bilgileri silindi). Dosya düzenlemede PowerShell dizi yardımcısı değil Edit aracı (tek çiftli `@(@(a,b))` düzleşir, düzenleme sessizce atlanır).
 - Firebird `GROUP BY 1` + `EXISTS` alt sorgusu hata verir → türetilmiş tablo kullan.
 
 ## Doküman haritası

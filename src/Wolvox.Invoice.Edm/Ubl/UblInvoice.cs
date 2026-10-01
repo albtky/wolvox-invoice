@@ -64,6 +64,15 @@ public sealed record UblInternetSale(
     string CarrierId,
     string CarrierName);
 
+/// <summary>Ödemenin yapılacağı firma hesabı (PaymentMeans 30 + PayeeFinancialAccount). Firma sabiti; git dışı config/edm-kamu.local.json.</summary>
+public sealed record UblPayeeAccount(string Iban, string Currency = "TRY");
+
+/// <summary>
+/// KAMU profili (PBE2026000000401–427): alıcı kurum = BuyerCustomerParty (VKN, ad, ilçe/il, ülke "Türkiye"; vergi dairesi/iletişim yok)
+/// + PaymentMeans 30 / IBAN. WOLVOX kurum bilgisini harcama birimi VKN'sinin cari kartından alıyor (CARI.ILCESI_1, PBE2026000000419).
+/// </summary>
+public sealed record UblKamu(string BuyerVkn, string BuyerName, string? BuyerDistrict, string? BuyerCity, UblPayeeAccount Account);
+
 public sealed record UblInvoice(
     UblProfile Profile,
     string? Id,                 // GİB no; null → EDM üretir (taslak yüklemede)
@@ -85,7 +94,8 @@ public sealed record UblInvoice(
     string Currency = "TRY",
     UblInternetSale? InternetSale = null,
     string InvoiceTypeCode = "SATIS",                          // SATIS | IADE
-    IReadOnlyList<UblBillingReference>? BillingReferences = null)
+    IReadOnlyList<UblBillingReference>? BillingReferences = null,
+    UblKamu? Kamu = null)                                      // yalnızca Profile = Kamu
 {
     /// <summary>Başlık KDV toplamı 2 hane (alt toplamlar 4 hane kalır; PBB2026000000024: 183.33 / 183.3333).</summary>
     public decimal TaxTotal => Math.Round(Taxes.Sum(t => t.Tax), 2, MidpointRounding.AwayFromZero);

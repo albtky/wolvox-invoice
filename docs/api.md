@@ -50,7 +50,7 @@ Her istekte `X-Api-Key: <anahtar>` başlığı zorunludur (`.env` `API_KEY`, en 
 | 503 | `WOLVOX_UNAVAILABLE`, `DB_UNAVAILABLE` | WOLVOX veya entegrasyon deposu erişilemiyor (tekrar denenebilir) |
 | 502 | `WOLVOX_UNAVAILABLE` (approve) | Yazım başarısız, **rollback yapıldı**; kayıt `FAILED`, `retry` ile tekrar |
 | 200 | (approve) durum `E_INVOICE_PENDING`, kayıtta `EDM_ERROR` | Fatura WOLVOX'a yazıldı ama EDM adımı başarısız; `POST /invoices/{id}/e-invoice/retry` (aynı UUID; EDM'de kayıt varsa `EDM_RECORD_EXISTS` 409) |
-| 422 | `DOCUMENT_TYPE_MISMATCH` (approve) | Cari kartında e-Arşiv seçili ama VKN GİB e-Fatura listesinde, e-belge türü boş ya da sayaçla uyumsuz. Yazılmaz; kayıt onay bekler, cari kartı düzeltilip yeniden onaylanır. |
+| 422 | `DOCUMENT_TYPE_MISMATCH` (approve) | Cari kartında e-Arşiv seçili ama VKN GİB e-Fatura listesinde, e-belge türü boş ya da sayaçla uyumsuz; KAMU tutarsızlığı (kamu kurumu carisinde `spending_unit_tax_number` yok / carinin VKN'si değil / cari e-Fatura temel değil, ya da kamu olmayan cariye harcama birimi). Yazılmaz; kayıt onay bekler, cari kartı düzeltilip yeniden onaylanır. |
 
 ### Durumlar
 
@@ -74,7 +74,7 @@ Her istekte `X-Api-Key: <anahtar>` başlığı zorunludur (`.env` `API_KEY`, en 
     "closed": false,                  // kapalı fatura: kasaya tahsilat (WOLVOX_CASH_NAME)
     "currency_tracking": null,        // null: cari kartına göre ($), false: dövizsiz
     "scenario": null,                 // "TEMEL" | "TICARI" (boşsa cari kartındaki)
-    "spending_unit_tax_number": null, // kamu: harcama birimi VKN/TCKN (KAMU e-belge henüz desteklenmiyor)
+    "spending_unit_tax_number": null, // KAMU: kamu kurumu carisinde zorunlu, carinin VKN'si; diğer carilerde verilemez
     "internet_sale": {                // web siparişi (e-Arşiv internet satışı); verilmezse normal fatura
       "web_address": "https://www.prodos.com.tr",
       "payment_method": "KREDIKARTI/BANKAKARTI",   // | EFT/HAVALE | KAPIDAODEME | ODEMEARACISI | DIGER
