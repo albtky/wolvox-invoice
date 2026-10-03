@@ -50,7 +50,7 @@ Her istekte `X-Api-Key: <anahtar>` başlığı zorunludur (`.env` `API_KEY`, en 
 | 503 | `WOLVOX_UNAVAILABLE`, `DB_UNAVAILABLE` | WOLVOX veya entegrasyon deposu erişilemiyor (tekrar denenebilir) |
 | 502 | `WOLVOX_UNAVAILABLE` (approve) | Yazım başarısız, **rollback yapıldı**; kayıt `FAILED`, `retry` ile tekrar |
 | 200 | (approve) durum `E_INVOICE_PENDING`, kayıtta `EDM_ERROR` | Fatura WOLVOX'a yazıldı ama EDM adımı başarısız; `POST /invoices/{id}/e-invoice/retry` (aynı UUID; EDM'de kayıt varsa `EDM_RECORD_EXISTS` 409) |
-| 422 | `DOCUMENT_TYPE_MISMATCH` (approve) | Cari kartında e-Arşiv seçili ama VKN GİB e-Fatura listesinde, e-belge türü boş ya da sayaçla uyumsuz; KAMU tutarsızlığı (kamu kurumu carisinde `spending_unit_tax_number` yok / carinin VKN'si değil / cari e-Fatura temel değil, ya da kamu olmayan cariye harcama birimi). Yazılmaz; kayıt onay bekler, cari kartı düzeltilip yeniden onaylanır. |
+| 422 | `DOCUMENT_TYPE_MISMATCH` (approve) | Cari kartında e-Arşiv seçili ama VKN GİB e-Fatura listesinde, e-belge türü boş ya da sayaçla uyumsuz; KAMU tutarsızlığı (kamu kurumu carisinde `spending_unit_tax_number` yok / carinin VKN'si değil / cari e-Fatura temel değil, ya da kamu olmayan cariye harcama birimi); USD belge istenen cari dolar takipli değil. Yazılmaz; kayıt onay bekler, cari kartı düzeltilip yeniden onaylanır. |
 
 ### Durumlar
 
@@ -73,6 +73,8 @@ Her istekte `X-Api-Key: <anahtar>` başlığı zorunludur (`.env` `API_KEY`, en 
     "discount_rate": 0,               // fatura yüzde iskontosu (cari iskontosu alanları); satır iskontosuyla birlikte kullanılamaz
     "closed": false,                  // kapalı fatura: kasaya tahsilat (WOLVOX_CASH_NAME)
     "currency_tracking": null,        // null: cari kartına göre ($), false: dövizsiz
+    "document_currency": null,        // e-belge para birimi: "TRY" | "USD"; null → cari kartı (CARI.EFATURA_HESAP 2 = USD). USD yalnızca $ takipli caride
+    "exchange_rate": null,            // kur (1 $ = ? ₺, ≤ 4 ondalık): verilirse alış = satış = bu kur; null → fatura anındaki WOLVOX kuru
     "scenario": null,                 // "TEMEL" | "TICARI" (boşsa cari kartındaki)
     "spending_unit_tax_number": null, // KAMU: kamu kurumu carisinde zorunlu, carinin VKN'si; diğer carilerde verilemez
     "internet_sale": {                // web siparişi (e-Arşiv internet satışı); verilmezse normal fatura

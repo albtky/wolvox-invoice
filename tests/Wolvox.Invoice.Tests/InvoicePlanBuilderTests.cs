@@ -314,6 +314,35 @@ public class InvoicePlanBuilderTests
         Assert.Equal(2.8908m, Lit(plan.RowsOf("CARIHR").Single(), "DVZ_BTUT"));
     }
 
+    /// <summary>
+    /// Referans 16016 → PBE2026000000423 (USD belge): EFATURA_HESAP 2, elle girilen kur alış = satış = 48.878,
+    /// TL 9012.5 → döviz fiyat 184.388 (3 hane), 16 adet → 2950.208 $. compare-golden: para birimi ve kur alanları eşleşti.
+    /// </summary>
+    [Fact]
+    public void UsdBelge_16016()
+    {
+        var req = Request("USD-16016", Item(qty: 16, price: 9012.5m, vat: 20));
+        req.Invoice.DocumentCurrency = "USD";
+        var calc = InvoiceCalculator.Calculate(req, eBelgeRounding: true);
+        var esf = new InvoiceCounter(23, "ESF", 9, "PBE2021", null, null);
+        var plan = InvoicePlanBuilder.Build(new InvoicePlanBuilder.Input(
+            req, calc, TestCari, Stocks, Settings, esf, new ExchangeRate("$", 48.878m, 48.878m, At), At, "uzak", EBelge: true, DocumentCurrency: "USD"));
+        var f = plan.RowsOf("FATURA").Single();
+        Assert.Equal(2, Lit(f, "EFATURA_HESAP"));
+        Assert.Equal(2950.208m, Lit(f, "TOPLAM_ALT_DVZ"));
+        Assert.Equal(3540.2496m, Lit(f, "TOPLAM_GENEL_DVZ"));
+        var hr = plan.RowsOf("FATURAHR").Single();
+        Assert.Equal(184.388m, Lit(hr, "DVZ_FIYATI"));
+        Assert.Equal(48.878m, Lit(hr, "DOVIZ_ALIS"));
+        Assert.Equal(48.878m, Lit(hr, "DOVIZ_SATIS"));
+        Assert.Equal(48.878m, Lit(plan.RowsOf("FATURA_KUR").Single(), "DOVIZ_ALIS"));
+
+        // TL belge (varsayılan): EFATURA_HESAP 1
+        var tl = InvoicePlanBuilder.Build(new InvoicePlanBuilder.Input(
+            req, calc, TestCari, Stocks, Settings, esf, new ExchangeRate("$", 48.7901m, 48.878m, At), At, "uzak", EBelge: true));
+        Assert.Equal(1, Lit(tl.RowsOf("FATURA").Single(), "EFATURA_HESAP"));
+    }
+
     /// <summary>Referans 16046 (WOLVOX alıştan iade, e-Arşiv): compare-golden 150/150.</summary>
     [Fact]
     public void AlistanIade_16046()

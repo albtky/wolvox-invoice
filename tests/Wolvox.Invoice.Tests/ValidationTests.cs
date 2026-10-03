@@ -152,6 +152,16 @@ public class ValidationTests
     public void HarcamaBirimiVergiNoDogrulanir()
     {
         var r = Request();
+        r.Invoice.DocumentCurrency = "EUR";
+        Assert.Contains("invoice.document_currency", Fields(r));
+        r.Invoice.DocumentCurrency = "USD"; r.Invoice.CurrencyTracking = false;
+        Assert.Contains("invoice.document_currency", Fields(r));
+        r.Invoice.DocumentCurrency = null; r.Invoice.CurrencyTracking = null;
+        r.Invoice.ExchangeRate = 48.12345m;
+        Assert.Contains("invoice.exchange_rate", Fields(r));
+        r.Invoice.ExchangeRate = 48.878m;
+        Assert.DoesNotContain("invoice.exchange_rate", Fields(r));
+        r.Invoice.ExchangeRate = null;
         r.Invoice.SpendingUnitTaxNumber = "123";
         Assert.Contains("invoice.spending_unit_tax_number", Fields(r));
         r.Invoice.SpendingUnitTaxNumber = TestData.ValidVkn;

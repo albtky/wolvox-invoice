@@ -49,15 +49,29 @@ public sealed class InvoiceWriteService(WolvoxReadOnlyDb db)
             InvoicePlanBuilder.Scenario(request, customer), customer.TaxNumber, request.Invoice.SpendingUnitTaxNumber);
 
         var stocks = await reader.ReadStocksAsync(request.Items.Select(i => i.StockCode.Trim()).ToList(), ct);
-        var rate = customer.CurrencyTracking && !string.IsNullOrEmpty(customer.CurrencySymbol)
-            ? await reader.ReadRateAsync(customer.CurrencySymbol, p.At, ct)
-            : null;
+        var tracked = p.CurrencyTracking && customer.CurrencyTracking && !string.IsNullOrEmpty(customer.CurrencySymbol);
+        // Kur: istekte verildiyse alış = satış = verilen (WOLVOX'ta elle girilen kur; USD belgelerin 313/337'si), yoksa DOVIZ_HAREKET
+        var rate = !customer.CurrencyTracking || string.IsNullOrEmpty(customer.CurrencySymbol) ? null
+            : request.Invoice.ExchangeRate is { } fx ? new ExchangeRate(customer.CurrencySymbol!, fx, fx, p.At)
+            : await reader.ReadRateAsync(customer.CurrencySymbol!, p.At, ct);
+
+        var documentCurrency = DocumentCurrency(request, customer);
+        if (documentCurrency == "USD" && (!tracked || customer.CurrencySymbol != "$"))
+            throw new DocumentTypeException(
+                "Dolar (USD) belge yalnızca dolar ($) takipli caride kesilebilir; cari kartında döviz takibi yok ya da para birimi $ değil.");
 
         var plan = InvoicePlanBuilder.Build(new InvoicePlanBuilder.Input(
-            request, calc, customer, stocks, settings, counter, rate, p.At, p.User, p.CurrencyTracking, p.CashName, p.RecordedAt, p.EBelge));
+            request, calc, customer, stocks, settings, counter, rate, p.At, p.User, p.CurrencyTracking, p.CashName, p.RecordedAt, p.EBelge,
+            documentCurrency));
         plan.Warnings.AddRange(typeWarnings);
+        if (request.Invoice.ExchangeRate is not null && !tracked)
+            plan.Warnings.Add("Kur verildi ama fatura döviz takipli değil; WOLVOX'a kur yazılmadı.");
         return new PlanBuildResult(plan, counter, rate);
     }
+
+    /// <summary>e-belge para birimi: istek → cari kartı (CARI.EFATURA_HESAP 2 = USD), WOLVOX gibi.</summary>
+    public static string DocumentCurrency(InvoiceRequest request, CustomerDetails customer) =>
+        request.Invoice.DocumentCurrency ?? (customer.EInvoiceAccount == 2 ? "USD" : "TRY");
 
     /// <summary>
     /// Fatura zamanı: <c>invoice_date</c> verilmemiş veya bugünse kayıt anı; geçmiş bir günse o gün + kayıt anının saati

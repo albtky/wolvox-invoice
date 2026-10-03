@@ -99,6 +99,10 @@ public static class UblWriter
                 B("PaymentDueDate", s.PaymentDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)),
                 s.PaymentMeansCode == "97" ? B("InstructionNote", s.PaymentNote ?? "") : null));
         }
+        // Döviz belge (PBE2026000000423): UBL sırası … PaymentMeans → PricingExchangeRate → TaxTotal
+        if (inv.ExchangeRate is { } fx)
+            root.Add(A("PricingExchangeRate", B("SourceCurrencyCode", fx.SourceCurrency), B("TargetCurrencyCode", fx.TargetCurrency),
+                B("CalculationRate", Num(fx.Rate))));
         root.Add(TaxTotal(inv.TaxTotal, inv.Taxes, inv.Currency));
         root.Add(A("LegalMonetaryTotal",
             M("LineExtensionAmount", inv.LineExtensionTotal, inv.Currency),

@@ -73,6 +73,9 @@ public sealed record UblPayeeAccount(string Iban, string Currency = "TRY");
 /// </summary>
 public sealed record UblKamu(string BuyerVkn, string BuyerName, string? BuyerDistrict, string? BuyerCity, UblPayeeAccount Account);
 
+/// <summary>Döviz belge kuru (PricingExchangeRate; PBE2026000000423: USD → TRY, 48.878 = FATURA_KUR satış).</summary>
+public sealed record UblExchangeRate(string SourceCurrency, string TargetCurrency, decimal Rate);
+
 public sealed record UblInvoice(
     UblProfile Profile,
     string? Id,                 // GİB no; null → EDM üretir (taslak yüklemede)
@@ -95,7 +98,8 @@ public sealed record UblInvoice(
     UblInternetSale? InternetSale = null,
     string InvoiceTypeCode = "SATIS",                          // SATIS | IADE
     IReadOnlyList<UblBillingReference>? BillingReferences = null,
-    UblKamu? Kamu = null)                                      // yalnızca Profile = Kamu
+    UblKamu? Kamu = null,                                      // yalnızca Profile = Kamu
+    UblExchangeRate? ExchangeRate = null)                      // döviz belge (Currency ≠ TRY)
 {
     /// <summary>Başlık KDV toplamı 2 hane (alt toplamlar 4 hane kalır; PBB2026000000024: 183.33 / 183.3333).</summary>
     public decimal TaxTotal => Math.Round(Taxes.Sum(t => t.Tax), 2, MidpointRounding.AwayFromZero);

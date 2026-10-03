@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="color-scheme" content="light">
+  <title>Giriş · Kolay Fatura</title>
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+  <div class="login-page">
+    <aside class="login-aside">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg>
+        </span>
+        <div class="brand-text"><strong>Kolay Fatura</strong><span>PRODOS · WOLVOX</span></div>
+      </div>
+      <div>
+        <h2>Faturanızı dört adımda kesin.</h2>
+        <p>WOLVOX carileri ve stoklarıyla çalışır; e-Arşiv ve e-Fatura EDM'ye taslak olarak hazırlanır.</p>
+        <ul class="login-points">
+          <li>Mesajla doldurma: talebi yazın, alanlar dolsun</li>
+          <li>KDV dahil ya da hariç fiyat girişi</li>
+          <li>Kesmeden önce fatura önizlemesi</li>
+        </ul>
+      </div>
+      <footer>© PRODOS BİLİŞİM</footer>
+    </aside>
+
+    <main class="login-main">
+      <div class="login-card">
+        <h1>Giriş yap</h1>
+        <p>Hesabınız ve doğrulama kodunuzla devam edin.</p>
+        <form id="login-form" autocomplete="on" novalidate>
+          <label>Kullanıcı adı
+            <input id="username" name="username" autocomplete="username" required maxlength="32" autofocus>
+          </label>
+          <label>Şifre
+            <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="256">
+          </label>
+          <label>Doğrulama kodu <span class="field-hint">Authenticator uygulamasındaki 6 haneli kod</span>
+            <input id="code" name="code" class="otp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="••••••">
+          </label>
+          <p id="login-error" class="alert alert-error" hidden></p>
+          <button id="login-btn" class="btn btn-primary btn-lg btn-block" type="submit">Giriş yap</button>
+        </form>
+        <p class="login-foot">Şifrenizi unuttuysanız ya da hesabınız kilitlendiyse yöneticinize başvurun.</p>
+      </div>
+    </main>
+  </div>
+  <script src="/js/login.js"></script>
+</body>
+</html>

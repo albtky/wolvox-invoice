@@ -39,6 +39,8 @@ dotnet test WolvoxInvoice.sln
 | `edm-list [--from] [--to] [--limit]` | EDM giden fatura başlıkları (no, profil, tarih, tutar, durum) | Hayır (EDM okuma) |
 | `edm-get <no1,no2> \| --uuid <uuid> [--pdf]` | EDM'den XML/PDF okur → `docs/diff/edm/` | Hayır (EDM okuma) |
 | `edm-extract-config <ref.xml> [--supplier] [--kamu]` | Referans UBL'den XSLT şablonu (ve firma bilgisi; KAMU referansından firma IBAN'ı → `config/edm-kamu.local.json`) → git dışı `config/` | Yerel dosya |
+| `web-user list \| add \| password \| disable \| enable \| unlock \| reset-2fa \| audit` | Web arayüzü kullanıcıları (`docs/web-ui.md`); şifre ekrandan gizli | Yerel (`data/web.db`) |
+| `search-eval [--n 200]` | Web cari aramasının gerçek veride ölçümü (adı bozup arar; yalnızca oranlar) | Hayır |
 | `edm-load-draft <BLKODU> --confirm <BLKODU> [--generate-id] [--write-back] [--request <json>]` | WEB faturasını EDM'ye **taslak** yükler; `--write-back` EDM numarasını WOLVOX'a yazar | **Evet** (`EDM_SEND_ENABLED` + yazma izinleri) |
 
 ## API'yi yerelde çalıştırma

@@ -1,0 +1,15 @@
+# WOLVOX schema discovery (read-only)
+# Tarih: 2026-10-02T22:53:38
+# DSN: 176.240.28.12/3050:C:\AKINSOFT\Wolvox9\Database_FB\WEB\2022\WOLVOX.FDB
+
+Rolling back work.
+
+               BLKODU KASA_ADI               
+===================== ====================== 
+                    1 [PRODOS]               
+
+
+KASA_ADI                    HAREKET                       SON 
+====================== ============ ========================= 
+[PRODOS]                       1498 2026-09-30 01:57:22.0000  
+

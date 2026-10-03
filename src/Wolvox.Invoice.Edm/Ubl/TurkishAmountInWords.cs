@@ -5,8 +5,9 @@ namespace Wolvox.Invoice.Edm.Ubl;
 
 /// <summary>
 /// WOLVOX'un YAZI_ILE notu: üçlü grup + ölçek tek kelime, her grup büyük harfle, gruplar boşluksuz.
-/// Referanslar: 120 "Yüzyirmi . ₺", 1100 "BinYüz . ₺", 2448 "İkibinDörtyüzkırksekiz . ₺",
-/// 10512 "OnbinBeşyüzoniki . ₺", 118,80 "Yüzonsekiz . ₺ Seksen . Kr".
+/// Kuruş/sent YUVARLANMAZ, KESİLİR (2026-10-03): 965125,3056 ₺ → "… . ₺ Otuz . Kr" (PBB2026000000022),
+/// 70000,0999 → "Dokuz", 1409,898 → "Seksendokuz"; USD 3540,2496 → "… . USD Yirmidört . $" (PBE2026000000423).
+/// TL: "Yüzonsekiz . ₺ Seksen . Kr"; USD: "ÜçbinBeşyüzkırk . USD Yirmidört . $", kuruşsuz "BinYüzyetmişaltı . USD".
 /// </summary>
 public static class TurkishAmountInWords
 {
@@ -15,14 +16,21 @@ public static class TurkishAmountInWords
     private static readonly string[] Tens = { "", "on", "yirmi", "otuz", "kırk", "elli", "altmış", "yetmiş", "seksen", "doksan" };
     private static readonly string[] Scales = { "", "bin", "milyon", "milyar", "trilyon" };
 
-    public static string Format(decimal amount)
+    /// <param name="amount">Yuvarlanmamış tutar (FATURA.TOPLAM_GENEL_KPB / _DVZ)</param>
+    /// <param name="currency">TRY | USD (diğerleri doğrulanmadı)</param>
+    public static string Format(decimal amount, string currency = "TRY")
     {
         if (amount < 0) throw new ArgumentOutOfRangeException(nameof(amount));
-        var rounded = Math.Round(amount, 2, MidpointRounding.AwayFromZero);
-        var lira = (long)decimal.Truncate(rounded);
-        var kurus = (int)((rounded - lira) * 100);
-        var s = $"{Words(lira)} . ₺";
-        return kurus > 0 ? $"{s} {Words(kurus)} . Kr" : s;
+        var (main, sub) = currency switch
+        {
+            "TRY" => ("₺", "Kr"),
+            "USD" => ("USD", "$"),
+            _ => throw new NotSupportedException($"YAZI_ILE: {currency} para birimi doğrulanmadı."),
+        };
+        var whole = (long)decimal.Truncate(amount);
+        var cents = (int)decimal.Truncate((amount - whole) * 100);
+        var s = $"{Words(whole)} . {main}";
+        return cents > 0 ? $"{s} {Words(cents)} . {sub}" : s;
     }
 
     public static string Words(long n)

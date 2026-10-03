@@ -60,6 +60,18 @@ public sealed class InvoiceHeader
     public bool? CurrencyTracking { get; set; }
 
     /// <summary>
+    /// e-belge para birimi: "TRY" ya da "USD" → FATURA.EFATURA_HESAP 1 / 2. Boşsa cari kartındaki (CARI.EFATURA_HESAP), WOLVOX gibi.
+    /// USD yalnızca dolar ($) takipli faturada; WOLVOX'ta tutarlar yine TL + $ karşılığı, e-belge $ tutarlarla (PBE2026000000423).
+    /// </summary>
+    public string? DocumentCurrency { get; set; }
+
+    /// <summary>
+    /// Fatura kuru (1 $ = ? ₺, en fazla 4 ondalık). Verilirse alış = satış = bu kur (WOLVOX'ta elle girilen kur gibi; 2025+ USD
+    /// belgelerin 313/337'si). Boşsa fatura anındaki DOVIZ_HAREKET kuru. Yalnızca döviz takipli faturada kullanılır.
+    /// </summary>
+    public decimal? ExchangeRate { get; set; }
+
+    /// <summary>
     /// Tüm satırlara KDV öncesi uygulanan yüzde iskonto (0-100). WOLVOX'ta cari iskontosu alanlarına yazılır
     /// (FATURA/FATURAHR.ISK_ORAN_CARI / ISK_TUTAR_CARI, referans 16031). Satır iskontosuyla birlikte kullanılamaz.
     /// </summary>

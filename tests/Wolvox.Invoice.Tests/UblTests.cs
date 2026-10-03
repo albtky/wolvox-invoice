@@ -16,8 +16,18 @@ public class UblTests
     [InlineData(7150, "YedibinYüzelli . ₺")]
     [InlineData(10512, "OnbinBeşyüzoniki . ₺")]
     [InlineData(118.80, "Yüzonsekiz . ₺ Seksen . Kr")]
+    [InlineData(965125.3056, "DokuzyüzaltmışbeşbinYüzyirmibeş . ₺ Otuz . Kr")]   // PBB2026000000022: kuruş kesilir (31 değil)
+    [InlineData(70000.0999, "Yetmişbin . ₺ Dokuz . Kr")]                          // PBE2026000000383
+    [InlineData(1409.898, "BinDörtyüzdokuz . ₺ Seksendokuz . Kr")]                // PBE2026000000339
     public void TutarYaziyla_WolvoxBicimi(decimal amount, string expected) =>
         Assert.Equal(expected, TurkishAmountInWords.Format(amount));
+
+    [Theory]
+    [InlineData(3540.2496, "ÜçbinBeşyüzkırk . USD Yirmidört . $")]   // PBE2026000000423 (ödenecek 3540.25)
+    [InlineData(1176, "BinYüzyetmişaltı . USD")]                       // PBE2026000000398
+    [InlineData(288.08, "İkiyüzseksensekiz . USD Sekiz . $")]          // PBE2026000000396
+    public void TutarYaziyla_Dolar(decimal amount, string expected) =>
+        Assert.Equal(expected, TurkishAmountInWords.Format(amount, "USD"));
 
     [Fact]
     public void BirimKodlari()
@@ -190,6 +200,44 @@ public class UblTests
         Assert.Null(cust.Element(cac + "Person"));
         Assert.DoesNotContain(x.Root.Elements(cac + "AdditionalDocumentReference"), r => r.Element(cbc + "DocumentTypeCode")?.Value == "SendingType");
         Assert.Equal("0.1", x.Descendants(cbc + "MultiplierFactorNumeric").Single().Value);
+    }
+
+    /// <summary>16016 → PBE2026000000423: USD belge; tutarlar *_DVZ'den, kur FATURA_KUR, başlık KDV alt toplamı TL / kur.</summary>
+    [Fact]
+    public void UsdBelge_PBE2026000000423()
+    {
+        var src = WolvoxEArsiv();
+        var f = src.Tables["FATURA"][0];
+        f["EFATURA_TURU"] = 1; f["EFATURA_SENARYO"] = 2; f["EFATURA_HESAP"] = 2; f["DOVIZ_KULLAN"] = 1; f["DOVIZ_BIRIMI"] = "$";
+        f["VERGI_NO"] = TestData.ValidVkn; f["TOPLAM_ALT_KPB"] = 144200.0; f["TOPLAM_ARA_KPB"] = 144200.0; f["TOPLAM_GENEL_KPB"] = 173040.0;
+        f["TOPLAM_ALT_DVZ"] = 2950.208; f["TOPLAM_ARA_DVZ"] = 2950.208; f["TOPLAM_GENEL_DVZ"] = 3540.2496; f["TOPLAM_ISK_DVZ"] = 0.0;
+        var h = src.Tables["FATURAHR"][0];
+        h["MIKTARI"] = 16.0; h["KPB_FIYATI"] = 9012.5; h["KPB_ARA_TUTAR"] = 144200.0; h["KPB_TOPLAM_TUTAR"] = 144200.0; h["KPB_KDVLI_TUTAR"] = 173040.0;
+        h["DVZ_FIYATI"] = 184.388; h["DVZ_KDV_HARICFY"] = 184.388; h["DVZ_ARA_TUTAR"] = 2950.208; h["DVZ_TOPLAM_TUTAR"] = 2950.208; h["DVZ_KDVLI_TUTAR"] = 3540.2496;
+        src.Tables["FATURA_KDV"][0]["KDV_MATRAHI"] = 144200.0; src.Tables["FATURA_KDV"][0]["KDV_TUTARI"] = 28840.0;
+        src.Tables["FATURA_KUR"] = new() { new() { ["DOVIZ_BIRIMI"] = "$", ["DOVIZ_ALIS"] = 48.878, ["DOVIZ_SATIS"] = 48.878 } };
+
+        var ubl = Wolvox.Invoice.Adapters.Wolvox.EInvoice.UblFromWolvox.Build(src,
+            new(Party("TCKN", "11111111111", null, "SATICI"), null, Array.Empty<(string, decimal)>()));
+        var x = UblWriter.Write(ubl);
+        XNamespace cac = UblWriter.Cac, cbc = UblWriter.Cbc;
+        Assert.Equal("USD", x.Root!.Element(cbc + "DocumentCurrencyCode")!.Value);
+        var names = x.Root.Elements().Select(e => e.Name.LocalName).ToList();
+        Assert.Equal(names.IndexOf("AccountingCustomerParty") + 1, names.IndexOf("PricingExchangeRate"));
+        Assert.Equal(names.IndexOf("PricingExchangeRate") + 1, names.IndexOf("TaxTotal"));
+        var fx = x.Root.Element(cac + "PricingExchangeRate")!;
+        Assert.Equal(new[] { "USD", "TRY", "48.878" }, fx.Elements().Select(e => e.Value));
+        var tax = x.Root.Element(cac + "TaxTotal")!;
+        Assert.Equal("590.04", tax.Element(cbc + "TaxAmount")!.Value);
+        Assert.Equal("2950.2", tax.Element(cac + "TaxSubtotal")!.Element(cbc + "TaxableAmount")!.Value);
+        Assert.Equal("590.040509022464", tax.Element(cac + "TaxSubtotal")!.Element(cbc + "TaxAmount")!.Value);
+        Assert.Equal("USD", tax.Element(cbc + "TaxAmount")!.Attribute("currencyID")!.Value);
+        var line = x.Root.Element(cac + "InvoiceLine")!;
+        Assert.Equal("2950.21", line.Element(cbc + "LineExtensionAmount")!.Value);
+        Assert.Equal("590.0416", line.Element(cac + "TaxTotal")!.Element(cbc + "TaxAmount")!.Value);
+        Assert.Equal("184.388", line.Element(cac + "Price")!.Element(cbc + "PriceAmount")!.Value);
+        Assert.Equal("3540.25", x.Root.Element(cac + "LegalMonetaryTotal")!.Element(cbc + "PayableAmount")!.Value);
+        Assert.Contains("YAZI_ILE:ÜçbinBeşyüzkırk . USD Yirmidört . $", ubl.Notes);
     }
 
     private const string ExampleIban = "TR330006100519786457841326";   // yayımlanmış örnek IBAN (gerçek hesap değil)

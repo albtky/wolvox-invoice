@@ -71,6 +71,72 @@ public sealed class InvoiceApiService(
 
     public SubmissionRecord? Get(string externalId) => store.Get(externalId);
 
+    public sealed record Preview(InvoiceResponse Response, decimal? GrandTotal, DvzSummary? Dvz = null);
+
+    /// <summary>Döviz takipli faturada planın döviz karşılıkları (USD belgede e-belgeye giden tutarlar bunlar).</summary>
+    public sealed record DvzSummary(string Symbol, decimal Rate, string DocumentCurrency, decimal Subtotal, decimal Vat, decimal Total,
+        IReadOnlyList<decimal> LinePrices, IReadOnlyList<decimal> LineTotals);
+
+    private static DvzSummary? DvzOf(PlanBuildResult built)
+    {
+        var f = built.Plan.RowsOf("FATURA").FirstOrDefault();
+        if (built.Rate is null || f is null || Lit(f, "DOVIZ_KULLAN") is not 1) return null;
+        decimal D(PlanRow r, string c) => Lit(r, c) is { } v ? Convert.ToDecimal(v, System.Globalization.CultureInfo.InvariantCulture) : 0m;
+        var lines = built.Plan.RowsOf("FATURAHR").ToList();
+        return new DvzSummary(built.Rate.Symbol, built.Rate.Sell, Lit(f, "EFATURA_HESAP") is 2 ? "USD" : "TRY",
+            D(f, "TOPLAM_ARA_DVZ"), D(f, "TOPLAM_KDV_DVZ"), D(f, "TOPLAM_GENEL_DVZ"),
+            lines.Select(r => D(r, "DVZ_KDV_HARICFY") is var p and not 0 ? p : D(r, "DVZ_FIYATI")).ToList(),
+            lines.Select(r => D(r, "DVZ_TOPLAM_TUTAR")).ToList());
+    }
+
+    private static object? Lit(PlanRow r, string column) => r.Columns.GetValueOrDefault(column) is Literal l ? l.Value : null;
+
+    /// <summary>
+    /// Önizleme (web arayüzü 4. adım): doğrulama + eşleştirme + hesap + yazma planı. Geçici depo kullanılır (external_id
+    /// harcanmaz), WOLVOX'a yazılmaz. Onaydaki kontrollerin aynısı (e-belge türü, KAMU) burada da görünür.
+    /// </summary>
+    public async Task<Preview> PreviewAsync(InvoiceRequest request, CancellationToken ct)
+    {
+        using var scratch = SubmissionStore.OpenInMemory();
+        var check = await Processor(scratch).ProcessAsync(request, ProcessMode.New, ct);
+        var resp = InvoiceResponse.From(check);
+        if (check.Status == InvoiceStatus.Failed) return new Preview(resp, null);
+        try
+        {
+            var parameters = InvoiceWriteService.ParametersFromEnv(request, env, DateTime.Now);
+            var built = await new InvoiceWriteService(db).BuildPlanAsync(request, check.Calculation!, check.Customer!.Id, parameters, ct);
+            return new Preview(new InvoiceResponse
+            {
+                ExternalId = request.ExternalId, Status = check.Status, DryRun = true, Customer = resp.Customer, Totals = resp.Totals,
+                Warnings = check.Warnings.Concat(built.Plan.Warnings).Distinct().ToList(),
+                Plan = new
+                {
+                    InvoiceTime = parameters.At,
+                    Counter = new { built.Counter.Id, built.Counter.Type },
+                    Rate = built.Rate is null ? null : new { built.Rate.Symbol, built.Rate.Sell, built.Rate.Date },
+                },
+            }, check.Calculation!.GrandTotal, DvzOf(built));
+        }
+        catch (DocumentTypeException ex)
+        {
+            return new Preview(new InvoiceResponse
+            {
+                ExternalId = request.ExternalId, Status = check.Status, ErrorCode = ErrorCodes.DocumentTypeMismatch,
+                Errors = { ex.Message }, Warnings = check.Warnings, Totals = resp.Totals, Customer = resp.Customer,
+            }, check.Calculation!.GrandTotal);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Yapılandırma eksikleri (ör. kapalı faturada WOLVOX_CASH_NAME) de buraya düşer: tutarlar yine gösterilir
+            return new Preview(new InvoiceResponse
+            {
+                ExternalId = request.ExternalId, Status = check.Status, ErrorCode = ErrorCodes.WolvoxUnavailable,
+                Errors = { $"Plan kurulamadı: {ex.Message.Split('\n')[0]}" },
+                Warnings = check.Warnings, Totals = resp.Totals, Customer = resp.Customer,
+            }, check.Calculation?.GrandTotal);
+        }
+    }
+
     public InvoiceResponse Cancel(string externalId)
     {
         var rec = store.Get(externalId);

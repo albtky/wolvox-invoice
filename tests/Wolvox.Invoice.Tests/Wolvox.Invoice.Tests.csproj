@@ -23,6 +23,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Wolvox.Invoice.Core\Wolvox.Invoice.Core.csproj" />
     <ProjectReference Include="..\..\src\Wolvox.Invoice.Adapters.Wolvox\Wolvox.Invoice.Adapters.Wolvox.csproj" />
+    <ProjectReference Include="..\..\src\Wolvox.Invoice.Api\Wolvox.Invoice.Api.csproj" />
   </ItemGroup>
 
 </Project>

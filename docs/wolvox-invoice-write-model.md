@@ -198,7 +198,8 @@ Doğrulanan kurallar:
 - **e-Fatura senaryosu:** `EFATURA_SENARYO` 1 = temel, 2 = ticari. İstekte `invoice.scenario` (`TEMEL`/`TICARI`), boşsa cari kartındaki değer.
 - **Harcama birimi (kamu):** `FATURA.EFATURA_HBIRIMI_VERGINO`. İstekte `invoice.spending_unit_tax_number` (VKN/TCKN kontrol hanesi doğrulanır). WEB 2025+: 342 KAMU faturasının hepsinde `CARI.KAMU_KURUMU=1` ⇔ harcama birimi dolu, 341'inde = carinin VKN'si → plan kurulurken `EInvoiceTypeCheck.CheckPublicInstitution` (ayrıntı `docs/edm-integration.md` "KAMU faturası").
 - **Satır barkodu:** `FATURAHR.BARKODU` = `STOK.BARKODU` (ek barkodla seçilen satırda WOLVOX o barkodu yazar; API stok koduyla → ana barkod). 16016/16015 `compare-golden` farksız.
-- **Belge para birimi:** `FATURA.EFATURA_HESAP` = 1 (TL belge) her zaman; 2 = döviz belge (desteklenmiyor, cari kartı 2 ise uyarı).
+- **Belge para birimi:** `FATURA.EFATURA_HESAP` = 1 (TL belge) / 2 (USD belge). İstek `invoice.document_currency`, boşsa cari kartı (`CARI.EFATURA_HESAP`). USD yalnızca dolar takipli caride (değilse `DOCUMENT_TYPE_MISMATCH`). 16016 (USD, PBE2026000000423) `compare-golden`: para birimi ve kur alanları eşleşti; kalan farklar gönderim alanları ve elle değiştirilmiş satır adı.
+- **Kur:** istekte `invoice.exchange_rate` verilirse `FATURA_KUR`, `FATURAHR`, `STOKHR`, `CARIHR` (ve kapalı faturada tahsilat/kasa) `DOVIZ_ALIS = DOVIZ_SATIS = kur` (WOLVOX'ta elle girilen kur; USD belgelerin 313/337'si). Verilmezse fatura anındaki `DOVIZ_HAREKET` alış/satış (TL belgelerin 1337/1415'i). `DOVIZ_HAREKET` bazen eski kurla güncelleniyor (bkz. `docs/edm-integration.md` "Dolar (USD) belge").
 - **e-Fatura sayacı:** `SAYAC_ESF_23_GEN` → `PBE2021` + 9 hane. `EFATURA_TURU = CARI.EFATURA_KULLAN` (1).
 - **Gönderim sonrası:** Döviz alanları 3 haneye yuvarlanıyor ve `YUVARLAMA_KULLAN=1` oluyor (WOLVOX'un gönderim işlemi; plan ilk kayıt halini üretir).
 

@@ -24,6 +24,8 @@ if (args.Length == 0 || args[0] is "-h" or "--help")
           capture-defaults <BLKODU...>                      Varsayılan 0/'' profilini üret (config/)
           write-test <invoice.json> --confirm <external_id> WEB test DB'sine TEK fatura yaz (izin gerekir)
           edm-get <GİB no> [--uuid <uuid>] [--pdf]          EDM'den giden faturayı OKU (XML/PDF → docs/diff/edm/)
+          web-user list | add <ad> [--name "Ad Soyad"] [--no-2fa] | password <ad> | disable <ad> | enable <ad>
+                   | unlock <ad> | reset-2fa <ad>               Web arayüzü kullanıcıları (şifre ekrandan, gizli)
         """);
     return 0;
 }
@@ -167,6 +169,11 @@ try
         case "edm-get":
             if (args.Length < 2) { Console.Error.WriteLine("edm-get <GİB fatura no> [--uuid <uuid>] [--pdf]"); return 2; }
             return await EdmGet(args, env, envPath, db);
+        case "web-user":
+            return WebUserCommand(args, env, Path.GetDirectoryName(envPath)!);
+        case "search-eval":
+            // Web arayüzü cari aramasının gerçek veride ölçümü (salt okunur; ad yazdırılmaz, yalnızca oranlar)
+            return await SearchEval(db, int.Parse(GetOption(args, "--n") ?? "200"));
         default:
             Console.Error.WriteLine($"Bilinmeyen komut: {args[0]}");
             return 2;
@@ -437,6 +444,10 @@ static async Task<int> GoldenRequest(long id, WolvoxReadOnlyDb db, string envPat
         {
             Type = returnOf is null ? "SALE" : "PURCHASE_RETURN", Currency = "TRY",
             ReturnOf = returnOf,
+            // USD belge (16016) ve elle girilen kur (alış = satış; USD belgelerin 313/337'si)
+            DocumentCurrency = D(h.GetValueOrDefault("EFATURA_HESAP")) == 2 ? "USD" : null,
+            ExchangeRate = g.Tables.GetValueOrDefault("FATURA_KUR")?.FirstOrDefault() is { } kur && D(kur["DOVIZ_ALIS"]) == D(kur["DOVIZ_SATIS"])
+                ? R(D(kur["DOVIZ_SATIS"])) : null,
             Description = (h.GetValueOrDefault("ACIKLAMA_2") as string)?.Trim(),
             Closed = g.Tables["CARIHR"].Any(r => (r["ENTEGRASYON"] as string)?.StartsWith("FTK_") == true),
             CurrencyTracking = D(h.GetValueOrDefault("DOVIZ_KULLAN")) == 1 ? null : false,
@@ -603,6 +614,183 @@ static async Task<int> EdmGet(string[] args, IReadOnlyDictionary<string, string>
         }
     }
     return invoices.Count > 0 ? 0 : 3;
+}
+
+// Web arayüzü kullanıcıları (git dışı data/web.db). Şifre komut satırından alınmaz: ekrandan gizli (ya da yönlendirilmiş stdin'den).
+// İki adımlı doğrulama anahtarı yalnızca bir kez gösterilir (--secret-file <yol>: ekrana değil dosyaya yazılır).
+static int WebUserCommand(string[] args, IReadOnlyDictionary<string, string> env, string root)
+{
+    var dbPath = env.GetValueOrDefault("WEB_USERS_DB") is { Length: > 0 } p ? p : Path.Combine("data", "web.db");
+    using var store = Wolvox.Invoice.Core.Auth.WebUserStore.OpenFile(Path.IsPathRooted(dbPath) ? dbPath : Path.Combine(root, dbPath));
+    var sub = args.Length > 1 ? args[1] : "list";
+    var name = args.Length > 2 && !args[2].StartsWith("--") ? args[2] : null;
+    if (sub == "audit")
+    {
+        // Giriş denemeleri ve nedenleri (NO_USER, BAD_PASSWORD, BAD_CODE, NO_TOTP, LOCKED, INACTIVE; +LOCKED = bu denemeyle kilitlendi)
+        foreach (var a in store.Recent(GetOption(args, "--action") ?? "login", int.Parse(GetOption(args, "--limit") ?? "20")))
+            Console.WriteLine($"{a.At:dd.MM.yyyy HH:mm:ss}  {a.Username,-20} {a.Result,-20} {a.ExternalId} {a.Detail}");
+        return 0;
+    }
+    if (sub != "list" && name is null) { Console.Error.WriteLine($"web-user {sub} <kullanıcı adı>"); return 2; }
+    var issuer = env.GetValueOrDefault("WEB_TOTP_ISSUER") is { Length: > 0 } i ? i : "PRODOS WOLVOX Fatura";
+
+    void ShowTotp(string user, string secret)
+    {
+        var uri = Wolvox.Invoice.Core.Auth.Totp.ProvisioningUri(issuer, user, secret);
+        if (GetOption(args, "--secret-file") is { } file)
+        {
+            File.WriteAllText(file, secret + Environment.NewLine + uri + Environment.NewLine);
+            Console.WriteLine($"İki adımlı doğrulama anahtarı dosyaya yazıldı: {file} (Authenticator'a ekledikten sonra silin).");
+            return;
+        }
+        Console.WriteLine();
+        Console.WriteLine("İki adımlı doğrulama — Google/Microsoft Authenticator'da 'Kurulum anahtarı gir' ile ekleyin (yalnızca bir kez gösterilir):");
+        Console.WriteLine($"  Hesap  : {user}");
+        Console.WriteLine($"  Anahtar: {string.Join(' ', secret.Chunk(4).Select(c => new string(c)))}");
+        Console.WriteLine($"  Tür    : Zamana dayalı (TOTP), 6 hane, 30 sn");
+        Console.WriteLine($"  Adres  : {uri}");
+    }
+
+    string ReadNewPassword(string user)
+    {
+        if (Console.IsInputRedirected)
+        {
+            // Yönlendirilmiş girdi (betik): UTF-8 okunur, PowerShell'in eklediği BOM atılır (yoksa şifrenin başına görünmez karakter girer)
+            Console.InputEncoding = new UTF8Encoding(false);
+            return (Console.In.ReadLine() ?? "").TrimStart('﻿');
+        }
+        var first = ReadHidden($"'{user}' için yeni şifre (en az {Wolvox.Invoice.Core.Auth.PasswordHasher.MinLength} karakter): ");
+        if (ReadHidden("Şifre (tekrar): ") != first) throw new ArgumentException("Şifreler aynı değil.");
+        return first;
+    }
+
+    try
+    {
+        switch (sub)
+        {
+            case "list":
+                var users = store.List();
+                if (users.Count == 0) Console.WriteLine("Kullanıcı yok. Eklemek için: web-user add <ad>");
+                foreach (var u in users)
+                    Console.WriteLine($"{u.Username,-20} {u.DisplayName,-24} {(u.Active ? "aktif" : "PASİF"),-6} 2FA:{(u.TotpSecret is null ? "yok" : "var"),-4} " +
+                                      $"kilit:{(u.LockedUntil > DateTimeOffset.Now ? u.LockedUntil.Value.ToString("HH:mm") : "-"),-6} son giriş:{u.LastLoginAt?.ToString("dd.MM.yyyy HH:mm") ?? "-"}");
+                return 0;
+            case "add":
+            {
+                if (Wolvox.Invoice.Core.Auth.WebUserStore.UsernameProblem(name!) is { } problem) throw new ArgumentException(problem);
+                if (store.Find(name!) is not null) throw new InvalidOperationException($"'{name}' zaten var.");
+                var secret = args.Contains("--no-2fa") ? null : Wolvox.Invoice.Core.Auth.Totp.NewSecret();
+                store.Create(name!, GetOption(args, "--name"), ReadNewPassword(name!), secret);
+                store.Audit(Environment.UserName, "user_add", "OK", detail: name);
+                Console.WriteLine($"Kullanıcı eklendi: {name}");
+                if (secret is not null) ShowTotp(name!, secret);
+                else Console.WriteLine("UYARI: iki adımlı doğrulama yok; WEB_REQUIRE_2FA=true iken bu kullanıcı giriş yapamaz.");
+                return 0;
+            }
+            case "password":
+                store.SetPassword(name!, ReadNewPassword(name!));
+                store.Audit(Environment.UserName, "user_password", "OK", detail: name);
+                Console.WriteLine("Şifre değişti; açık oturumlar kapandı.");
+                return 0;
+            case "disable":
+            case "enable":
+                store.SetActive(name!, sub == "enable");
+                store.Audit(Environment.UserName, "user_" + sub, "OK", detail: name);
+                Console.WriteLine(sub == "enable" ? "Kullanıcı aktif." : "Kullanıcı pasif; açık oturumları kapandı.");
+                return 0;
+            case "unlock":
+                store.Unlock(name!);
+                Console.WriteLine("Kilit kaldırıldı.");
+                return 0;
+            case "reset-2fa":
+            {
+                var secret = Wolvox.Invoice.Core.Auth.Totp.NewSecret();
+                store.SetTotp(name!, secret);
+                store.Audit(Environment.UserName, "user_reset_2fa", "OK", detail: name);
+                Console.WriteLine("Yeni iki adımlı doğrulama anahtarı oluşturuldu; eskisi geçersiz.");
+                ShowTotp(name!, secret);
+                return 0;
+            }
+            default:
+                Console.Error.WriteLine($"Bilinmeyen alt komut: {sub}");
+                return 2;
+        }
+    }
+    catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+    {
+        Console.Error.WriteLine($"HATA: {ex.Message}");
+        return 1;
+    }
+}
+
+// Rastgele carilerin adı bozulup aranır: hedef cari ilk 5 sonuçta mı (kesin ya da öneri)? Cari adları yazdırılmaz.
+static async Task<int> SearchEval(WolvoxReadOnlyDb db, int n)
+{
+    var dir = new WolvoxDirectory(db);
+    var all = (await db.QueryAsync("SELECT CARIKODU FROM CARI WHERE COALESCE(SILINDI, 0) = 0 AND COALESCE(AKTIF, 1) = 1", null, async r =>
+    {
+        var l = new List<string>();
+        while (await r.ReadAsync()) l.Add(WolvoxReadOnlyDb.GetString(r, 0)?.Trim() ?? "");
+        return l;
+    })).Where(c => c.Length > 0).ToList();
+    var rnd = new Random(42);
+    var sample = all.OrderBy(_ => rnd.Next()).Take(n).ToList();
+    var variants = new (string Name, Func<string, string?> Make)[]
+    {
+        ("ad aynen (küçük harf, Türkçe karaktersiz)", s => Ascii(s.ToLowerInvariant())),
+        ("ilk iki kelime", s => string.Join(' ', Words(s).Take(2))),
+        ("bir harf hatası (≥5 harfli kelimede)", s => Typo(s, rnd)),
+        ("fazladan kelime", s => s + " Market"),
+        ("şirket eki açık yazılmış", s => Words(s).Any(w => w is "LTD" or "ŞTİ" or "STI") ? string.Join(' ', Words(s).Select(w => w switch { "LTD" => "Limited", "ŞTİ" or "STI" => "Şirketi", _ => w })) : null),
+    };
+    Console.WriteLine($"{sample.Count} rastgele cari (toplam {all.Count}); hedef cari ilk 5 sonuçta mı:");
+    foreach (var (name, make) in variants)
+    {
+        int tried = 0, top1 = 0, top5 = 0, suggested = 0, none = 0;
+        foreach (var code in sample)
+        {
+            var c = await dir.CustomerByCodeAsync(code);
+            if (c is null || c.Name.Length < 3 || make(c.Name) is not { Length: > 0 } q) continue;
+            tried++;
+            var hits = await dir.SearchCustomersAsync(q, 5);
+            if (hits.Count == 0) { none++; continue; }
+            if (hits[0].Suggested) suggested++;
+            if (hits[0].Entry.Id == c.Id) top1++;
+            if (hits.Any(h => h.Entry.Id == c.Id)) top5++;
+        }
+        Console.WriteLine($"  {name,-42} denenen {tried,4}  ilk sırada %{100.0 * top1 / Math.Max(1, tried),5:N1}  ilk 5'te %{100.0 * top5 / Math.Max(1, tried),5:N1}  (öneri modunda {suggested}, sonuçsuz {none})");
+    }
+    return 0;
+
+    static IEnumerable<string> Words(string s) => s.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(w => w.Trim('.', ','));
+    static string Ascii(string s) => s.Replace('ı', 'i').Replace('ş', 's').Replace('ğ', 'g').Replace('ü', 'u').Replace('ö', 'o').Replace('ç', 'c').Replace('İ', 'i');
+    static string? Typo(string s, Random rnd)
+    {
+        var words = s.Split(' ');
+        var idx = Enumerable.Range(0, words.Length).Where(i => words[i].Length >= 5).ToList();
+        if (idx.Count == 0) return null;
+        var i = idx[rnd.Next(idx.Count)];
+        var w = words[i].ToCharArray();
+        var p = rnd.Next(1, w.Length - 1);
+        w[p] = w[p] == 'A' ? 'E' : 'A';
+        words[i] = new string(w);
+        return string.Join(' ', words);
+    }
+}
+
+static string ReadHidden(string prompt)
+{
+    Console.Write(prompt);
+    var sb = new StringBuilder();
+    while (true)
+    {
+        var k = Console.ReadKey(intercept: true);
+        if (k.Key == ConsoleKey.Enter) break;
+        if (k.Key == ConsoleKey.Backspace) { if (sb.Length > 0) sb.Length--; continue; }
+        if (!char.IsControl(k.KeyChar)) sb.Append(k.KeyChar);
+    }
+    Console.WriteLine();
+    return sb.ToString();
 }
 
 static string? GetOption(string[] args, string name)

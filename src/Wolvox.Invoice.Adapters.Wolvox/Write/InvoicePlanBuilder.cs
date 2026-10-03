@@ -31,14 +31,15 @@ public static class InvoicePlanBuilder
         bool CurrencyTracking = true,   // false: dövizsiz fatura (DOVIZ_KULLAN=0, döviz alanları yazılmaz)
         string? CashName = null,        // kapalı fatura kasası (KASA_ADI)
         DateTime? RecordTime = null,    // kayıt anı (KAYIT_TARIHI); null = InvoiceTime (aynı gün fatura)
-        bool EBelge = false);           // e-Arşiv/e-Fatura kutusu işaretli (EFATURA_KULLAN=1) + e-belge yuvarlaması (16041)
+        bool EBelge = false,            // e-Arşiv/e-Fatura kutusu işaretli (EFATURA_KULLAN=1) + e-belge yuvarlaması (16041)
+        string DocumentCurrency = "TRY"); // e-belge para birimi → EFATURA_HESAP (TRY 1, USD 2; 16016 → PBE2026000000423)
 
     /// <summary>Satırın döviz karşılıkları (tek yerde hesaplanır; iki mod).</summary>
     private sealed record LineDvz(decimal Price, decimal Gross, decimal LineDisc, decimal InvDisc, decimal Net, decimal NetUnit, decimal Vat);
 
     public static WritePlan Build(Input input)
     {
-        var (req, calc, cust, stocks, settings, counter, kur, time, user, wantTracking, cashName, recordTime, eBelge) = input;
+        var (req, calc, cust, stocks, settings, counter, kur, time, user, wantTracking, cashName, recordTime, eBelge, documentCurrency) = input;
         var plan = new WritePlan();
         var timeSec = TruncateToSecond(time);
         var day = time.Date;
@@ -184,10 +185,10 @@ public static class InvoicePlanBuilder
             .Set("EFATURA_SENARYO", Scenario(req, cust))
             .Set("EFATURA_HBIRIMI_VERGINO", string.IsNullOrWhiteSpace(req.Invoice.SpendingUnitTaxNumber) ? null : req.Invoice.SpendingUnitTaxNumber.Trim())
             .Set("EFATURA_GONDTIPI", cust.EInvoiceSendType)
-            // EFATURA_HESAP: e-belge para birimi, 1 = TL, 2 = döviz (EDM'de USD olan tüm belgelerde 2). Entegrasyon yalnızca TL belge üretir.
-            .Set("EFATURA_HESAP", 1);
-        if (cust.EInvoiceAccount is { } acc && acc != 1)
-            plan.Warnings.Add($"Cari kartında e-belge döviz cinsinden (EFATURA_HESAP={acc}); entegrasyon TL belge yazar (EFATURA_HESAP=1).");
+            // EFATURA_HESAP: e-belge para birimi, 1 = TL, 2 = USD (EDM'de USD olan tüm belgelerde 2; 2025+ 337 belge)
+            .Set("EFATURA_HESAP", documentCurrency == "USD" ? 2 : 1);
+        if (cust.EInvoiceAccount == 2 && documentCurrency != "USD")
+            plan.Warnings.Add("Cari kartında e-belge para birimi USD; bu fatura TL belge olarak kesiliyor.");
         if (eBelge) f.Set("EFATURA_KULLAN", 1);         // ekrandaki e-Arşiv/e-Fatura kutusu (16039/16040)
         if (eRound) f.Set("YUVARLAMA_KULLAN", 1);
 

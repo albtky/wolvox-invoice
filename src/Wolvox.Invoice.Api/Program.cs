@@ -4,6 +4,7 @@ using System.Text.Json;
 using Wolvox.Invoice.Adapters.Wolvox;
 using Wolvox.Invoice.Adapters.Wolvox.Write;
 using Wolvox.Invoice.Api;
+using Wolvox.Invoice.Api.Web;
 using Wolvox.Invoice.Core.Config;
 using Wolvox.Invoice.Core.Customer;
 using Wolvox.Invoice.Core.Idempotency;
@@ -22,6 +23,9 @@ if (string.IsNullOrWhiteSpace(apiKey) || apiKey.Length < 24)
 
 var options = IntegrationOptions.FromEnv(env);
 var target = env.GetValueOrDefault("WOLVOX_API_TARGET", "test");
+var apiUrls = WebOptions.SplitUrls(env.GetValueOrDefault("API_URLS", "http://localhost:5080"));
+var web = WebOptions.FromEnv(env, root);
+web.Validate(apiUrls);   // web arayüzü açıksa: ayrı port, HTTPS (ya da localhost + vekil)
 var db = new WolvoxReadOnlyDb(WolvoxConnectionOptions.FromEnv(env, target));
 var storePath = Path.IsPathRooted(options.SubmissionDbPath) ? options.SubmissionDbPath : Path.Combine(root, options.SubmissionDbPath);
 var profilePath = Path.Combine(root, "config", "wolvox-default-zeros.json");
@@ -29,7 +33,7 @@ var profilePath = Path.Combine(root, "config", "wolvox-default-zeros.json");
 // Windows servisi olarak çalışırken içerik kökü exe klasörüdür (System32 değil)
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = args, ContentRootPath = AppContext.BaseDirectory });
 builder.Host.UseWindowsService(o => o.ServiceName = "WolvoxInvoiceApi");
-builder.WebHost.UseUrls(env.GetValueOrDefault("API_URLS", "http://localhost:5080"));
+builder.WebHost.UseUrls(string.Join(';', web.Enabled ? apiUrls.Concat(web.Urls) : apiUrls));
 builder.Logging.AddProvider(new FileLoggerProvider(
     Path.Combine(root, "logs"),
     int.TryParse(env.GetValueOrDefault("LOG_RETENTION_DAYS"), out var keepDays) ? keepDays : 30));
@@ -47,16 +51,20 @@ builder.Services.AddSingleton(_ => SubmissionStore.OpenFile(storePath));
 builder.Services.AddSingleton(_ => File.Exists(profilePath) ? DefaultValueProfile.Load(profilePath) : null!);
 builder.Services.AddSingleton(new ApiPaths(root));
 builder.Services.AddSingleton<InvoiceApiService>();
+if (web.Enabled) builder.AddWolvoxWeb(web, env, root);
 
 var app = builder.Build();
-app.Logger.LogInformation("WOLVOX API: hedef={Target} ({Db}), DRY_RUN={DryRun}, yazma izni={Write}, AUTO_INVOICE={Auto}",
-    target, db.Options, options.DryRun, options.AllowDirectDbWrite, options.AutoInvoice);
+app.Logger.LogInformation("WOLVOX API: hedef={Target} ({Db}), DRY_RUN={DryRun}, yazma izni={Write}, AUTO_INVOICE={Auto}, web={Web}",
+    target, db.Options, options.DryRun, options.AllowDirectDbWrite, options.AutoInvoice, web);
+
+// ---- Port ayrımı + web arayüzü ara katmanları (web kapalıyken yalnızca /api/* hizmet verir) ----
+app.UseWolvoxWeb(web);
 
 // ---- API anahtarı (X-Api-Key), sabit zamanlı karşılaştırma. /api/health anahtarsız ama ayrıntı vermez. ----
 var keyBytes = Encoding.UTF8.GetBytes(apiKey);
 app.Use(async (ctx, next) =>
 {
-    if (ctx.Request.Path.StartsWithSegments("/api/health")) { await next(); return; }
+    if (!ctx.Request.Path.StartsWithSegments("/api") || ctx.Request.Path.StartsWithSegments("/api/health")) { await next(); return; }
     var given = Encoding.UTF8.GetBytes(ctx.Request.Headers["X-Api-Key"].ToString());
     if (!CryptographicOperations.FixedTimeEquals(given, keyBytes))
     {
@@ -189,5 +197,7 @@ v1.MapGet("/stocks/search", async (string code, WolvoxReadOnlyDb wdb, Cancellati
         ? Results.Json(new { stock = new { s.Id, s.Code, s.Name, s.Unit, s.VatRate, s.Active } })
         : Results.NotFound(new { error_code = ErrorCodes.StockNotFound });
 });
+
+app.MapWolvoxWeb(web);
 
 app.Run();

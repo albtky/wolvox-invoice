@@ -77,9 +77,27 @@ API (`EInvoiceTypeCheck.CheckPublicInstitution`, plan kurulurken; fatura WOLVOX'
 
 `FATURAHR.BARKODU` = `STOK.BARKODU` (WEB 2025+ 3780 satır; ek barkodla seçilen 212 satırda WOLVOX o barkodu yazar, ör. 15949 "555"; 348 satırda ikisi de boş). API stok koduyla çalışır → ana barkod yazılır (16016/16015 `compare-golden` farksız). UBL satır notu `barkod|(Memo)|||` bu alandan. `scripts/discovery/line-barcode.sql`.
 
-### Belge para birimi (`EFATURA_HESAP`)
+### Dolar (USD) belge (2026-10-03)
 
-1 = TL belge, 2 = döviz (EDM'de USD olan tüm belgeler 2; 16016 → PBE2026000000423 USD). Plan her zaman 1 yazar (cari kartı 2 ise uyarı); `UblFromWolvox` 2'yi reddeder. `scripts/discovery/ebelge-currency-flag.sql`.
+`FATURA.EFATURA_HESAP`: 1 = TL belge, 2 = USD belge. WEB 2025+: e-Fatura 1195 TL / 329 USD, e-Arşiv 398 TL / 8 USD (`scripts/discovery/ebelge-currency-flag.sql`). USD belge yalnızca dolar ($) takipli faturada (`DOVIZ_KULLAN=1`, `DOVIZ_BIRIMI='$'`). WOLVOX'ta tutarlar yine TL (KPB) + $ karşılığı (DVZ); e-belge $ tutarlarla.
+
+UBL (5 e-Fatura: PBE2026000000396/398/399/404/423 ↔ 15924/15941/15942/15960/16016; 2 e-Arşiv: PBS2026000000106/062 ↔ 15815/15312 — yalnızca bilinçli farklar):
+- `DocumentCurrencyCode USD`, tüm tutarlar `currencyID="USD"`.
+- `PricingExchangeRate { SourceCurrencyCode USD, TargetCurrencyCode TRY, CalculationRate = FATURA_KUR $ satış }`: AccountingCustomerParty'den (ve varsa PaymentMeans'ten) sonra, TaxTotal'dan önce.
+- Satır: `LineExtension` = R2(`DVZ_TOPLAM_TUTAR`), KDV = `DVZ_KDVLI_TUTAR − DVZ_TOPLAM_TUTAR` (double, ham), `PriceAmount` = `DVZ_KDV_HARICFY` (3 hane; TL 9012.5 / 48.878 → 184.388).
+- Başlık `TaxSubtotal`: matrah = R2(`KDV_MATRAHI` / kur), KDV = `KDV_TUTARI` / kur (double, 15 hane: 28840 / 48.878 → 590.040509022464); `TaxTotal` = R2(Σ).
+- `LegalMonetaryTotal` = R2(`TOPLAM_ALT/ARA/GENEL_DVZ`).
+- `YAZI_ILE`: `ÜçbinBeşyüzkırk . USD Yirmidört . $` (tam kısım "USD", kuruş "$").
+- Doğrulanmadı, açık hata: USD + iskonto, USD + KAMU, USD + internet satışı, USD iade.
+
+**Kur:** USD belgelerin 313/337'sinde alış = satış ve çoğunlukla o anki `DOVIZ_HAREKET` kuru değil (15942: 49,7585 ↔ tablo 48,3195) → kullanıcı kuru elle giriyor. API `invoice.exchange_rate` verilirse alış = satış = kur (16016 `compare-golden`: `DOVIZ_ALIS`/`EFATURA_HESAP` eşleşti); verilmezse `DOVIZ_HAREKET`. **`DOVIZ_HAREKET` bazen eski kurla güncelleniyor** (2 Eylül'de 48,19 kaydından sonra 45,19/45,27 kaydı; WOLVOX TL faturalarda da bunu kullanmış, PBS2026000000123: 45,27) → web arayüzü kuru tarihiyle gösterir, düzeltilebilir. `scripts/discovery/usd-invoices.sql`, `usd-earsiv.sql`.
+
+### YAZI_ILE kuruşu ve diğer UBL düzeltmeleri (2026-10-03)
+
+- **Kuruş/sent kesilir, yuvarlanmaz** (TL'de de): 965125,3056 → "… . ₺ Otuz . Kr" (PBB2026000000022; ödenecek 965125.31), 70000,0999 → "Dokuz" (PBE2026000000383), 1409,898 → "Seksendokuz" (PBE2026000000339). Eski kod yuvarlıyordu (hata; üçüncü ondalığı ≥ 5 olan faturalarda yanlış not). `scripts/discovery/amount-words-fraction.sql`.
+- Birimi boş satır → `unitCode C62` (PBB2026000000022 14 satır, PBE2026000000339).
+- `ACIKLAMA` notu: baştaki boşluk korunur, sondaki silinir ("ACIKLAMA: MSI MB …"; "EPSON 103 " → "EPSON 103"). Satır notundaki barkod kırpılmaz ("SSDDİSK |(Memo)|||").
+- Tutar bazlı fatura (cari) iskontosu (`ISK_TUTAR_CARI`, oransız; 15873 → PBE2026000000383) satırlara dağıtılınca WOLVOX iskontoyu yuvarlamadan yazıyor → doğrulanmadı, açık hata (API yalnızca yüzde iskonto üretir).
 
 ### Taslak yükleme + WOLVOX'a geri yazım (2026-10-01, uçtan uca çalıştı)
 
@@ -98,9 +116,16 @@ Taslak durum değerleri (`SUCCEED`, `-100`) WOLVOX'un WEB taslak gönderiminden;
 
 **API-EDM-0001 (16044, internet satışı):** WOLVOX'a yazım temiz (280/280); EDM numaralı yüklemeyi **reddetti**: "iletilen belge tarihine uygun belge no üretilemedi, EDM portalde Tanımlar → Fatura Seri No menüsünden **İnternet Satış faturası için yeni seri** tanımlamalısınız". EDM'de kayıt oluşmadı (UUID 1756E0EF… bulunamadı). Kullanıcı EDM'de internet satışı serisi **PDE**'yi tanımladı (2026-10-02) → `POST /api/v1/invoices/API-EDM-0001/e-invoice/retry`: EDM'de UUID yok → aynı UUID ile yüklendi → **PDE2026000000001**, WOLVOX 16044'e geri yazıldı (`FATURA_NO`/`EFATURA_FATURANO` PDE…001, `FATURA_NO_ERP` PBA000002640, CARIHR/STOKHR `EVRAK_NO`), durum `COMPLETED`. EDM PDF'inde Belge No, Web Sitesi, "Elektronik Olarak iletilmiştir" ve İade Detayları doğru. Yeniden deneme yolu artık `WriteGuard`'ı EDM'ye gitmeden önce doğruluyor (`WRITE_NOT_ALLOWED` 409).
 
-### Gerçek gönderim (GİB'e iletme) — AÇIK
+### Gerçek gönderim (GİB'e iletme)
 
-Kodda yok. Geçmiş veride WOLVOX production gönderimleri `PROCESSING`/`25`; WEB (`TASLAK_DURUMU=1`) gönderimleri taslak (`SUCCEED`/`-100`, numaralı). WSDL'de `SendInvoice` (SENDER/RECEIVER/INVOICE[]), `ArchiveInvoice` (ARCHIVE), `SetArchiveInvoice` var; e-Arşiv'in hangi işlemle ve yüklenmiş taslağın UUID ile gönderilip gönderilemeyeceği dokümanda yok → **EDM teknik desteğine sorulacak**. Gerçek gönderim testi gerçek resmi belge üretir; kullanıcı kararı olmadan yapılmaz.
+**Kullanıcı kararı (2026-10-02):** entegrasyon numaralı **taslak** yükler (`LoadInvoice`, `GENERATEINVOICEIDONLOAD=true`) ve numarayı WOLVOX'a geri yazar; GİB'e gönderimi kullanıcı **EDM portalından "Gönder"** ile yapar. `SendInvoice` şimdilik gerekmiyor; EDM teknik desteği sorusu engel değil (otomatik gönderim istenirse yeniden açılır).
+
+Dikkat:
+- Numara taslak yüklenirken WOLVOX'a yazılır (`EFATURA_DURUM=2`). Portalda taslak **gönderilmeden silinirse** WOLVOX'ta numaralı ama GİB'e gitmemiş fatura kalır → elle düzeltilir. Gönderilmemiş taslakları izlemek için salt okunur bir durum sorgusu önerildi.
+- WEB'den yüklenen **test taslakları portaldan gönderilmez, silinir** (TEST_CARI'ye gerçek e-Arşiv olur).
+- Taslaklar bekletilmeden gönderilmeli (EDM seri/tarih sırası).
+
+Eski not: SendInvoice kodda yok. Geçmiş veride WOLVOX production gönderimleri `PROCESSING`/`25`; WEB (`TASLAK_DURUMU=1`) gönderimleri taslak (`SUCCEED`/`-100`, numaralı). WSDL'de `SendInvoice` (SENDER/RECEIVER/INVOICE[]), `ArchiveInvoice` (ARCHIVE), `SetArchiveInvoice` var; e-Arşiv'in hangi işlemle ve yüklenmiş taslağın UUID ile gönderilip gönderilemeyeceği dokümanda yok → **EDM teknik desteğine sorulacak**. Gerçek gönderim testi gerçek resmi belge üretir; kullanıcı kararı olmadan yapılmaz.
 
 ### İade faturası UBL (2026-10-02)
 

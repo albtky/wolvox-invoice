@@ -91,6 +91,16 @@ public sealed partial class InvoiceValidator
                 Add("invoice.discount_rate", "fatura iskontosu ile satır iskontosu birlikte kullanılamaz (WOLVOX'taki uygulama sırası doğrulanmadı)");
             if (h.Scenario is not null && h.Scenario is not ("TEMEL" or "TICARI"))
                 Add("invoice.scenario", "TEMEL veya TICARI olmalı");
+            if (h.DocumentCurrency is not null && h.DocumentCurrency is not ("TRY" or "USD"))
+                Add("invoice.document_currency", "TRY veya USD olmalı");
+            if (h.DocumentCurrency == "USD" && h.CurrencyTracking == false)
+                Add("invoice.document_currency", "USD belge dövizsiz (currency_tracking:false) faturada kesilemez");
+            if (h.DocumentCurrency == "USD" && h.Type == "PURCHASE_RETURN")
+                Add("invoice.document_currency", "USD iade faturası doğrulanmadı");
+            if (h.DocumentCurrency == "USD" && h.InternetSale is not null)
+                Add("invoice.document_currency", "USD internet satışı doğrulanmadı");
+            if (h.ExchangeRate is { } fx && (fx <= 0 || fx >= 10000 || fx.Scale > 4 && decimal.Round(fx, 4) != fx))
+                Add("invoice.exchange_rate", "0'dan büyük, en fazla 4 ondalık olmalı");
             if (h.InternetSale is { } s) ValidateInternetSale(s, h.InvoiceDate ?? _today(), Add);
             if (!string.IsNullOrWhiteSpace(h.SpendingUnitTaxNumber)
                 && !TaxIdValidator.IsValidVkn(h.SpendingUnitTaxNumber) && !TaxIdValidator.IsValidTckn(h.SpendingUnitTaxNumber))

@@ -25,11 +25,15 @@ Kaynak sistemlerden (web sitesi, sipariş sistemi vb.) gelen faturaları doğrul
 
 Ayrıntı: [docs/api.md](docs/api.md) (uç noktalar, hata kodları, internet satışı alanları, PHP örneği).
 
+**Web arayüzü (4 adımda kolay fatura):** giriş + iki adımlı doğrulama, cari → ürünler → fatura bilgileri → kontrol ve kes; serbest mesajdan yapay zekâ ile doldurma (kesmeden önce kullanıcı onaylar). Ayrıntı ve kurulum: [docs/web-ui.md](docs/web-ui.md).
+
 ## Desteklenen fatura özellikleri
 
 Satış faturası · çok satır · KDV %0/1/10/20 · kuruşlu tutar ve ondalıklı miktar · satır iskontosu **veya** fatura yüzde iskontosu · dolar takipli ya da dövizsiz · fatura notu · kapalı fatura (kasa tahsilatı) · geriye tarihli fatura (en fazla 7 gün) · e-Fatura senaryosu (temel/ticari) · **e-Arşiv / e-Fatura** (sayaç cariye göre, WOLVOX e-belge yuvarlaması) · **internet satışı** (web adresi, ödeme, kargo) · **alıştan iade** · **KAMU faturası** (harcama birimi = carinin VKN'si) · barkodlu stok (satır barkodu) · cari mükellefiyet kontrolü (GİB listesi).
 
-Henüz yok: EDM'ye gerçek (GİB'e) gönderim, satıştan iade, harcama birimi carisinden farklı KAMU faturası, banka/POS tahsilatı, döviz cinsinden belge, cari/stok otomatik oluşturma, e-belge durum takibi.
+GİB'e gönderim: entegrasyon numaralı taslağı EDM'ye yükler, gönderim EDM portalından yapılır.
+
+Henüz yok: otomatik GİB gönderimi (`SendInvoice`), satıştan iade, harcama birimi carisinden farklı KAMU faturası, banka/POS tahsilatı, döviz cinsinden belge, cari/stok otomatik oluşturma, e-belge durum takibi.
 
 ## Geliştirici için hızlı başlangıç
 

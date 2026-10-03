@@ -1,0 +1,145 @@
+using Wolvox.Invoice.Core.Text;
+
+namespace Wolvox.Invoice.Adapters.Wolvox;
+
+/// <summary>
+/// Web arayüzü için cari ve stok listesi (salt okunur). Aktif kartlar bellekte önbelleklenir (varsayılan 5 dk);
+/// arama Türkçe harf duyarsız. Sonuçlar yalnızca aday: faturaya giden seçim kullanıcının seçtiği kod ile yapılır.
+/// </summary>
+public sealed class WolvoxDirectory(WolvoxReadOnlyDb db, TimeSpan? ttl = null)
+{
+    public sealed record CustomerEntry(long Id, string Code, string Name, string? TaxNumber, string? TcNumber, string? City,
+        int? EInvoiceUsage, bool PublicInstitution,
+        string? CurrencySymbol = null,   // CARI.DOVIZ_BIRIMI, yalnızca DOVIZ_KULLAN=1 ise (ör. "$")
+        int? EInvoiceAccount = null)     // CARI.EFATURA_HESAP: 2 = varsayılan USD belge
+    {
+        internal string Key { get; init; } = "";
+    }
+
+    public sealed record StockEntry(long Id, string Code, string Name, string? Barcode, string? Unit, decimal? VatRate)
+    {
+        internal string Key { get; init; } = "";
+    }
+
+    /// <param name="Suggested">Kesin eşleşme yoktu; benzerlik önerisi ("Bunu mu demek istediniz?") — asla otomatik seçilmez.</param>
+    public sealed record Hit<T>(T Entry, int Score, bool Exact, bool Suggested = false);
+
+    /// <summary>Kesin arama boşsa benzer adlar (puan ≥ eşik, en yüksek önce).</summary>
+    private static List<Hit<T>> Suggest<T>(IEnumerable<T> all, Func<T, string> key, string[] tokens, int limit) =>
+        all.Select(e => (Entry: e, Score: TurkishSearch.SimilarityScore(tokens, key(e))))
+            .Where(x => x.Score >= TurkishSearch.SuggestionThreshold)
+            .OrderByDescending(x => x.Score).ThenBy(x => key(x.Entry), StringComparer.Ordinal)
+            .Take(limit)
+            .Select(x => new Hit<T>(x.Entry, (int)Math.Round(x.Score * 100), false, Suggested: true))
+            .ToList();
+
+    private readonly TimeSpan _ttl = ttl ?? TimeSpan.FromMinutes(5);
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private (DateTime At, List<CustomerEntry> Items)? _customers;
+    private (DateTime At, List<StockEntry> Items)? _stocks;
+
+    public async Task<IReadOnlyList<Hit<CustomerEntry>>> SearchCustomersAsync(string? query, int limit, CancellationToken ct = default)
+    {
+        var tokens = TurkishSearch.Tokens(query);
+        if (tokens.Length == 0) return [];
+        var all = await CustomersAsync(ct);
+        var hits = all
+            .Select(c =>
+            {
+                var exact = TurkishSearch.ExactKey(query!, c.Code) || TurkishSearch.ExactKey(query!, c.TaxNumber) || TurkishSearch.ExactKey(query!, c.TcNumber);
+                return new Hit<CustomerEntry>(c, exact ? 1000 : TurkishSearch.NameScore(tokens, c.Key), exact);
+            })
+            .Where(h => h.Score > 0)
+            .OrderByDescending(h => h.Score).ThenBy(h => h.Entry.Name, StringComparer.Ordinal)
+            .Take(limit).ToList();
+        // Rakamdan ibaret aramada (VKN/TCKN/kod) benzerlik önerisi yapılmaz
+        return hits.Count > 0 || tokens.All(t => t.All(char.IsDigit)) ? hits : Suggest(all, c => c.Key, tokens, Math.Min(limit, 5));
+    }
+
+    public async Task<IReadOnlyList<Hit<StockEntry>>> SearchStocksAsync(string? query, int limit, CancellationToken ct = default)
+    {
+        var tokens = TurkishSearch.Tokens(query);
+        if (tokens.Length == 0) return [];
+        var all = await StocksAsync(ct);
+        var hits = all
+            .Select(s =>
+            {
+                var exact = TurkishSearch.ExactKey(query!, s.Code) || TurkishSearch.ExactKey(query!, s.Barcode);
+                return new Hit<StockEntry>(s, exact ? 1000 : TurkishSearch.NameScore(tokens, s.Key), exact);
+            })
+            .Where(h => h.Score > 0)
+            .OrderByDescending(h => h.Score).ThenBy(h => h.Entry.Name, StringComparer.Ordinal)
+            .Take(limit).ToList();
+        return hits.Count > 0 || tokens.All(t => t.All(char.IsDigit)) ? hits : Suggest(all, s => s.Key, tokens, Math.Min(limit, 5));
+    }
+
+    public async Task<CustomerEntry?> CustomerByCodeAsync(string code, CancellationToken ct = default) =>
+        (await CustomersAsync(ct)).FirstOrDefault(c => c.Code == code.Trim());
+
+    public async Task<StockEntry?> StockByCodeAsync(string code, CancellationToken ct = default) =>
+        (await StocksAsync(ct)).FirstOrDefault(s => s.Code == code.Trim());
+
+    private async Task<List<CustomerEntry>> CustomersAsync(CancellationToken ct)
+    {
+        if (_customers is { } c && DateTime.UtcNow - c.At < _ttl) return c.Items;
+        await _gate.WaitAsync(ct);
+        try
+        {
+            if (_customers is { } c2 && DateTime.UtcNow - c2.At < _ttl) return c2.Items;
+            var items = await db.QueryAsync("""
+                SELECT BLKODU, CARIKODU, TICARI_UNVANI, ADI, SOYADI, VERGI_NO, TC_KIMLIK_NO, ILI_1, EFATURA_KULLAN, KAMU_KURUMU,
+                       DOVIZ_KULLAN, DOVIZ_BIRIMI, EFATURA_HESAP
+                FROM CARI WHERE COALESCE(SILINDI, 0) = 0 AND COALESCE(AKTIF, 1) = 1
+                """, null, async r =>
+            {
+                var list = new List<CustomerEntry>();
+                while (await r.ReadAsync(ct))
+                {
+                    var unvan = WolvoxReadOnlyDb.GetString(r, 2)?.Trim();
+                    var adSoyad = string.Join(' ', new[] { WolvoxReadOnlyDb.GetString(r, 3), WolvoxReadOnlyDb.GetString(r, 4) }
+                        .Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s!.Trim()));
+                    var name = !string.IsNullOrWhiteSpace(unvan) ? unvan : adSoyad;
+                    list.Add(new CustomerEntry(r.GetInt64(0), WolvoxReadOnlyDb.GetString(r, 1)?.Trim() ?? "", name,
+                        Blank(WolvoxReadOnlyDb.GetString(r, 5)), Blank(WolvoxReadOnlyDb.GetString(r, 6)), Blank(WolvoxReadOnlyDb.GetString(r, 7)),
+                        WolvoxReadOnlyDb.GetInt(r, 8), WolvoxReadOnlyDb.GetInt(r, 9) == 1,
+                        WolvoxReadOnlyDb.GetInt(r, 10) == 1 ? Blank(WolvoxReadOnlyDb.GetString(r, 11)) : null,
+                        WolvoxReadOnlyDb.GetInt(r, 12)) { Key = TurkishSearch.Normalize(name) });
+                }
+                return list;
+            }, ct);
+            _customers = (DateTime.UtcNow, items);
+            return items;
+        }
+        finally { _gate.Release(); }
+    }
+
+    private async Task<List<StockEntry>> StocksAsync(CancellationToken ct)
+    {
+        if (_stocks is { } s && DateTime.UtcNow - s.At < _ttl) return s.Items;
+        await _gate.WaitAsync(ct);
+        try
+        {
+            if (_stocks is { } s2 && DateTime.UtcNow - s2.At < _ttl) return s2.Items;
+            var items = await db.QueryAsync("""
+                SELECT BLKODU, STOKKODU, STOK_ADI, BARKODU, BIRIMI, KDV_ORANI
+                FROM STOK WHERE COALESCE(AKTIF, 1) = 1
+                """, null, async r =>
+            {
+                var list = new List<StockEntry>();
+                while (await r.ReadAsync(ct))
+                {
+                    var name = WolvoxReadOnlyDb.GetString(r, 2)?.Trim() ?? "";
+                    list.Add(new StockEntry(r.GetInt64(0), WolvoxReadOnlyDb.GetString(r, 1)?.Trim() ?? "", name,
+                        Blank(WolvoxReadOnlyDb.GetString(r, 3)), Blank(WolvoxReadOnlyDb.GetString(r, 4)), WolvoxReadOnlyDb.GetDecimalFromDouble(r, 5))
+                        { Key = TurkishSearch.Normalize(name) });
+                }
+                return list;
+            }, ct);
+            _stocks = (DateTime.UtcNow, items);
+            return items;
+        }
+        finally { _gate.Release(); }
+    }
+
+    private static string? Blank(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
+}
