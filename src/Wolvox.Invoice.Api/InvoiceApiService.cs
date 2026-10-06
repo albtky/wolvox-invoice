@@ -71,6 +71,10 @@ public sealed class InvoiceApiService(
 
     public SubmissionRecord? Get(string externalId) => store.Get(externalId);
 
+    /// <summary>WOLVOX'a yazılmış kayıtlar (önekle; web arayüzü listesi). Yalnızca okuma.</summary>
+    public IReadOnlyList<(SubmissionRecord Record, string? RequestJson)> ListWritten(string prefix, DateTimeOffset from, DateTimeOffset to, int limit) =>
+        store.ListWritten(prefix, from, to, limit);
+
     public sealed record Preview(InvoiceResponse Response, decimal? GrandTotal, DvzSummary? Dvz = null);
 
     /// <summary>Döviz takipli faturada planın döviz karşılıkları (USD belgede e-belgeye giden tutarlar bunlar).</summary>
@@ -164,8 +168,10 @@ public sealed class InvoiceApiService(
     /// <summary>
     /// Onay: istek yeniden doğrulanır/eşleştirilir (ana veri değişmiş olabilir), plan kurulur.
     /// DRY_RUN veya yazma izni kapalıysa yalnızca plan döner ve kayıt onay bekler durumda kalır.
+    /// <paramref name="uploadEInvoice"/> false: e-belge WOLVOX'a yazılır ama EDM'ye yüklenmez (kullanıcı WOLVOX'tan gönderir);
+    /// kayıt CREATED kalır, UUID ayrılmadığı için e-invoice/retry de yüklemez.
     /// </summary>
-    public async Task<InvoiceResponse> ApproveAsync(string externalId, CancellationToken ct)
+    public async Task<InvoiceResponse> ApproveAsync(string externalId, CancellationToken ct, bool uploadEInvoice = true)
     {
         await _writeLock.WaitAsync(ct);
         try
@@ -233,7 +239,7 @@ public sealed class InvoiceApiService(
                 };
             }
 
-            WriteGuard.Ensure(options, env, db.Options);
+            WriteGuard.Ensure(options, env, db.Options, productionCapable: true);   // production yalnızca WOLVOX_ALLOW_PRODUCTION_WRITE ile
             if (profile is null) throw new InvalidOperationException("config/wolvox-default-zeros.json yüklenemedi; yazma yapılmaz.");
             if (!store.TryTransition(externalId, InvoiceStatus.SendingToWolvox, InvoiceStatus.ApprovalRequired, InvoiceStatus.Ready))
                 return new InvoiceResponse { ExternalId = externalId, ErrorCode = ErrorCodes.RevisionNotAllowed, Errors = { "Durum değişti; onay iptal." } };
@@ -263,7 +269,9 @@ public sealed class InvoiceApiService(
                 externalId, outcome.Execution.InvoiceId, outcome.Execution.InvoiceNo);
 
             // e-belge: EDM'ye taslak + WOLVOX'a geri yazım (WOLVOX_EBELGE=true ve EDM_SEND_ENABLED=true ise)
-            var (status, eInvoice, eWarnings) = await EInvoiceStepAsync(externalId, check.RequestId, request, outcome.Execution.InvoiceId, ct);
+            var (status, eInvoice, eWarnings) = uploadEInvoice
+                ? await EInvoiceStepAsync(externalId, check.RequestId, request, outcome.Execution.InvoiceId, ct)
+                : SkippedEInvoice(externalId, check.RequestId);
 
             return new InvoiceResponse
             {
@@ -282,6 +290,16 @@ public sealed class InvoiceApiService(
         {
             _writeLock.Release();
         }
+    }
+
+    /// <summary>Kullanıcı EDM'ye yüklemeyi kapattı: e-belge WOLVOX'ta "gönderilecek" durumda kalır.</summary>
+    private (InvoiceStatus, object?, List<string>) SkippedEInvoice(string externalId, string requestId)
+    {
+        var warnings = new List<string>();
+        if (!options.EBelge) return (InvoiceStatus.Created, null, warnings);
+        store.Audit(requestId, externalId, "edm", "SKIPPED_BY_USER");
+        warnings.Add("EDM'ye taslak yüklenmedi (kullanıcı seçimi). e-belge WOLVOX'ta gönderilecek durumda; WOLVOX'un e-belge gönderim ekranından gönderin.");
+        return (InvoiceStatus.Created, null, warnings);
     }
 
     /// <summary>
@@ -359,7 +377,7 @@ public sealed class InvoiceApiService(
                 return new InvoiceResponse { ExternalId = externalId, Status = rec.Status, ErrorCode = "EDM_DISABLED", Errors = { "EDM_SEND_ENABLED=false." } };
             var uuid = Guid.Parse(rec.EdmUuid);
             // Numara gelirse WOLVOX'a geri yazılacak: yazma izinleri EDM'ye gitmeden önce doğrulanır
-            try { WriteGuard.Ensure(options, env, db.Options); }
+            try { WriteGuard.Ensure(options, env, db.Options, productionCapable: true); }
             catch (InvalidOperationException ex)
             {
                 return new InvoiceResponse { ExternalId = externalId, Status = rec.Status, ErrorCode = "WRITE_NOT_ALLOWED", Errors = { ex.Message } };

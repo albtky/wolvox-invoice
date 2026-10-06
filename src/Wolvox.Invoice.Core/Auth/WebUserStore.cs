@@ -171,6 +171,38 @@ public sealed partial class WebUserStore : IDisposable
         }
     }
 
+    /// <summary>
+    /// Her kayıt için verilen sonuçlardan birini taşıyan en son denetim satırı (ör. faturayı kim, ne zaman kesti).
+    /// </summary>
+    public IReadOnlyDictionary<string, WebAuditEntry> LatestByExternalId(string action, IReadOnlyCollection<string> externalIds, IReadOnlyCollection<string> results)
+    {
+        var map = new Dictionary<string, WebAuditEntry>(StringComparer.Ordinal);
+        if (externalIds.Count == 0 || results.Count == 0) return map;
+        lock (_gate)
+        {
+            foreach (var chunk in externalIds.Distinct().Chunk(400))
+            {
+                using var cmd = _conn.CreateCommand();
+                var ids = chunk.Select((_, i) => "$e" + i).ToArray();
+                var res = results.Select((_, i) => "$r" + i).ToArray();
+                cmd.CommandText = $"""
+                    SELECT ts, username, action, result, external_id, detail FROM web_audit
+                    WHERE action = $a AND external_id IN ({string.Join(", ", ids)}) AND result IN ({string.Join(", ", res)})
+                    ORDER BY id
+                    """;
+                cmd.Parameters.AddWithValue("$a", action);
+                for (var i = 0; i < chunk.Length; i++) cmd.Parameters.AddWithValue(ids[i], chunk[i]);
+                var k = 0;
+                foreach (var r in results) cmd.Parameters.AddWithValue(res[k++], r);
+                using var rd = cmd.ExecuteReader();
+                while (rd.Read())   // artan id: sonuncusu kalır
+                    map[rd.GetString(4)] = new WebAuditEntry(DateTimeOffset.Parse(rd.GetString(0)), rd.IsDBNull(1) ? null : rd.GetString(1),
+                        rd.GetString(2), rd.GetString(3), rd.GetString(4), rd.IsDBNull(5) ? null : rd.GetString(5));
+            }
+        }
+        return map;
+    }
+
     // ---- iç ----
 
     /// <summary>Her güvenlik değişikliğinde damga yenilenir: açık oturumlar bir sonraki istekte düşer.</summary>

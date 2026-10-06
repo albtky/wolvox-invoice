@@ -6,6 +6,35 @@ namespace Wolvox.Invoice.Adapters.Wolvox.Write;
 /// <summary>Plan için gereken ayar, sayaç, kur ve ana veri detaylarını READ ONLY transaction ile okur.</summary>
 public sealed class WolvoxWriteContextReader(WolvoxReadOnlyDb db)
 {
+    /// <summary>
+    /// Faturanın WOLVOX'taki şu anki numarası ve e-belge durumu (EFATURA_DURUM 1 gönderilecek, 2 gönderildi).
+    /// Gönderilince EFATURA_GUID = ETTN, EFATURA_FATURANO = GİB no (16039).
+    /// </summary>
+    public sealed record InvoiceState(string? InvoiceNo, int? EInvoiceStatus, string? EInvoiceGuid = null, string? EInvoiceNo = null);
+
+    /// <summary>
+    /// Verilen faturaların WOLVOX'taki güncel hali (listede olmayan = WOLVOX'ta silinmiş). Fatura WOLVOX'tan gönderilince
+    /// FATURA_NO EDM numarasına döner (16039), entegrasyon deposu bunu bilmez.
+    /// </summary>
+    public async Task<Dictionary<long, InvoiceState>> ReadInvoiceStatesAsync(IReadOnlyCollection<long> ids, CancellationToken ct = default)
+    {
+        var map = new Dictionary<long, InvoiceState>();
+        foreach (var chunk in ids.Distinct().Chunk(200))
+        {
+            var names = chunk.Select((_, i) => "@b" + i).ToArray();
+            await db.QueryAsync(
+                $"SELECT BLKODU, FATURA_NO, EFATURA_DURUM, EFATURA_GUID, EFATURA_FATURANO FROM FATURA WHERE BLKODU IN ({string.Join(", ", names)})",
+                p => { for (var i = 0; i < chunk.Length; i++) p.Add(names[i], chunk[i]); },
+                async r =>
+                {
+                    while (await r.ReadAsync(ct))
+                        map[Convert.ToInt64(r.GetValue(0))] = new InvoiceState(GetString(r, 1), GetInt(r, 2), GetString(r, 3), GetString(r, 4));
+                    return 0;
+                }, ct);
+        }
+        return map;
+    }
+
     public async Task<WolvoxSettings> ReadSettingsAsync(CancellationToken ct = default)
     {
         var s = await db.QueryAsync("""
@@ -55,6 +84,34 @@ public sealed class WolvoxWriteContextReader(WolvoxReadOnlyDb db)
             return new ExchangeRate(GetString(r, 0) ?? symbol,
                 GetDecimalFromDouble(r, 1) ?? 0, GetDecimalFromDouble(r, 2) ?? 0, r.GetDateTime(3));
         }, ct);
+
+    /// <summary>
+    /// Kur geçmişi (en yeni önce, TARIHI &lt;= an) ve ileri tarihli kayıtlar. Kur denetimi için: WOLVOX döviz kartındaki eski
+    /// kuru fatura kaydında DOVIZ_HAREKET'e yeniden yazıyor (production 2026-10: 49,02'den sonra 45,2714; 2027 tarihli kayıtlar).
+    /// </summary>
+    public async Task<(List<ExchangeRate> History, int FutureCount, DateTime? FirstFuture)> ReadRateHistoryAsync(
+        string symbol, DateTime at, int take = 30, CancellationToken ct = default)
+    {
+        var history = await db.QueryAsync($"""
+            SELECT FIRST {take} DOVIZ_BIRIMI, ALIS_FIYATI, SATIS_FIYATI, TARIHI
+            FROM DOVIZ_HAREKET WHERE DOVIZ_BIRIMI = @s AND TARIHI <= @t
+            ORDER BY TARIHI DESC, BLKODU DESC
+            """, p => { p.Add("@s", symbol); p.Add("@t", at); }, async r =>
+        {
+            var list = new List<ExchangeRate>();
+            while (await r.ReadAsync(ct))
+                list.Add(new ExchangeRate(GetString(r, 0) ?? symbol, GetDecimalFromDouble(r, 1) ?? 0, GetDecimalFromDouble(r, 2) ?? 0, r.GetDateTime(3)));
+            return list;
+        }, ct);
+        var (count, first) = await db.QueryAsync(
+            "SELECT COUNT(*), MIN(TARIHI) FROM DOVIZ_HAREKET WHERE DOVIZ_BIRIMI = @s AND TARIHI > @t",
+            p => { p.Add("@s", symbol); p.Add("@t", at); }, async r =>
+            {
+                if (!await r.ReadAsync(ct)) return (0, (DateTime?)null);
+                return (GetInt(r, 0) ?? 0, r.IsDBNull(1) ? (DateTime?)null : r.GetDateTime(1));
+            }, ct);
+        return (history, count, first);
+    }
 
     /// <summary>Döviz kartındaki semboller (DOVIZ.DOVIZ_SIMGESI, BLKODU sırasıyla): e-belge DVZ_KUR notu için.</summary>
     public Task<List<string>> ReadCurrencySymbolsAsync(CancellationToken ct = default) =>

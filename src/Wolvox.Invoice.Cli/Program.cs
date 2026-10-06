@@ -446,7 +446,8 @@ static async Task<int> GoldenRequest(long id, WolvoxReadOnlyDb db, string envPat
             ReturnOf = returnOf,
             // USD belge (16016) ve elle girilen kur (alış = satış; USD belgelerin 313/337'si)
             DocumentCurrency = D(h.GetValueOrDefault("EFATURA_HESAP")) == 2 ? "USD" : null,
-            ExchangeRate = g.Tables.GetValueOrDefault("FATURA_KUR")?.FirstOrDefault() is { } kur && D(kur["DOVIZ_ALIS"]) == D(kur["DOVIZ_SATIS"])
+            // Kur kaydı 0/0 olabilir (dövizsiz fatura; production 16036) → elle kur sayılmaz
+            ExchangeRate = g.Tables.GetValueOrDefault("FATURA_KUR")?.FirstOrDefault() is { } kur && D(kur["DOVIZ_SATIS"]) > 0 && D(kur["DOVIZ_ALIS"]) == D(kur["DOVIZ_SATIS"])
                 ? R(D(kur["DOVIZ_SATIS"])) : null,
             Description = (h.GetValueOrDefault("ACIKLAMA_2") as string)?.Trim(),
             Closed = g.Tables["CARIHR"].Any(r => (r["ENTEGRASYON"] as string)?.StartsWith("FTK_") == true),

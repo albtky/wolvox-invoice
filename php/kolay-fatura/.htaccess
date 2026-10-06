@@ -1,0 +1,3 @@
+# Uygulama klasörü (src, .env, data) web'den asla açılmaz. Bu klasör zaten web kökünün dışında olmalı;
+# bu dosya yanlışlıkla web köküne yüklenirse diye ikinci bir kilit.
+Require all denied

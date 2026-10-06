@@ -26,6 +26,8 @@ var target = env.GetValueOrDefault("WOLVOX_API_TARGET", "test");
 var apiUrls = WebOptions.SplitUrls(env.GetValueOrDefault("API_URLS", "http://localhost:5080"));
 var web = WebOptions.FromEnv(env, root);
 web.Validate(apiUrls);   // web arayüzü açıksa: ayrı port, HTTPS (ya da localhost + vekil)
+var gateway = GatewayOptions.FromEnv(env);
+gateway.Validate(apiUrls, web, apiKey);   // PHP geçidi açıksa: ayrı port, ayrı anahtar, dışarıya HTTPS + IP listesi
 var db = new WolvoxReadOnlyDb(WolvoxConnectionOptions.FromEnv(env, target));
 var storePath = Path.IsPathRooted(options.SubmissionDbPath) ? options.SubmissionDbPath : Path.Combine(root, options.SubmissionDbPath);
 var profilePath = Path.Combine(root, "config", "wolvox-default-zeros.json");
@@ -33,7 +35,9 @@ var profilePath = Path.Combine(root, "config", "wolvox-default-zeros.json");
 // Windows servisi olarak çalışırken içerik kökü exe klasörüdür (System32 değil)
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = args, ContentRootPath = AppContext.BaseDirectory });
 builder.Host.UseWindowsService(o => o.ServiceName = "WolvoxInvoiceApi");
-builder.WebHost.UseUrls(string.Join(';', web.Enabled ? apiUrls.Concat(web.Urls) : apiUrls));
+builder.WebHost.UseUrls(string.Join(';', apiUrls
+    .Concat(web.Enabled ? web.Urls : Array.Empty<string>())
+    .Concat(gateway.Enabled ? gateway.Urls : Array.Empty<string>())));
 builder.Logging.AddProvider(new FileLoggerProvider(
     Path.Combine(root, "logs"),
     int.TryParse(env.GetValueOrDefault("LOG_RETENTION_DAYS"), out var keepDays) ? keepDays : 30));
@@ -51,14 +55,18 @@ builder.Services.AddSingleton(_ => SubmissionStore.OpenFile(storePath));
 builder.Services.AddSingleton(_ => File.Exists(profilePath) ? DefaultValueProfile.Load(profilePath) : null!);
 builder.Services.AddSingleton(new ApiPaths(root));
 builder.Services.AddSingleton<InvoiceApiService>();
-if (web.Enabled) builder.AddWolvoxWeb(web, env, root);
+if (web.Enabled || gateway.Enabled) builder.AddWolvoxWeb(web, gateway, env, root);
 
 var app = builder.Build();
-app.Logger.LogInformation("WOLVOX API: hedef={Target} ({Db}), DRY_RUN={DryRun}, yazma izni={Write}, AUTO_INVOICE={Auto}, web={Web}",
-    target, db.Options, options.DryRun, options.AllowDirectDbWrite, options.AutoInvoice, web);
+app.Logger.LogInformation("WOLVOX API: hedef={Target} ({Db}), DRY_RUN={DryRun}, yazma izni={Write}, AUTO_INVOICE={Auto}, web={Web}, PHP geçidi={Gateway}",
+    target, db.Options, options.DryRun, options.AllowDirectDbWrite, options.AutoInvoice, web, gateway);
+if (WriteGuard.IsProduction(env, db.Options))
+    app.Logger.LogWarning("PRODUCTION hedefi: {Db}. Production yazımı {State} ({Flag}); e-belge {EBelge}, EDM gönderimi {Edm}.",
+        db.Options, WriteGuard.ProductionWriteEnabled(env) && options.AllowDirectDbWrite && !options.DryRun ? "AÇIK" : "kapalı",
+        WriteGuard.ProductionFlag, options.EBelge ? "açık" : "kapalı", env.GetValueOrDefault("EDM_SEND_ENABLED", "false"));
 
-// ---- Port ayrımı + web arayüzü ara katmanları (web kapalıyken yalnızca /api/* hizmet verir) ----
-app.UseWolvoxWeb(web);
+// ---- Port ayrımı + web/geçit ara katmanları (ikisi de kapalıyken yalnızca /api/* hizmet verir) ----
+app.UseWolvoxWeb(web, gateway);
 
 // ---- API anahtarı (X-Api-Key), sabit zamanlı karşılaştırma. /api/health anahtarsız ama ayrıntı vermez. ----
 var keyBytes = Encoding.UTF8.GetBytes(apiKey);
@@ -199,5 +207,6 @@ v1.MapGet("/stocks/search", async (string code, WolvoxReadOnlyDb wdb, Cancellati
 });
 
 app.MapWolvoxWeb(web);
+app.MapWolvoxGateway(gateway);
 
 app.Run();

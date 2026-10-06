@@ -74,17 +74,20 @@ public sealed record WebOptions(
                     "yalnızca localhost'a bağlayın (WEB_BEHIND_PROXY=true).");
             if (scheme is not ("http" or "https")) throw new InvalidOperationException($"Geçersiz WEB_URLS: {url}");
         }
-        if (UsesHttps)
-        {
-            if (CertPath is null || !File.Exists(CertPath))
-                throw new InvalidOperationException("HTTPS için WEB_CERT_PATH gerekli ve dosya bulunmalı (.pfx ya da .crt/.pem).");
-            if (!WebCertificate.IsPkcs12(CertPath) && (CertKeyPath is null || !File.Exists(CertKeyPath)))
-                throw new InvalidOperationException("PEM sertifika (.crt/.pem) için özel anahtar dosyası WEB_CERT_KEY_PATH gerekli ve bulunmalı.");
-            if (CertChainPath is not null && !File.Exists(CertChainPath))
-                throw new InvalidOperationException("WEB_CERT_CHAIN_PATH dosyası bulunamadı.");
-        }
+        if (UsesHttps) ValidateCertificate();
         if (BehindProxy && Urls.Any(u => !IsLoopback(ParseUrl(u).Host)))
             throw new InvalidOperationException("WEB_BEHIND_PROXY=true iken WEB_URLS yalnızca localhost'a bağlanmalı (vekil aynı makinede).");
+    }
+
+    /// <summary>HTTPS sertifika dosyaları (web arayüzü ve PHP geçidi ortak kullanır).</summary>
+    public void ValidateCertificate()
+    {
+        if (CertPath is null || !File.Exists(CertPath))
+            throw new InvalidOperationException("HTTPS için WEB_CERT_PATH gerekli ve dosya bulunmalı (.pfx ya da .crt/.pem).");
+        if (!WebCertificate.IsPkcs12(CertPath) && (CertKeyPath is null || !File.Exists(CertKeyPath)))
+            throw new InvalidOperationException("PEM sertifika (.crt/.pem) için özel anahtar dosyası WEB_CERT_KEY_PATH gerekli ve bulunmalı.");
+        if (CertChainPath is not null && !File.Exists(CertChainPath))
+            throw new InvalidOperationException("WEB_CERT_CHAIN_PATH dosyası bulunamadı.");
     }
 
     public override string ToString() =>

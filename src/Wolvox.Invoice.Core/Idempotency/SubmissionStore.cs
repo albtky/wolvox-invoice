@@ -252,6 +252,42 @@ public sealed class SubmissionStore : IDisposable
         lock (_gate) return Get(externalId, null);
     }
 
+    /// <summary>
+    /// WOLVOX'a yazılmış kayıtlar (external_id öneki ile, ör. web arayüzü "WEB-"), oluşturma zamanı aralığında, yeniden eskiye.
+    /// İstek JSON'u da döner (cari, tarih, toplam). Yalnızca okuma.
+    /// </summary>
+    public IReadOnlyList<(SubmissionRecord Record, string? RequestJson)> ListWritten(string prefix, DateTimeOffset createdFrom, DateTimeOffset createdTo, int limit)
+    {
+        lock (_gate)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT external_id, request_hash, status, error_code, wolvox_invoice_id, wolvox_invoice_no, created_at, updated_at,
+                       edm_uuid, edm_invoice_no, request_json
+                FROM submissions
+                WHERE substr(external_id, 1, length($p)) = $p AND wolvox_invoice_id IS NOT NULL
+                  AND created_at >= $f AND created_at < $t
+                ORDER BY created_at DESC, rowid DESC LIMIT $l
+                """;
+            cmd.Parameters.AddWithValue("$p", prefix);
+            cmd.Parameters.AddWithValue("$f", createdFrom.ToUniversalTime().ToString("O"));
+            cmd.Parameters.AddWithValue("$t", createdTo.ToUniversalTime().ToString("O"));
+            cmd.Parameters.AddWithValue("$l", limit);
+            using var r = cmd.ExecuteReader();
+            var list = new List<(SubmissionRecord, string?)>();
+            while (r.Read())
+                list.Add((new SubmissionRecord(
+                    r.GetString(0), r.GetString(1), Enum.Parse<InvoiceStatus>(r.GetString(2)),
+                    r.IsDBNull(3) ? null : r.GetString(3),
+                    r.IsDBNull(4) ? null : r.GetInt64(4),
+                    r.IsDBNull(5) ? null : r.GetString(5),
+                    DateTimeOffset.Parse(r.GetString(6)), DateTimeOffset.Parse(r.GetString(7)),
+                    r.IsDBNull(8) ? null : r.GetString(8), r.IsDBNull(9) ? null : r.GetString(9)),
+                    r.IsDBNull(10) ? null : r.GetString(10)));
+            return list;
+        }
+    }
+
     /// <summary>Audit log. Şifre, token vb. hassas veri detail'e yazılmamalı.</summary>
     public void Audit(string requestId, string? externalId, string step, string status, string? errorCode = null, long? durationMs = null, string? detail = null)
     {

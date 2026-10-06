@@ -23,8 +23,14 @@ $env:PATH = "C:\Program Files\dotnet;$env:PATH"; $env:DOTNET_NOLOGO = '1'
 if (Test-Path $out) { Remove-Item -LiteralPath $out -Recurse -Force }
 
 Write-Host "Testler calistiriliyor..."
-& dotnet test (Join-Path $root 'WolvoxInvoice.sln') -nologo -v q
-if ($LASTEXITCODE -ne 0) { throw "Testler basarisiz; paket uretilmedi." }
+# Ayri gecici klasore derlenir: calisan bir gelistirme sunucusu bin\Debug'i kilitlese de paketleme durmaz
+$testOut = Join-Path ([IO.Path]::GetTempPath()) ("wolvox-publish-test-" + [Guid]::NewGuid().ToString('N'))
+try {
+    & dotnet test (Join-Path $root 'WolvoxInvoice.sln') -nologo -v q "-p:OutDir=$testOut\"
+    if ($LASTEXITCODE -ne 0) { throw "Testler basarisiz; paket uretilmedi." }
+} finally {
+    if (Test-Path $testOut) { Remove-Item -LiteralPath $testOut -Recurse -Force -ErrorAction SilentlyContinue }
+}
 
 $selfContained = -not $FrameworkDependent
 Write-Host "Yayinlaniyor... (runtime gomulu: $selfContained)"

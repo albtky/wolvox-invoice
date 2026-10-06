@@ -21,17 +21,49 @@ public static class WebSetup
 {
     private const string Scheme = CookieAuthenticationDefaults.AuthenticationScheme;
 
-    public static void AddWolvoxWeb(this WebApplicationBuilder builder, WebOptions web, IReadOnlyDictionary<string, string> env, string root)
+    /// <summary>Web arayüzü ve/veya PHP geçidi açıkken çağrılır. Ortak: iş mantığı, yapay zekâ, işlem kaydı, deneme sınırı, sertifika.</summary>
+    public static void AddWolvoxWeb(this WebApplicationBuilder builder, WebOptions web, GatewayOptions gateway, IReadOnlyDictionary<string, string> env, string root)
     {
         var s = builder.Services;
         s.AddSingleton(web);
-        s.AddSingleton(_ => WebUserStore.OpenFile(web.UsersDbPath));
+        s.AddSingleton(gateway);
+        s.AddSingleton(_ => WebUserStore.OpenFile(web.UsersDbPath));   // geçitte yalnızca işlem kaydı (kullanıcılar PHP'de)
         s.AddSingleton(sp => new WolvoxDirectory(sp.GetRequiredService<WolvoxReadOnlyDb>()));
         var ai = AiOptions.FromEnv(env);
         s.AddSingleton(ai);
         s.AddHttpClient<AiInvoiceParser>(c => c.Timeout = ai.Timeout + TimeSpan.FromSeconds(5));
         s.AddScoped<WebInvoiceService>();
+        s.AddRateLimiter(o =>
+        {
+            o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+            o.AddPolicy("login", ctx => RateLimitPartition.GetFixedWindowLimiter(Ip(ctx) ?? "?",
+                _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromMinutes(5), QueueLimit = 0 }));
+            o.AddPolicy("ai", ctx => RateLimitPartition.GetFixedWindowLimiter(ctx.User.Identity?.Name ?? Ip(ctx) ?? "?",
+                _ => new FixedWindowRateLimiterOptions { PermitLimit = 20, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+            o.AddPolicy("web", ctx => RateLimitPartition.GetFixedWindowLimiter(ctx.User.Identity?.Name ?? Ip(ctx) ?? "?",
+                _ => new FixedWindowRateLimiterOptions { PermitLimit = 300, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+            // Geçit: PHP sunucusu tek IP; kullanıcı başına sınır PHP'nin bildirdiği kullanıcı adıyla
+            o.AddPolicy("gateway", ctx => RateLimitPartition.GetFixedWindowLimiter(Ip(ctx) ?? "?",
+                _ => new FixedWindowRateLimiterOptions { PermitLimit = 1200, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+            o.AddPolicy("gateway-ai", ctx => RateLimitPartition.GetFixedWindowLimiter(GatewaySetup.WebUser(ctx) ?? "?",
+                _ => new FixedWindowRateLimiterOptions { PermitLimit = 20, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+        });
 
+        WebCertificate.Loaded? tls = null;
+        if ((web.Enabled && web.UsesHttps) || (gateway.Enabled && gateway.UsesHttps))
+        {
+            tls = WebCertificate.Load(web.CertPath!, web.CertKeyPath, web.CertPassword, web.CertChainPath, DateTime.Now);
+            builder.WebHost.ConfigureKestrel(k => k.ConfigureHttpsDefaults(h =>
+            {
+                h.ServerCertificate = tls.Certificate;
+                if (tls.Chain.Count > 0) h.ServerCertificateChain = tls.Chain;   // ara sertifikalar (Let's Encrypt ca_bundle)
+            }));
+        }
+        s.AddSingleton(new WebTls(tls));
+        builder.WebHost.ConfigureKestrel(k => k.AddServerHeader = false);
+        if (!web.Enabled) return;
+
+        // ---- Yalnızca .NET web arayüzü (tarayıcı oturumu) ----
         // Oturum çerezleri yeniden başlatmada geçerli kalsın: anahtarlar data/keys (git dışı), Windows'ta DPAPI ile şifreli
         var dp = s.AddDataProtection().SetApplicationName("WolvoxInvoiceWeb")
             .PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(root, "data", "keys")));
@@ -75,58 +107,57 @@ public static class WebSetup
             o.Cookie.SameSite = SameSiteMode.Strict;
             o.Cookie.HttpOnly = true;
         });
-        s.AddRateLimiter(o =>
-        {
-            o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-            o.AddPolicy("login", ctx => RateLimitPartition.GetFixedWindowLimiter(Ip(ctx) ?? "?",
-                _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromMinutes(5), QueueLimit = 0 }));
-            o.AddPolicy("ai", ctx => RateLimitPartition.GetFixedWindowLimiter(ctx.User.Identity?.Name ?? Ip(ctx) ?? "?",
-                _ => new FixedWindowRateLimiterOptions { PermitLimit = 20, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
-            o.AddPolicy("web", ctx => RateLimitPartition.GetFixedWindowLimiter(ctx.User.Identity?.Name ?? Ip(ctx) ?? "?",
-                _ => new FixedWindowRateLimiterOptions { PermitLimit = 300, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
-        });
-
-        WebCertificate.Loaded? tls = null;
-        if (web.UsesHttps)
-        {
-            tls = WebCertificate.Load(web.CertPath!, web.CertKeyPath, web.CertPassword, web.CertChainPath, DateTime.Now);
-            builder.WebHost.ConfigureKestrel(k => k.ConfigureHttpsDefaults(h =>
-            {
-                h.ServerCertificate = tls.Certificate;
-                if (tls.Chain.Count > 0) h.ServerCertificateChain = tls.Chain;   // ara sertifikalar (Let's Encrypt ca_bundle)
-            }));
-        }
-        s.AddSingleton(new WebTls(tls));
-        builder.WebHost.ConfigureKestrel(k => k.AddServerHeader = false);
     }
 
-    /// <summary>Port ayrımı + web ara katmanları. API anahtarı ara katmanından ÖNCE çağrılır.</summary>
-    public static void UseWolvoxWeb(this WebApplication app, WebOptions web)
+    /// <summary>
+    /// Port ayrımı: /api/* yalnızca API portunda, /gateway/* yalnızca geçit portunda, arayüz yalnızca web portunda
+    /// (Host başlığına değil yerel porta bakılır). Dahili yardımcı; testte de kullanılır.
+    /// </summary>
+    public static bool PathAllowedOnPort(int localPort, PathString path, ISet<int> webPorts, ISet<int> gatewayPorts) =>
+        gatewayPorts.Contains(localPort) ? path.StartsWithSegments("/gateway")
+        : webPorts.Contains(localPort) ? !path.StartsWithSegments("/api") && !path.StartsWithSegments("/gateway")
+        : path.StartsWithSegments("/api");
+
+    /// <summary>Port ayrımı + web/geçit ara katmanları. API anahtarı ara katmanından ÖNCE çağrılır.</summary>
+    public static void UseWolvoxWeb(this WebApplication app, WebOptions web, GatewayOptions gateway)
     {
         var webPorts = web.Enabled ? web.Ports.ToHashSet() : new HashSet<int>();
+        var gatewayPorts = gateway.Enabled ? gateway.Ports.ToHashSet() : new HashSet<int>();
         if (web.Enabled && web.BehindProxy)
         {
             // Vekil aynı makinede (localhost); yalnızca ondan gelen X-Forwarded-* başlıklarına güvenilir (varsayılan KnownProxies: loopback)
             app.UseForwardedHeaders(new ForwardedHeadersOptions { ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto });
         }
 
-        // Port ayrımı: /api/* yalnızca API portunda, arayüz yalnızca web portunda (Host başlığına değil yerel porta bakılır)
         app.Use(async (ctx, next) =>
         {
-            var onWebPort = webPorts.Contains(ctx.Connection.LocalPort);
-            var apiPath = ctx.Request.Path.StartsWithSegments("/api");
-            if (onWebPort == apiPath)
+            var port = ctx.Connection.LocalPort;
+            if (!PathAllowedOnPort(port, ctx.Request.Path, webPorts, gatewayPorts))
             {
                 ctx.Response.StatusCode = StatusCodes.Status404NotFound;
                 return;
             }
+            if (gatewayPorts.Contains(port))
+            {
+                // Geçit: önce kaynak IP, sonra anahtar; ikisi de uç noktalara ve deneme sınırına ulaşmadan
+                if (!await GatewaySetup.AuthorizeAsync(ctx, gateway)) return;
+                ctx.Response.OnStarting(() =>
+                {
+                    ctx.Response.Headers["Cache-Control"] = "no-store";
+                    ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
+                    return Task.CompletedTask;
+                });
+                await next();
+                return;
+            }
+            var onWebPort = webPorts.Contains(port);
             if (onWebPort)
             {
                 ctx.Response.OnStarting(() =>
                 {
                     var h = ctx.Response.Headers;
                     h["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
-                                                   "connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+                                                   "connect-src 'self'; font-src 'self'; frame-src blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
                     h["X-Content-Type-Options"] = "nosniff";
                     h["X-Frame-Options"] = "DENY";
                     h["Referrer-Policy"] = "no-referrer";
@@ -140,7 +171,7 @@ public static class WebSetup
             await next();
         });
 
-        if (!web.Enabled) return;
+        if (!web.Enabled && !gateway.Enabled) return;
         if (app.Services.GetRequiredService<WebTls>().Certificate is { } tls)
         {
             var days = tls.DaysLeft(DateTime.Now);
@@ -150,13 +181,31 @@ public static class WebSetup
                 app.Logger.LogInformation("Web sertifikası {Subject}, bitiş {NotAfter:dd.MM.yyyy} ({Days} gün), ara sertifika {Chain}.",
                     tls.Subject, tls.NotAfter, days, tls.Chain.Count);
         }
-        app.UseDefaultFiles();
-        // Güncellemeden sonra eski arayüz kalmasın: tarayıcı her seferinde ETag ile doğrular (değişmediyse 304)
-        app.UseStaticFiles(new StaticFileOptions { OnPrepareResponse = c => c.Context.Response.Headers.CacheControl = "no-cache" });
+        if (web.Enabled)
+        {
+            app.UseDefaultFiles();
+            // Güncellemeden sonra eski arayüz kalmasın: tarayıcı her seferinde ETag ile doğrular (değişmediyse 304)
+            app.UseStaticFiles(new StaticFileOptions { OnPrepareResponse = c => c.Context.Response.Headers.CacheControl = "no-cache" });
+        }
         app.UseRateLimiter();
+        if (!web.Enabled) return;
         app.UseAuthentication();
         app.UseAuthorization();
     }
+
+    /// <summary>Arayüzün ihtiyaç duyduğu çalışma ayarları (web /me ve geçit /config ortak).</summary>
+    public static object ClientConfig(IntegrationOptions o, IReadOnlyDictionary<string, string> env, WebInvoiceService svc) => new
+    {
+        target = env.GetValueOrDefault("WOLVOX_API_TARGET", "test"),
+        dry_run = o.DryRun, write_allowed = o.AllowDirectDbWrite, e_belge = o.EBelge, ai = svc.AiConfigured,
+        edm_upload = EdmUploadEnabled(o, env),
+        vat_rates = o.AllowedVatRates, max_backdate_days = WebInvoiceService.MaxBackdateDays,
+        today = DateOnly.FromDateTime(DateTime.Now),
+    };
+
+    /// <summary>Kesilen e-belge EDM'ye taslak olarak yüklenir mi (WOLVOX_EBELGE ve EDM_SEND_ENABLED açık): arayüzdeki aç/kapa anahtarı.</summary>
+    public static bool EdmUploadEnabled(IntegrationOptions o, IReadOnlyDictionary<string, string> env) =>
+        o.EBelge && bool.TryParse(env.GetValueOrDefault("EDM_SEND_ENABLED"), out var v) && v;
 
     public static void MapWolvoxWeb(this WebApplication app, WebOptions web)
     {
@@ -205,6 +254,7 @@ public static class WebSetup
                 username = user?.Username, display_name = user?.DisplayName,
                 target = env.GetValueOrDefault("WOLVOX_API_TARGET", "test"),
                 dry_run = o.DryRun, write_allowed = o.AllowDirectDbWrite, e_belge = o.EBelge, ai = svc.AiConfigured,
+                edm_upload = EdmUploadEnabled(o, env),
                 vat_rates = o.AllowedVatRates, max_backdate_days = WebInvoiceService.MaxBackdateDays,
                 today = DateOnly.FromDateTime(DateTime.Now),
                 cert_days_left = days is < WebCertificate.WarnDaysBeforeExpiry ? days : null,   // yalnızca yenileme yaklaşınca
@@ -234,8 +284,38 @@ public static class WebSetup
         auth.MapPost("/invoices", async (WebInvoiceDraft d, HttpContext ctx, WebInvoiceService svc, CancellationToken ct) =>
             Results.Json(await svc.SubmitAsync(d, ctx.User.Identity!.Name!, Ip(ctx), ct))).AddEndpointFilter(Csrf);
 
-        auth.MapGet("/invoices/recent", (WebInvoiceService svc) => Results.Json(svc.Recent(20)));
+        auth.MapGet("/invoices/recent", async (WebInvoiceService svc, CancellationToken ct) =>
+            Results.Json(await svc.RecentAsync(WebInvoiceService.RecentCount, ct)));
+
+        auth.MapGet("/invoices", async (string? from, string? to, WebInvoiceService svc, CancellationToken ct) =>
+            await InvoiceList(from, to, svc, ct));
+
+        auth.MapGet("/invoices/{externalId}/pdf", async (string externalId, HttpContext ctx, WebInvoiceService svc, CancellationToken ct) =>
+            PdfResponse(await svc.PdfAsync(externalId, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai");
     }
+
+    /// <summary>Faturalar sayfası (web ve PHP geçidi ortak): tarihler yyyy-MM-dd, boşsa son 30 gün.</summary>
+    internal static async Task<IResult> InvoiceList(string? from, string? to, WebInvoiceService svc, CancellationToken ct)
+    {
+        static bool TryDate(string? s, out DateOnly? d)
+        {
+            d = null;
+            if (string.IsNullOrWhiteSpace(s)) return true;
+            if (!DateOnly.TryParseExact(s.Trim(), "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.None, out var v)) return false;
+            d = v;
+            return true;
+        }
+        if (!TryDate(from, out var f) || !TryDate(to, out var t))
+            return Results.Json(new { error_code = "VALIDATION_ERROR", errors = new[] { "Tarih yyyy-MM-dd biçiminde olmalı." } }, statusCode: 400);
+        return Results.Json(await svc.ListAsync(f, t, ct));
+    }
+
+    /// <summary>PDF ya da { error_code, errors } (web ve PHP geçidi ortak).</summary>
+    internal static IResult PdfResponse(WebInvoiceService.PdfResult r) =>
+        r.Content is { } pdf
+            ? Results.File(pdf, "application/pdf", r.FileName)
+            : Results.Json(new { error_code = r.ErrorCode, errors = new[] { r.Error } }, statusCode: r.Status);
 
     /// <summary>Yüklü web sertifikası (HTTPS değilse null).</summary>
     public sealed record WebTls(WebCertificate.Loaded? Certificate);
@@ -258,5 +338,5 @@ public static class WebSetup
         return await next(c);
     }
 
-    private static string? Ip(HttpContext ctx) => ctx.Connection.RemoteIpAddress?.ToString();
+    internal static string? Ip(HttpContext ctx) => ctx.Connection.RemoteIpAddress?.ToString();
 }

@@ -34,7 +34,15 @@ if (-not (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue)) { throw
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $backup = Join-Path $InstallDir "_backup\$stamp"
 Write-Host "== Servis durduruluyor"
-Stop-Service -Name $ServiceName -Force
+# Servis durdurma istegine zamaninda yanit vermezse (Stop-Service "stop failed") bekle, olmazsa sureci kapat
+try { Stop-Service -Name $ServiceName -Force -ErrorAction Stop } catch { Write-Warning "Stop-Service: $($_.Exception.Message)" }
+for ($i = 0; $i -lt 15 -and (Get-Service -Name $ServiceName).Status -ne 'Stopped'; $i++) { Start-Sleep -Seconds 2 }
+if ((Get-Service -Name $ServiceName).Status -ne 'Stopped') {
+    $svcPid = (Get-CimInstance Win32_Service -Filter "Name='$ServiceName'").ProcessId
+    if ($svcPid -gt 0) { Write-Warning "Servis durmadi; surec kapatiliyor (PID $svcPid)"; Stop-Process -Id $svcPid -Force }
+    Start-Sleep -Seconds 3
+}
+if ((Get-Service -Name $ServiceName).Status -ne 'Stopped') { throw "Servis durdurulamadi; dosyalara dokunulmadi." }
 Start-Sleep -Seconds 2
 
 Write-Host "== Yedek: $backup"
@@ -49,8 +57,9 @@ Get-ChildItem -LiteralPath $pkg -Force | Where-Object { $_.Name -notin $keep } |
     ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $InstallDir -Recurse -Force }
 
 Write-Host "== Baslatiliyor"
-Start-Service -Name $ServiceName
-$h = Health (Join-Path $InstallDir '.env')
+# Baslamazsa Start-Service hata firlatir: yakalanmazsa asagidaki geri donus hic calismaz
+try { Start-Service -Name $ServiceName -ErrorAction Stop; $h = Health (Join-Path $InstallDir '.env') }
+catch { Write-Warning "Start-Service: $($_.Exception.Message)"; $h = $null }
 if ($h) { Write-Host "health: $h"; Write-Host "Guncelleme tamam. Yedek: $backup"; exit 0 }
 
 Write-Warning "Servis yanit vermedi -> ESKI SURUME DONULUYOR"
@@ -58,7 +67,7 @@ Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 2
 Get-ChildItem -LiteralPath $backup -Force | Where-Object { $_.Name -ne 'submissions.db' } |
     ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $InstallDir -Recurse -Force }
-Start-Service -Name $ServiceName
-$h2 = Health (Join-Path $InstallDir '.env')
+try { Start-Service -Name $ServiceName -ErrorAction Stop; $h2 = Health (Join-Path $InstallDir '.env') }
+catch { $h2 = "baslamadi: $($_.Exception.Message) (Olay Goruntuleyicisi / .\Wolvox.Invoice.Api.exe ile hatayi gorun)" }
 Write-Host "Geri donus sonrasi health: $h2"
 throw "Guncelleme basarisiz; eski surume donuldu. Loglar: $(Join-Path $InstallDir 'logs')"

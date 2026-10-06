@@ -1,0 +1,168 @@
+# Kolay Fatura — PHP sürümü
+
+Kolay Fatura'nın paylaşımlı hosting'de (cPanel vb.) çalışan ön yüzü. Ekran, adımlar ve tasarım .NET web arayüzüyle aynıdır (aynı HTML/CSS/JS dosyaları).
+
+```
+[Tarayıcı] ── HTTPS ──▶ [PHP: giriş + 2FA + oturum]  (hosting)
+                               │ HTTPS + geçit anahtarı, yalnızca hosting'in IP'sinden
+                               ▼
+                 [.NET servisi: PHP geçidi /gateway/v1]  (WOLVOX sunucusu)
+                               ├── Firebird ─▶ [WOLVOX]
+                               ├── EDM (taslak)
+                               └── Yapay zekâ (mesajdan doldurma)
+```
+
+- **PHP'nin yaptığı:** giriş (şifre + doğrulama kodu), oturum, CSRF, deneme sınırı, sayfalar.
+- **WOLVOX sunucusunda kalan:** cari/stok arama, "Bunu mu demek istediniz?" önerileri, mesajdan doldurma, kur, önizleme ve fatura kesme. Bunlar .NET servisinin **PHP geçidinden** yapılır.
+- **PHP'nin dokunmadığı:** WOLVOX veritabanı ve EDM. Yazma, doğrulanmış tek yoldan (onay akışı, yazma kilidi, `DRY_RUN`) geçer.
+- **Gizli bilgiler:**
+  - Yapay zekâ anahtarı ve EDM bilgileri hosting'e hiç gitmez.
+  - Hosting'de yalnızca geçit anahtarı ve kullanıcı veritabanı bulunur.
+
+## Gereksinimler
+
+- PHP **8.1+** ve `pdo_sqlite`, `curl`, `mbstring` eklentileri. cPanel'de "MultiPHP Manager" ve "Select PHP Version" ekranlarından ayarlanır.
+- Hosting'de SSL: AutoSSL, encryptssl.com ya da Let's Encrypt.
+- WOLVOX sunucusunda .NET servisi (`WolvoxInvoiceApi`) ve dışarıdan erişilebilen bir geçit portu (örnek: 9443).
+
+## 1. WOLVOX sunucusu: PHP geçidini açın
+
+Servisin `.env` dosyasına aşağıdaki satırlar eklenir. Örnek dosya: depo kökündeki `.env.example`.
+
+```
+GATEWAY_ENABLED=true
+GATEWAY_URLS=https://0.0.0.0:9443
+GATEWAY_API_KEY=<en az 32 karakter, API_KEY'den farklı>
+GATEWAY_ALLOWED_IPS=<hosting'in çıkış IP'si>
+```
+
+- **Sertifika:** web arayüzüyle ortaktır (`WEB_CERT_PATH`, `WEB_CERT_KEY_PATH`, `WEB_CERT_CHAIN_PATH`; ayrıntı `docs/web-ui.md` → SSL). Sertifikanın alan adı, `GATEWAY_URL`'deki adla aynı olmalı.
+- **Anahtar:** rastgele üretin ve hiçbir dosyaya ya da sohbete yazmayın:
+
+```bash
+powershell -Command "$b = New-Object byte[] 36; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [Convert]::ToBase64String($b)"
+```
+
+- **Hosting'in çıkış IP'si:** hosting firmasına sorun. Geçit bu listede olmayan her IP'yi 403 ile reddeder.
+- **Ağ:** modemde/güvenlik duvarında yalnızca geçit portu (9443) bu makineye yönlendirilir; mümkünse yalnızca hosting IP'sine açılır. API portu (5080) ve Firebird portu (3050) **dışarıya açılmaz**.
+- **Kapsam:** geçit yalnızca `/gateway/v1` uçlarına hizmet verir. Entegrasyon API'si (`/api/v1`) localhost'ta kalır ve geçit anahtarı ona erişemez.
+
+Servisi yeniden başlatın. Günlükte `PHP geçidi=https://0.0.0.0:9443, izinli: …` satırı görünmeli.
+
+### 1b. Cloudflare Tunnel ile (port açmadan, sertifikasız)
+
+Alan adının DNS'i Cloudflare'de olmalı.
+
+1. **Servis `.env`:** geçit yalnızca makinenin içine açılır. IP listesi gerekmez; tünel loopback'ten bağlanır.
+
+   ```
+   GATEWAY_ENABLED=true
+   GATEWAY_URLS=http://localhost:9091
+   GATEWAY_API_KEY=<en az 32 karakter, API_KEY'den farklı>
+   ```
+
+2. **Tünel:** Cloudflare Zero Trust → Networks → Tunnels → Create a tunnel (cloudflared) → Windows.
+   - Gösterilen `cloudflared service install <token>` komutunu WOLVOX sunucusunda yönetici olarak çalıştırın. Token'ı hiçbir dosyaya ya da sohbete yazmayın.
+   - Public hostname: `fatura-servis.<alan-adı>` → Service: `http://localhost:9091`.
+3. **Erişimi kilitleyin:**
+   - Zero Trust → Access → Service Auth → **Create Service Token** ile bir anahtar oluşturun.
+   - Access → Applications → **Self-hosted** uygulama ekleyin: `fatura-servis.<alan-adı>`, policy **Service Auth**, bu token'a izin.
+   - Böylece tünel adresine yalnızca token'ı bilen hosting girer; geçit anahtarı ikinci kilit olur.
+4. **Hosting `.env`:**
+
+   ```
+   GATEWAY_URL=https://fatura-servis.<alan-adı>
+   GATEWAY_API_KEY=<servisteki ile aynı>
+   CF_ACCESS_CLIENT_ID=<service token Client ID>
+   CF_ACCESS_CLIENT_SECRET=<service token Client Secret>
+   ```
+
+5. **Hosting alan adı da Cloudflare'den geçiyorsa (turuncu bulut):**
+   - SSL/TLS modu **Full (strict)** olmalı. "Flexible" seçilirse HTTPS yönlendirmesi döngüye girer.
+   - Hosting `.env`'de `CLIENT_IP_HEADER=CF-Connecting-IP` yapın. Yoksa giriş deneme sınırı herkesi tek IP sayar.
+6. **E-posta:** MX kaydının gösterdiği ad (ör. `prodos.com.tr` ya da `mail.`) Cloudflare'de **gri bulut (DNS only)** olmalı. Turuncu bulutta posta alınamaz.
+
+## 2. Paket
+
+Depo kökünde:
+
+```bash
+powershell -ExecutionPolicy Bypass -File scripts\php\package.ps1
+```
+
+Çıktı `publish\kolay-fatura-php.zip`. İçinde iki klasör var:
+
+| Klasör | Nereye | İçerik |
+|---|---|---|
+| `kolay-fatura/` | Hosting'de **web kökünün dışına** (ör. `/home/kullanici/kolay-fatura`) | Uygulama kodu, `.env`, `data/` (kullanıcılar, oturumlar) |
+| `public_html/` | Web kökü (`public_html`) ya da bir alt klasör/alt alan adı | `index.php`, `login.php`, `api.php`, CSS/JS/logo |
+
+`kolay-fatura` klasörü web kökünün içinde olursa uygulama çalışmaz ("Güvenlik: … web kökünün içinde" hatası). Bu, `.env` dosyasının ve kullanıcı veritabanının indirilmesini önler.
+
+## 3. Hosting'de kurulum
+
+1. Zip'teki iki klasörü yukarıdaki yerlere yükleyin.
+2. `kolay-fatura/.env.example` dosyasını `kolay-fatura/.env` olarak kopyalayın, sonra `GATEWAY_URL` ve `GATEWAY_API_KEY` değerlerini doldurun.
+3. cPanel'de "Force HTTPS Redirect" ayarını açın. `public_html/.htaccess` de HTTPS'e yönlendirir.
+4. İlk kullanıcıyı ekleyin. cPanel'de "Terminal" ekranını kullanın:
+
+```bash
+php ~/kolay-fatura/bin/kf-user.php add muhasebe --name "Muhasebe"
+```
+
+Şifre gizli sorulur. Ardından iki adımlı doğrulama anahtarı **bir kez** gösterilir; Google/Microsoft Authenticator'a "Kurulum anahtarı gir" ile ekleyin.
+
+Diğer komutlar:
+
+```
+php ~/kolay-fatura/bin/kf-user.php list
+php ~/kolay-fatura/bin/kf-user.php password muhasebe
+php ~/kolay-fatura/bin/kf-user.php disable muhasebe
+php ~/kolay-fatura/bin/kf-user.php enable muhasebe
+php ~/kolay-fatura/bin/kf-user.php unlock muhasebe
+php ~/kolay-fatura/bin/kf-user.php reset-2fa muhasebe
+php ~/kolay-fatura/bin/kf-user.php audit --limit 20
+```
+
+`audit` başarısız girişlerin nedenini gösterir: `BAD_PASSWORD`, `BAD_CODE`, `NO_TOTP`, `LOCKED`, `INACTIVE`, `NO_USER`.
+
+**Terminal yoksa:** kullanıcı veritabanı .NET'in `data/web.db` dosyasıyla aynı yapıdadır.
+1. Windows'ta .NET `web-user` komutuyla ayrı bir dosyada kullanıcı oluşturun: `.env`'de geçici olarak `WEB_USERS_DB=data/php-users.db` yapın.
+2. Bu dosyayı hosting'e `kolay-fatura/data/users.db` olarak yükleyin.
+
+## 4. Deneme
+
+- `https://<alan-adınız>/` adresi giriş sayfasını açar. Giriş yapın.
+- Üstteki rozetler servisin durumunu gösterir: "Test ortamı" ve "Prova modu".
+- "Fatura servisine ulaşılamadı" görünürse "Sorun giderme" bölümüne bakın.
+- Kesilen faturalar servisin işlem kaydına `php:<kullanıcı>` olarak yazılır ve "Son kesilenler" listesinde görünür.
+
+## Güvenlik
+
+| Katman | Uygulama |
+|---|---|
+| Aktarım | HTTPS zorunlu: localhost dışında HTTP isteği yönlendirilir, API reddeder. HSTS açık. Geçide yalnızca HTTPS; sertifika doğrulanır (`GATEWAY_CA_FILE` yalnızca özel CA için) |
+| Giriş | Şifre PBKDF2-SHA256 600.000 tur, en az 12 karakter. TOTP iki adımlı doğrulama (aynı kod iki kez geçmez). 5 hatada 15 dk kilit. IP başına 5 dk'da 10 deneme. Hata nedeni ekranda söylenmez |
+| Oturum | `__Host-kf` çerezi (HttpOnly, Secure, SameSite=Strict). İşlemsiz 30 dk, mutlak 12 saat. Girişte oturum kimliği yenilenir. Şifre/2FA değişimi ve pasifleştirme açık oturumları düşürür. Oturum dosyaları `kolay-fatura/data/sessions` altında (paylaşımlı /tmp değil) |
+| İstek | CSRF belirteci (`X-CSRF-TOKEN`) + Origin / Sec-Fetch-Site denetimi. Gövde en fazla 256 KB. Kullanıcı başına dakikada 300 istek, 20 yapay zekâ isteği |
+| Başlıklar | CSP (`script-src 'self'`, satır içi betik/stil yok), X-Frame-Options DENY, nosniff, Referrer-Policy no-referrer, noindex |
+| Geçit | Ayrı port, ayrı anahtar (API_KEY değil), IP listesi. Anahtar yalnızca PHP sunucusunda. Geçidin 401/403'ü tarayıcıya "yapılandırma hatası" olarak döner |
+| Dosyalar | `.env`, `data/` ve kod web kökünün dışında. Ayrıca `.htaccess` ile kapalı. Paket betiği `.env`/veritabanı/oturum dosyası paketlemez |
+
+## Yerel deneme (geliştirici)
+
+1. **WOLVOX sunucusu / geliştirme makinesi:** servisin `.env` dosyasına `GATEWAY_ENABLED=true`, `GATEWAY_URLS=http://localhost:9090` ve bir `GATEWAY_API_KEY` ekleyin. Düz HTTP yalnızca localhost'ta kabul edilir.
+2. **Arayüz dosyaları:** `scripts\php\package.ps1 -Dev` komutu şablonları ve CSS/JS/logoyu `php/kolay-fatura` altına kopyalar.
+3. **PHP ayarı:** `php/kolay-fatura/.env` dosyasında `GATEWAY_URL=http://localhost:9090` ve aynı anahtar olmalı.
+4. **Sunucuyu başlatın:** `php -S localhost:8080 -t public` (`php/kolay-fatura` klasöründe) ve `http://localhost:8080` adresini açın.
+5. **Testler:** `php tests/run.php`. Testler TOTP RFC vektörlerini, .NET şifre biçimi uyumunu, giriş/kilit akışını, deneme sınırını ve ayar denetimini kapsar.
+
+## Sorun giderme
+
+| Ekrandaki / kayıttaki | Neden |
+|---|---|
+| "Fatura servisine ulaşılamadı" (`BACKEND_UNAVAILABLE`) | Geçit portu kapalı ya da yönlendirilmemiş, servis durmuş, sertifika geçersiz ya da alan adı uyuşmuyor. Ayrıntı PHP hata günlüğünde |
+| "Fatura servisi bu sunucuyu tanımadı" (`BACKEND_CONFIG`) | `GATEWAY_API_KEY` iki tarafta farklı ya da hosting IP'si `GATEWAY_ALLOWED_IPS`'te yok. Servis günlüğünde "Geçit: izinsiz IP …" ya da "anahtar hatalı" satırı görünür |
+| "Güvenlik: kolay-fatura klasörü … web kökünün içinde" | Uygulama klasörü yanlış yerde |
+| "Sayfa şablonu yok" | Paket betiğiyle paketlenmemiş; geliştirmede `package.ps1 -Dev` çalıştırılmamış |
+| Giriş hep başarısız | `php bin/kf-user.php audit` komutu nedeni gösterir. Telefon saati kaymışsa `BAD_CODE` |

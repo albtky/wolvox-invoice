@@ -5,8 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
   <meta name="color-scheme" content="light">
+  <!-- Sunucu adresleri: .NET arayüzünde bu değerler; PHP sürümü sayfayı verirken değiştirir (php/kolay-fatura) -->
+  <meta name="kf-api" content="web/api">
+  <meta name="kf-login" content="login.html">
   <title>Kolay Fatura · PRODOS</title>
-  <link rel="stylesheet" href="/css/app.css">
+  <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
   <!-- Simge seti (satır içi stil yok; CSP uyumlu) -->
@@ -27,14 +30,23 @@
     <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
     <symbol id="i-box" viewBox="0 0 24 24"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/></symbol>
     <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></symbol>
+    <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 18a5 5 0 0 1-.6-10A6 6 0 0 1 18 9a4.5 4.5 0 0 1-.5 9z"/><path d="m12 16 0-6M9.5 12.5 12 10l2.5 2.5"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6h.01M4 12h.01M4 18h.01"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
   </svg>
 
   <header class="topbar">
     <div class="topbar-inner">
-      <a class="brand-logo" href="/" aria-label="Kolay Fatura ana sayfa">
-        <img src="/img/kolay-fatura-logo.png" alt="Kolay Fatura" width="169" height="40">
+      <a class="brand-logo" href="./" aria-label="Kolay Fatura ana sayfa">
+        <img src="img/kolay-fatura-logo.png" alt="Kolay Fatura" width="169" height="40">
       </a>
       <div id="env-badges" class="badges"></div>
+      <nav class="top-nav" aria-label="Sayfalar">
+        <a id="nav-invoices" class="nav-btn" href="#faturalar"><svg class="i"><use href="#i-list"/></svg><span>Faturalar</span></a>
+      </nav>
       <div class="user-menu">
         <span id="user-avatar" class="avatar" aria-hidden="true"></span>
         <span id="user-name" class="user-name"></span>
@@ -44,6 +56,7 @@
   </header>
 
   <main class="page" id="app" hidden>
+   <div id="wizard-view">
     <div class="page-head">
       <div>
         <h1>Yeni fatura</h1>
@@ -102,6 +115,28 @@
           <button type="button" data-step="3"><span class="num">3</span><span class="done-mark" aria-hidden="true"><svg class="i"><use href="#i-check"/></svg></span><span class="txt"><strong>Fatura bilgileri</strong><small id="sub-3">Bugün</small></span></button>
           <button type="button" data-step="4"><span class="num">4</span><span class="done-mark" aria-hidden="true"><svg class="i"><use href="#i-check"/></svg></span><span class="txt"><strong>Kontrol ve kes</strong><small id="sub-4">Önizleme</small></span></button>
         </nav>
+
+        <!-- Fatura seçenekleri: EDM taslağı, fatura para birimi, PDF (kesilen faturanın EDM görüntüsü) -->
+        <!-- Tek satır (adım çubuğu gibi); açıklamalar title ipucunda, telefonda kısa metin/simge -->
+        <section class="card options-bar" aria-label="Fatura seçenekleri">
+          <div class="opt" id="opt-edm-box">
+            <span class="opt-icon" aria-hidden="true"><svg class="i"><use href="#i-cloud"/></svg></span>
+            <label class="switch" id="opt-edm-label"><input id="opt-edm" type="checkbox" checked aria-describedby="opt-edm-desc"><span class="t-long" id="opt-edm-long">EDM'ye taslak</span><span class="t-short" id="opt-edm-short" aria-hidden="true">EDM</span></label>
+            <span class="sr-only" id="opt-edm-desc"></span>
+          </div>
+          <div class="opt">
+            <span class="opt-icon" aria-hidden="true"><svg class="i"><use href="#i-coins"/></svg></span>
+            <span class="opt-label">Fatura</span>
+            <div class="seg seg-sm" id="inv-cur" role="group" aria-label="Fatura para birimi">
+              <button type="button" data-cur="TRY">₺ TL</button><button type="button" data-cur="USD">$ USD</button>
+            </div>
+          </div>
+          <div class="opt" id="opt-pdf-box">
+            <span class="opt-icon" aria-hidden="true"><svg class="i"><use href="#i-doc"/></svg></span>
+            <button id="pdf-view-btn" class="btn btn-soft btn-sm" type="button" aria-label="PDF önizle" disabled><svg class="i"><use href="#i-eye"/></svg><span>Önizle</span></button>
+            <button id="pdf-dl-btn" class="btn btn-ghost btn-sm" type="button" aria-label="PDF indir" disabled><svg class="i"><use href="#i-download"/></svg><span>İndir</span></button>
+          </div>
+        </section>
 
         <section class="card step" data-panel="1">
           <div class="card-head">
@@ -201,6 +236,7 @@
             <button id="recent-btn" class="btn btn-soft btn-sm card-head-end" type="button"><svg class="i"><use href="#i-refresh"/></svg><span>Yenile</span></button>
           </div>
           <div id="recent"></div>
+          <a class="recent-all" href="#faturalar">Tüm faturalar<svg class="i"><use href="#i-arrow-right"/></svg></a>
         </section>
       </aside>
     </div>
@@ -211,7 +247,49 @@
       <button id="next-btn" class="btn btn-primary btn-lg" type="button"><span>İleri</span><svg class="i"><use href="#i-arrow-right"/></svg></button>
       <button id="submit-btn" class="btn btn-success btn-lg" type="button" hidden><svg class="i"><use href="#i-doc"/></svg><span class="label">Faturayı kes</span><svg class="i"><use href="#i-arrow-right"/></svg></button>
     </div>
+   </div>
+
+   <!-- Faturalar: Kolay Fatura'dan kesilen faturalar, fatura tarihine göre aralık -->
+   <div id="invoices-view" hidden>
+    <div class="page-head">
+      <div>
+        <h1>Faturalar</h1>
+        <p>Kolay Fatura portalından kesilen faturalar.</p>
+      </div>
+      <a class="btn btn-primary btn-lg" href="#"><svg class="i"><use href="#i-plus"/></svg><span>Yeni fatura</span></a>
+    </div>
+
+    <section class="card filter-card">
+      <form id="inv-filter" class="filter-form" novalidate>
+        <label>Başlangıç<input id="f-from" type="date" required></label>
+        <label>Bitiş<input id="f-to" type="date" required></label>
+        <button class="btn btn-primary" type="submit"><svg class="i"><use href="#i-search"/></svg><span>Listele</span></button>
+        <div class="seg seg-sm presets" id="f-presets" role="group" aria-label="Hazır aralıklar">
+          <button type="button" data-range="today">Bugün</button><button type="button" data-range="week">Bu hafta</button><button type="button" data-range="month">Bu ay</button><button type="button" data-range="last-month">Geçen ay</button><button type="button" data-range="30">Son 30 gün</button>
+        </div>
+      </form>
+      <span id="f-error" class="error-text" role="alert"></span>
+    </section>
+
+    <section class="card list-card">
+      <div class="list-head" id="inv-summary"></div>
+      <div id="inv-warnings"></div>
+      <div id="inv-list"></div>
+    </section>
+   </div>
   </main>
+
+  <dialog id="pdf-dialog" class="pdf-dialog" aria-label="Fatura PDF önizlemesi">
+    <div class="pdf-head">
+      <strong id="pdf-title">Fatura</strong>
+      <span class="pdf-head-end">
+        <button id="pdf-dialog-dl" class="btn btn-ghost btn-sm" type="button"><svg class="i"><use href="#i-download"/></svg><span>İndir</span></button>
+        <button id="pdf-dialog-close" class="btn btn-icon" type="button" aria-label="Kapat" title="Kapat"><svg class="i"><use href="#i-x"/></svg></button>
+      </span>
+    </div>
+    <iframe id="pdf-frame" class="pdf-frame" title="Fatura PDF"></iframe>
+    <small class="pdf-foot">Önizleme görünmüyorsa (bazı telefon tarayıcıları) "İndir"i kullanın.</small>
+  </dialog>
 
   <template id="tpl-recent-empty">
     <div class="recent-empty">
@@ -231,6 +309,6 @@
     </div>
   </template>
 
-  <script src="/js/app.js"></script>
+  <script src="js/app.js"></script>
 </body>
 </html>

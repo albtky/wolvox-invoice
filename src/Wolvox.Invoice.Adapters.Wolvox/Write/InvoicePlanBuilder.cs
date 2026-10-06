@@ -18,6 +18,9 @@ public static class InvoicePlanBuilder
     public const string InvoiceAlias = "FATURA#1";
     public const string CounterAlias = "SAYAC";
 
+    /// <summary>FATURA/STOKHR/CARIHR.ACIKLAMA VARCHAR(100) (production şeması); uzun stok adlarında yazım reddedilmesin.</summary>
+    public const int DescriptionMaxLength = 100;
+
     public sealed record Input(
         InvoiceRequest Request,
         CalculatedInvoice Calc,
@@ -80,7 +83,7 @@ public static class InvoicePlanBuilder
 
         // ACIKLAMA: AYAR.SF_OTO_ACIKLAMA ile stok adlarından; fatura notu ayrı alanda (ACIKLAMA_2, 16030)
         var description = settings.AutoDescription
-            ? string.Join(",", req.Items.Take(settings.AutoDescriptionMaxLines).Select(i => stocks[i.StockCode.Trim()].Name))
+            ? Fit(string.Join(",", req.Items.Take(settings.AutoDescriptionMaxLines).Select(i => stocks[i.StockCode.Trim()].Name)), DescriptionMaxLength)
             : null;
         var note = string.IsNullOrWhiteSpace(req.Invoice.Description) ? null : req.Invoice.Description!.Trim();
 
@@ -428,6 +431,8 @@ public static class InvoicePlanBuilder
     /// <summary>FATURA.EFATURA_SENARYO: istekteki senaryo (TEMEL 1 / TICARI 2), yoksa cari kartı.</summary>
     public static int? Scenario(InvoiceRequest req, CustomerDetails cust) =>
         req.Invoice.Scenario switch { "TEMEL" => 1, "TICARI" => 2, _ => cust.EInvoiceScenario };
+
+    private static string Fit(string s, int max) => s.Length <= max ? s : s[..max];
 
     private static DateTime TruncateToSecond(DateTime t) => new(t.Year, t.Month, t.Day, t.Hour, t.Minute, t.Second);
 

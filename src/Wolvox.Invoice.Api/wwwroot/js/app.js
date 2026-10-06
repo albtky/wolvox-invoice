@@ -2,6 +2,15 @@
 // Kolay Fatura: 4 adımlı sihirbaz. Tüm metinler textContent ile yazılır (HTML enjeksiyonu yok); satır içi betik/stil yok (CSP).
 (() => {
   const $ = (id) => document.getElementById(id);
+
+  // Sunucu adresleri sayfadaki <meta> etiketlerinden: .NET "web/api", PHP "api.php?r=" (sorgu biçimi; her sunucuda çalışır)
+  const meta = (name, def) => document.querySelector(`meta[name="${name}"]`)?.content || def;
+  const CFG = { api: meta("kf-api", "/web/api"), login: meta("kf-login", "/login.html") };
+  function apiUrl(path) {
+    if (!CFG.api.endsWith("=")) return CFG.api + path;
+    const i = path.indexOf("?");
+    return CFG.api + encodeURIComponent(i < 0 ? path : path.slice(0, i)) + (i < 0 ? "" : "&" + path.slice(i + 1));
+  }
   const money = new Intl.NumberFormat("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const num = new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 4 });
   const price4 = new Intl.NumberFormat("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
@@ -18,12 +27,21 @@
     docCurrency: null,      // e-belge para birimi; null → cari kartı
     rate: null,             // 1 $ = ? ₺ (kullanıcı düzeltebilir)
     rateInfo: null,         // WOLVOX son kuru {sell, date}
+    sendToEdm: true,        // e-belge EDM'ye taslak yüklensin (kapalı: yalnızca WOLVOX, WOLVOX'tan gönderilir)
+    lastInvoice: null,      // kesilen ve EDM'ye yüklenen fatura {externalId, name}: PDF önizle/indir
   };
 
   // ---------- para birimi ----------
   const tracksUsd = () => !!(state.customer && state.customer.currency === "$");
   const docCur = () => tracksUsd() ? (state.docCurrency || state.customer.default_document_currency || "TRY") : "TRY";
   const usesUsd = () => state.priceCurrency === "USD" || docCur() === "USD";
+  // Kesilen e-belge EDM'ye taslak yüklenecek mi: sunucu ayarı (WOLVOX_EBELGE + EDM_SEND_ENABLED) ve kullanıcının anahtarı
+  const edmUpload = () => !!(state.me && state.me.edm_upload) && state.sendToEdm;
+  // Dolar takipli cari: kur girilmediyse WOLVOX kuru kullanılır. Sunucu kuru şüpheli bulursa (eski, ani düşüş, ileri tarihli kayıt)
+  // fatura ancak elle kur ya da "bu kurla devam et" onayıyla kesilir.
+  const rateWarnings = () => (state.rateInfo && Array.isArray(state.rateInfo.warnings)) ? state.rateInfo.warnings : [];
+  const manualRate = () => state.rate > 0 && !(state.rateInfo && state.rate === state.rateInfo.sell);
+  const rateBlocked = () => tracksUsd() && rateWarnings().length > 0 && !manualRate() && !state.rateAccepted;
 
   async function ensureRate() {
     if (!state.rateInfo) {
@@ -36,18 +54,26 @@
   function rateBox() {
     const info = state.rateInfo;
     const input = el("input", { inputmode: "decimal", value: state.rate > 0 ? rate4.format(state.rate) : "", "aria-label": "Kur",
-      onchange: (e) => { state.rate = parseTr(e.target.value); state.preview = null; renderCurrency(); updateTotals(); } });
+      onchange: (e) => { state.rate = parseTr(e.target.value); state.rateAccepted = false; state.preview = null; renderCurrency(); updateTotals(); } });
     let meta = null;
     if (info && info.sell > 0) {
       const d = new Date(info.date);
-      const ageDays = (Date.now() - d.getTime()) / 86400000;
+      const warn = rateWarnings();
+      const onWolvoxRate = state.rate === info.sell;
       meta = el("div", { class: "rate-meta" },
         el("span", {}, "WOLVOX son kuru: ", el("strong", { text: rate4.format(info.sell) }), " (" + d.toLocaleString("tr-TR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) + ")"),
-        ageDays > 1 ? el("span", { class: "stale", text: "Kur kaydı " + Math.floor(ageDays) + " gün önceye ait; güncel kuru girin." }) : null,
-        state.rate !== info.sell ? el("button", { class: "btn-link", type: "button", text: "WOLVOX kurunu kullan", onclick: () => { state.rate = info.sell; state.preview = null; renderCurrency(); updateTotals(); } }) : null);
+        warn.map((w) => el("span", { class: "stale", text: w })),
+        onWolvoxRate && warn.length ? (state.rateAccepted
+          ? el("span", { class: "muted", text: "WOLVOX kuruyla devam edilecek (onaylandı)." })
+          : el("span", {}, "Güncel kuru yukarıya girin ya da ",
+              el("button", { class: "btn-link", type: "button", text: "bu kurla devam et",
+                onclick: () => { state.rateAccepted = true; state.preview = null; renderCurrency(); } }))) : null,
+        !onWolvoxRate ? el("button", { class: "btn-link", type: "button", text: "WOLVOX kurunu kullan",
+          onclick: () => { state.rate = info.sell; state.rateAccepted = false; state.preview = null; renderCurrency(); updateTotals(); } }) : null);
     }
     return el("div", { class: "rate-box" },
-      el("label", {}, "Dolar kuru (1 $ = ₺)", el("span", { class: "rate-input" }, input, el("span", { class: "muted", text: "₺" }))),
+      el("label", {}, usesUsd() ? "Dolar kuru (1 $ = ₺)" : "Dolar kuru (carinin $ karşılığı için, 1 $ = ₺)",
+        el("span", { class: "rate-input" }, input, el("span", { class: "muted", text: "₺" }))),
       meta || el("div", { class: "rate-meta", text: "WOLVOX kuru okunamadı; kuru elle girin." }));
   }
 
@@ -57,12 +83,78 @@
     $("currency-box").hidden = !tracksUsd();
     $("doc-cur-hint").textContent = !tracksUsd() ? "" : docCur() === "USD"
       ? "e-Belge tutarları dolar olur; kur faturada yazar."
-      : "e-Belge TL; carinin dolar karşılığı WOLVOX'ta izlenir.";
+      : state.priceCurrency === "USD"
+        ? "Fiyatları dolar girdiniz ama e-Belge TL kesilecek. Dolar cinsinden e-Fatura için \"$ USD belge\"yi seçin."
+        : "e-Belge TL; carinin dolar karşılığı WOLVOX'ta izlenir.";
     const s2 = clear($("rate-slot-2")), s3 = clear($("rate-slot-3"));
+    // "$ fiyat" ile "USD belge" ayrı seçimler: dolar fiyat TL'ye çevrilir, fatura TL kalır (kullanıcı geri bildirimi 2026-10-05)
+    if (state.priceCurrency === "USD" && docCur() !== "USD")
+      s2.append(el("div", { class: "alert alert-warn" }, tracksUsd()
+        ? "Dolar fiyatlar kurla TL'ye çevrilir; fatura TL kesilir. Dolar cinsinden e-Fatura için 3. adımda \"$ USD belge\"yi seçin."
+        : "Dolar fiyatlar kurla TL'ye çevrilir; fatura TL kesilir. Bu cari dolar takipli olmadığı için USD belge kesilemez."));
     if (state.priceCurrency === "USD") s2.append(rateBox());
     else if (docCur() === "USD") s3.append(rateBox());
-    else if (tracksUsd()) s3.append(el("div", { class: "rate-meta", text: "Kur: fatura anındaki WOLVOX kuru kullanılır." }));
+    else if (tracksUsd()) s3.append(rateBox());   // TL fatura: carinin $ karşılığı bu kurla (WOLVOX kuru eski olabilir)
     renderSummary();
+    renderOptions();
+  }
+
+  // ---------- seçenek çubuğu: EDM taslağı, fatura TL/USD, PDF ----------
+  function renderOptions() {
+    const me = state.me || {};
+    // Eski sunucu edm_upload göndermez: anahtar gösterilmez (seçim sunucuya ulaşmaz, fatura yine yüklenirdi)
+    const edmKnown = typeof me.edm_upload === "boolean";
+    $("opt-edm-box").hidden = !me.e_belge || !edmKnown;
+    const t = $("opt-edm");
+    t.disabled = !me.edm_upload || state.submitted;
+    t.checked = !!me.edm_upload && state.sendToEdm;
+    // Tek satır: kapalıyken etiket "Yalnızca WOLVOX" olur (uyarı rengi); ayrıntı ipucunda ve ekran okuyucuda
+    const off = !!me.edm_upload && !state.sendToEdm;
+    $("opt-edm-label").classList.toggle("off", off);
+    $("opt-edm-long").textContent = off ? "Yalnızca WOLVOX" : "EDM'ye taslak";
+    $("opt-edm-short").textContent = off ? "WOLVOX" : "EDM";
+    const edmHint = !me.edm_upload ? "EDM yüklemesi sunucuda kapalı; e-belge WOLVOX'tan gönderilir."
+      : state.sendToEdm ? "Kesilince numaralı taslak EDM portalına yüklenir; GİB'e gönderimi portaldan yaparsınız."
+      : "EDM'ye yüklenmez: fatura yalnızca WOLVOX'a yazılır, e-belgeyi WOLVOX'tan siz gönderirsiniz.";
+    $("opt-edm-box").title = edmHint;
+    $("opt-edm-desc").textContent = edmHint;
+
+    // Fatura para birimi = e-belge para birimi; seçim fiyat girişini de aynı birime çeker (karma durum 2./3. adımda)
+    const cur = docCur();
+    for (const b of document.querySelectorAll("#inv-cur button")) {
+      b.classList.toggle("active", b.dataset.cur === cur);
+      b.disabled = state.submitted || (b.dataset.cur === "USD" && !tracksUsd());
+    }
+    $("inv-cur").title = !state.customer ? "USD fatura yalnızca dolar takipli caride."
+      : !tracksUsd() ? (state.priceCurrency === "USD" ? "Fiyatlar $ girildi; fatura TL kesilir (cari dolar takipli değil)." : "Bu cari dolar takipli değil; fatura TL.")
+      : cur === "USD" ? (state.priceCurrency === "USD" ? "Fiyatlar ve e-belge dolar." : "Fiyatlar ₺ girildi; e-belge dolar (kurla çevrilir).")
+      : state.priceCurrency === "USD" ? "Fiyatlar $ girildi; e-belge TL (kurla çevrilir)." : "Fiyatlar ve e-belge TL.";
+
+    const inv = state.lastInvoice;
+    const pdfHint = inv ? (inv.name || "Fatura") + " · EDM'deki PDF görüntüsü"
+      : state.submitted ? "Bu fatura EDM'ye yüklenmedi; PDF yok."
+      : "PDF, fatura kesilip EDM'ye yüklenince açılır.";
+    $("opt-pdf-box").title = pdfHint;   // devre dışı düğmede ipucu her tarayıcıda görünmez
+    for (const id of ["pdf-view-btn", "pdf-dl-btn"]) {
+      const b = $(id);
+      if (!b.classList.contains("busy")) b.disabled = !inv;
+    }
+  }
+
+  function setInvoiceCurrency(c) {
+    if (state.submitted || (c === "USD" && !tracksUsd())) return;
+    state.priceCurrency = c;
+    if (tracksUsd()) state.docCurrency = c;
+    state.preview = null;
+    if (c === "USD") ensureRate();
+    renderCurrency(); renderLines();
+    if (state.step === 4) loadPreview();
+  }
+
+  function setSendToEdm(on) {
+    state.sendToEdm = on;
+    renderOptions();
+    if (state.step === 4 && state.preview) loadPreview();   // önizlemedeki bilgi notu güncellensin
   }
 
   function setPriceCurrency(c) {
@@ -127,8 +219,8 @@
       if (!state.csrf) await refreshCsrf();
       init.headers["X-CSRF-TOKEN"] = state.csrf;
     }
-    const r = await fetch("/web/api" + path, init);
-    if (r.status === 401) { location.replace("/login.html"); throw new Error("Oturum kapandı."); }
+    const r = await fetch(apiUrl(path), init);
+    if (r.status === 401) { location.replace(CFG.login); throw new Error("Oturum kapandı."); }
     if (r.status === 429) throw new Error("Çok fazla istek; biraz bekleyin.");
     const j = await r.json().catch(() => ({}));
     if (r.status === 400 && j.error_code === "CSRF" && !retried) { await refreshCsrf(); return api(path, opts, true); }
@@ -136,8 +228,62 @@
     return j;
   }
 
+  /** EDM'deki fatura PDF'i (taslak dahil). Son alınan saklanır: önizle + indir EDM'yi iki kez çağırmaz. */
+  let pdfCache = null;   // {externalId, blob}
+  async function fetchPdf(externalId) {
+    if (pdfCache && pdfCache.externalId === externalId) return pdfCache.blob;
+    const r = await fetch(apiUrl("/invoices/" + encodeURIComponent(externalId) + "/pdf"), { credentials: "same-origin" });
+    if (r.status === 401) { location.replace(CFG.login); throw new Error("Oturum kapandı."); }
+    if (!r.ok || !(r.headers.get("content-type") || "").includes("pdf")) {
+      const j = await r.json().catch(() => ({}));
+      throw new Error((j.errors && j.errors[0]) || "PDF alınamadı (" + r.status + ").");
+    }
+    const blob = new Blob([await r.arrayBuffer()], { type: "application/pdf" });
+    pdfCache = { externalId, blob };
+    return blob;
+  }
+
+  const pdfName = (externalId, name) => (name || externalId).replace(/[^\p{L}\p{N}._-]/gu, "_") + ".pdf";
+
+  function saveBlob(blob, fileName) {
+    const url = URL.createObjectURL(blob);
+    const a = el("a", { href: url, download: fileName });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  }
+
+  /** PDF'i al ve işle; basılan düğme beklerken kilitlenir ("Hazırlanıyor…"). */
+  async function withPdf(externalId, btn, fn) {
+    const text = btn.querySelector("span") || btn;
+    const old = text.textContent;
+    btn.disabled = true; btn.classList.add("busy"); text.textContent = "Hazırlanıyor…";
+    try { fn(await fetchPdf(externalId)); }
+    catch (e) { alert(e.message); }
+    finally { btn.disabled = false; btn.classList.remove("busy"); text.textContent = old; }
+  }
+
+  function downloadPdf(externalId, name, btn) {
+    return withPdf(externalId, btn, (blob) => saveBlob(blob, pdfName(externalId, name)));
+  }
+
+  let pdfUrl = null;
+  function previewPdf(externalId, name, btn) {
+    return withPdf(externalId, btn, (blob) => {
+      if (pdfUrl) URL.revokeObjectURL(pdfUrl);
+      pdfUrl = URL.createObjectURL(blob);
+      $("pdf-title").textContent = (name || "Fatura") + " · EDM görüntüsü";
+      $("pdf-frame").src = pdfUrl;
+      $("pdf-dialog-dl").onclick = () => saveBlob(blob, pdfName(externalId, name));
+      $("pdf-dialog").showModal();
+    });
+  }
+
+  function closePdf() {
+    $("pdf-dialog").close();
+  }
+
   async function refreshCsrf() {
-    const r = await fetch("/web/api/csrf", { credentials: "same-origin" });
+    const r = await fetch(apiUrl("/csrf"), { credentials: "same-origin" });
     state.csrf = (await r.json()).token;
   }
 
@@ -171,6 +317,12 @@
   // ---------- başlangıç ----------
   async function init() {
     state.me = await api("/me");
+    if (state.me.error_code) {
+      // Oturum var ama fatura servisine ulaşılamıyor (PHP sürümü: geçit kapalı/erişilemez) → girişe döndürme, hatayı göster
+      const e = new Error((state.me.errors && state.me.errors[0]) || "Fatura servisine ulaşılamadı.");
+      e.backend = true;
+      throw e;
+    }
     await refreshCsrf();
     const name = state.me.display_name || state.me.username;
     $("user-name").textContent = name;
@@ -195,6 +347,7 @@
     $("app").hidden = false;
     renderAll();
     loadRecent();
+    route();
   }
 
   // ---------- adımlar ----------
@@ -211,6 +364,7 @@
     }
     if (step >= 3 && !state.date) return "Fatura tarihi seçin.";
     if (step >= 3 && usesUsd() && !(state.rate > 0)) return "Dolar kurunu girin.";
+    if (step >= 3 && rateBlocked()) return "WOLVOX dolar kuru şüpheli: 3. adımda güncel kuru girin ya da \"bu kurla devam et\" deyin.";
     return null;
   }
 
@@ -240,6 +394,7 @@
     $("next-btn").hidden = state.step === 4;
     $("submit-btn").hidden = state.step !== 4 || state.submitted;
     renderSummary();
+    renderOptions();
   }
 
   function renderSummary() {
@@ -301,7 +456,8 @@
   function pickCustomer(c) {
     state.customer = c; state.customerCandidates = []; state.preview = null; $("customer-q").value = "";
     state.docCurrency = null;   // cari kartındaki varsayılan
-    if (usesUsd()) ensureRate();
+    state.rateAccepted = false;
+    if (tracksUsd()) ensureRate();
     renderAll();
   }
 
@@ -455,7 +611,10 @@
       expected_grand_total: withSubmit && state.preview ? state.preview.grand_total : null,
       price_currency: state.priceCurrency,
       document_currency: tracksUsd() ? docCur() : null,
-      exchange_rate: usesUsd() ? state.rate : null,
+      // Dolar fiyat / USD belge: kur zorunlu. Dolar takipli TL faturada: yalnızca WOLVOX kurundan farklı girildiyse (elle kur)
+      exchange_rate: usesUsd() ? state.rate : (tracksUsd() && manualRate() ? state.rate : null),
+      accept_rate: !!state.rateAccepted,
+      send_to_edm: state.sendToEdm,
     };
   }
 
@@ -477,7 +636,9 @@
     if (p.write && (p.write.dry_run || !p.write.allow_direct_db_write))
       alerts(notes, ["Prova modu: \"Faturayı kes\" kontrolleri çalıştırır ama WOLVOX'a yazmaz."], "alert-info");
     else if (p.write && p.write.e_belge)
-      alerts(notes, ["Kesilince fatura WOLVOX'a yazılır ve EDM'ye numaralı taslak olarak yüklenir; GİB'e gönderimi EDM portalından yaparsınız."], "alert-info");
+      alerts(notes, [edmUpload()
+        ? "Kesilince fatura WOLVOX'a yazılır ve EDM'ye numaralı taslak olarak yüklenir; GİB'e gönderimi EDM portalından yaparsınız."
+        : "Kesilince fatura yalnızca WOLVOX'a e-belge olarak yazılır; EDM'ye yüklenmez. Gönderimi WOLVOX'un e-belge ekranından yaparsınız."], "alert-info");
 
     const chip = $("doc-chip");
     if (p.customer || p.lines) {
@@ -541,7 +702,12 @@
 
   async function submit() {
     if (!state.preview || state.preview.error_code) return;
-    if (!confirm(state.customer.name + " adına " + TL(state.preview.grand_total) + " tutarında fatura kesilecek. Onaylıyor musunuz?")) return;
+    if (rateBlocked()) { $("step-error").textContent = stepError(3); return; }
+    const kur = tracksUsd() ? "\nDolar kuru: " + (state.rate > 0 ? rate4.format(state.rate) : "WOLVOX kuru") + (manualRate() ? " (elle girildi)" : "") : "";
+    const edm = state.me.e_belge && typeof state.me.edm_upload === "boolean"
+      ? "\nEDM: " + (edmUpload() ? "taslak olarak yüklenecek" : "YÜKLENMEYECEK (WOLVOX'tan göndereceksiniz)") : "";
+    const tutar = docCur() === "USD" && state.preview.usd ? AMT(state.preview.usd.total, "USD") + " (≈ " + TL(state.preview.grand_total) + ")" : TL(state.preview.grand_total);
+    if (!confirm(state.customer.name + " adına " + tutar + " tutarında fatura kesilecek." + kur + edm + "\nOnaylıyor musunuz?")) return;
     const btn = $("submit-btn");
     const label = btn.querySelector(".label");   // simgeler korunur, yalnızca yazı değişir
     btn.disabled = true;
@@ -559,6 +725,7 @@
     } else {
       state.submitted = true;
       const w = r.wolvox || {}, e = r.e_invoice || {};
+      state.lastInvoice = e.uuid ? { externalId: r.external_id, name: e.invoice_no || w.invoice_no } : null;
       box.append(el("div", { class: "result-card" },
         el("span", { class: "check", text: "✓" }),
         el("div", { class: "grow" },
@@ -566,6 +733,8 @@
           el("div", { class: "nos" },
             el("span", {}, el("span", { class: "muted", text: "WOLVOX no: " }), el("strong", { text: w.invoice_no || "-" })),
             e.invoice_no ? el("span", {}, el("span", { class: "muted", text: "e-Belge no: " }), el("strong", { text: e.invoice_no }), el("span", { class: "muted", text: " (EDM taslak)" })) : null)),
+        e.uuid ? el("button", { class: "btn btn-ghost", type: "button", text: "PDF önizle",
+          onclick: (ev) => previewPdf(r.external_id, e.invoice_no || w.invoice_no, ev.currentTarget) }) : null,
         el("button", { class: "btn btn-primary", type: "button", text: "Yeni fatura", onclick: reset })));
       renderSteps();
     }
@@ -575,7 +744,8 @@
 
   function reset() {
     Object.assign(state, { step: 1, clientId: newClientId(), customer: null, customerCandidates: [], lines: [], note: "", closed: false, preview: null, submitted: false, date: state.me.today,
-      priceCurrency: "TRY", docCurrency: null, rate: null });
+      priceCurrency: "TRY", docCurrency: null, rate: null, rateInfo: null, rateAccepted: false,   // yeni faturada WOLVOX kuru yeniden okunur
+      sendToEdm: true, lastInvoice: null });
     $("inv-date").value = state.date; $("inv-note").value = ""; $("inv-closed").checked = false; $("ai-message").value = "";
     $("customer-q").value = ""; $("stock-q").value = "";
     clear($("preview")); clear($("result")); clear($("ai-warnings")); clear($("stock-results")); $("ai-status").textContent = ""; $("step-error").textContent = "";
@@ -614,7 +784,8 @@
       if (r.closed !== null && r.closed !== undefined) { state.closed = r.closed; $("inv-closed").checked = r.closed; }
       state.priceCurrency = r.price_currency === "USD" ? "USD" : "TRY";
       state.docCurrency = null;
-      if (usesUsd()) await ensureRate();
+      state.rateAccepted = false;
+      if (tracksUsd() || usesUsd()) await ensureRate();
       state.preview = null; state.submitted = false;
       alerts(warn, r.warnings, "alert-warn");
       status.textContent = "Dolduruldu. Adımları kontrol edin.";
@@ -630,25 +801,128 @@
     }
   }
 
-  // ---------- son kesilenler ----------
-  const STATUS = {
-    COMPLETED: ["Tamamlandı", "badge-ok"], CREATED: ["WOLVOX'a yazıldı", "badge-ok"], E_INVOICE_PENDING: ["e-Belge bekliyor", "badge-warn"],
-    APPROVAL_REQUIRED: ["Onay bekliyor", "badge-warn"], CANCELLED: ["İptal", ""], FAILED: ["Hata", "badge-danger"],
-  };
+  // ---------- kesilen faturalar (yan panel + Faturalar sayfası) ----------
+  /** Faturanın durumu: WOLVOX'taki güncel hal (silinmiş / WOLVOX'tan gönderilmiş) entegrasyon durumundan önce gelir. */
+  function invoiceStatus(x) {
+    if (x.in_wolvox === false) return ["WOLVOX'ta silinmiş", "badge-danger"];
+    switch (x.status) {
+      case "COMPLETED": return ["EDM'ye yüklendi", "badge-ok"];
+      case "E_INVOICE_PENDING": return ["e-Belge bekliyor", "badge-warn"];
+      case "CREATED":
+        return x.wolvox_e_invoice_status === 2 ? ["WOLVOX'tan gönderildi", "badge-ok"]
+          : x.wolvox_e_invoice_status === 1 ? ["WOLVOX'tan gönderilecek", "badge-warn"]
+          : ["WOLVOX'a yazıldı", "badge-ok"];
+      default: return [x.status || "-", ""];
+    }
+  }
+  const shortDate = (iso) => new Date(iso + "T00:00:00").toLocaleDateString("tr-TR", { day: "2-digit", month: "2-digit", year: "numeric" });
+  const shortTime = (ts) => new Date(ts).toLocaleString("tr-TR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  const pdfButton = (x, cls) => x.has_pdf && x.in_wolvox !== false
+    ? el("button", { class: "btn btn-ghost btn-sm " + (cls || ""), type: "button", "aria-label": "PDF", title: "EDM'deki PDF görüntüsü (önizle / indir)",
+        onclick: (ev) => previewPdf(x.external_id, x.invoice_no, ev.currentTarget) }, icon("eye"), el("span", { text: "PDF" }))
+    : null;
 
   async function loadRecent() {
     const box = clear($("recent"));
     let list = [];
     try { list = await api("/invoices/recent"); } catch { return; }
-    if (!list.length) { box.append($("tpl-recent-empty").content.cloneNode(true)); return; }
-    box.append(el("ul", { class: "recent-list" }, list.slice(0, 8).map((x) => {
-      const [label, cls] = STATUS[x.status] || [x.status || x.result, ""];
+    if (!Array.isArray(list) || !list.length) { box.append($("tpl-recent-empty").content.cloneNode(true)); return; }
+    box.append(el("ul", { class: "recent-list" }, list.slice(0, 5).map((x) => {
+      const [label, cls] = invoiceStatus(x);
       return el("li", {},
         el("div", { class: "meta" },
-          el("strong", { text: x.edm_no || x.wolvox_no || "Numarasız" }),
-          el("small", { text: new Date(x.at).toLocaleString("tr-TR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) + " · " + (x.username || "-") })),
-        badge(label, cls));
+          el("strong", { text: x.invoice_no || "Numarasız" }),
+          el("small", { text: x.customer_name || x.customer_code || "-" }),
+          el("div", { class: "recent-sub" }, badge(label, cls),
+            el("small", { text: shortTime(x.cut_at) + (x.total !== null && x.total !== undefined ? " · " + TL(x.total) : "") }))),
+        el("div", { class: "recent-actions" }, pdfButton(x)));
     })));
+  }
+
+  // ---------- Faturalar sayfası ----------
+  const isoDate = (d) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  const todayDate = () => new Date((state.me && state.me.today ? state.me.today : isoDate(new Date())) + "T00:00:00");
+
+  /** Hazır aralıklar (yerel tarih): bugün, bu hafta (Pazartesi'den), bu ay, geçen ay, son 30 gün. */
+  function presetRange(kind) {
+    const t = todayDate();
+    const y = t.getFullYear(), m = t.getMonth();
+    switch (kind) {
+      case "today": return [t, t];
+      case "week": { const s = new Date(t); s.setDate(t.getDate() - ((t.getDay() + 6) % 7)); return [s, t]; }
+      case "month": return [new Date(y, m, 1), t];
+      case "last-month": return [new Date(y, m - 1, 1), new Date(y, m, 0)];
+      default: { const s = new Date(t); s.setDate(t.getDate() - 29); return [s, t]; }
+    }
+  }
+
+  function setRange(kind) {
+    const [f, t] = presetRange(kind);
+    $("f-from").value = isoDate(f); $("f-to").value = isoDate(t);
+    markPreset();
+    loadInvoices();
+  }
+
+  function markPreset() {
+    for (const b of document.querySelectorAll("#f-presets button")) {
+      const [f, t] = presetRange(b.dataset.range);
+      b.classList.toggle("active", $("f-from").value === isoDate(f) && $("f-to").value === isoDate(t));
+    }
+  }
+
+  let listSeq = 0;
+  async function loadInvoices() {
+    const from = $("f-from").value, to = $("f-to").value;
+    $("f-error").textContent = "";
+    if (!from || !to) { $("f-error").textContent = "Başlangıç ve bitiş tarihini seçin."; return; }
+    if (from > to) { $("f-error").textContent = "Başlangıç tarihi bitiş tarihinden sonra olamaz."; return; }
+    const seq = ++listSeq;   // hızlı ardışık filtrede eski yanıt yenisinin üzerine yazmasın
+    const list = clear($("inv-list")), head = clear($("inv-summary")), warn = clear($("inv-warnings"));
+    list.append(el("div", { class: "row muted" }, el("span", { class: "spinner" }), "Faturalar yükleniyor…"));
+    let r;
+    try { r = await api("/invoices?from=" + encodeURIComponent(from) + "&to=" + encodeURIComponent(to)); }
+    catch (e) { if (seq === listSeq) { clear(list); alerts(warn, [e.message], "alert-error"); } return; }
+    if (seq !== listSeq) return;
+    clear(list);
+    if (r.error_code) { alerts(warn, r.errors, "alert-error"); return; }
+    alerts(warn, r.warnings, "alert-warn");
+    head.append(
+      el("div", {}, el("h2", { text: r.count + " fatura" }),
+        el("span", { class: "muted", text: shortDate(r.from) + " – " + shortDate(r.to) + " · fatura tarihine göre" })),
+      el("div", { class: "list-total", title: "KDV dahil, TL (WOLVOX'ta silinenler hariç)", text: TL(r.total_tl || 0) }));
+    if (!r.items.length) { list.append(el("div", { class: "list-empty", text: "Bu aralıkta Kolay Fatura'dan kesilen fatura yok." })); return; }
+    list.append(el("div", { class: "table-wrap" }, el("table", { class: "table inv-table" },
+      el("thead", {}, el("tr", {},
+        el("th", { text: "Tarih" }), el("th", { text: "Fatura no" }), el("th", { text: "Cari" }),
+        el("th", { class: "num", text: "Tutar (KDV dahil)" }), el("th", { text: "Durum" }), el("th"))),
+      el("tbody", {}, r.items.map((x) => {
+        const [label, cls] = invoiceStatus(x);
+        return el("tr", { class: x.in_wolvox === false ? "deleted" : null },
+          el("td", { class: "date" }, el("strong", { text: shortDate(x.invoice_date) }),
+            el("small", { text: "Kesim " + shortTime(x.cut_at), title: "Kesim zamanı" }),
+            el("small", { text: "Kesen " + (x.username || "-") })),
+          el("td", { class: "no" }, el("strong", { text: x.invoice_no || "Numarasız" }),
+            x.edm_no && x.wolvox_no && x.wolvox_no !== x.edm_no ? el("small", { text: "WOLVOX " + x.wolvox_no }) : null),
+          el("td", { class: "cust" }, el("strong", { text: x.customer_name || x.customer_code || "-" }),
+            x.customer_name && x.customer_code ? el("small", { text: x.customer_code }) : null),
+          el("td", { class: "num amount" }, el("strong", { text: x.total !== null && x.total !== undefined ? TL(x.total) : "-" }),
+            x.document_currency === "USD" ? el("small", { text: "USD belge" }) : null),
+          el("td", { class: "status" }, badge(label, cls)),
+          el("td", { class: "actions" }, pdfButton(x)));
+      })))));
+  }
+
+  // ---------- görünüm: sihirbaz / Faturalar (#faturalar) ----------
+  function route() {
+    const invoices = location.hash === "#faturalar";
+    $("wizard-view").hidden = invoices;
+    $("invoices-view").hidden = !invoices;
+    $("nav-invoices").classList.toggle("active", invoices);
+    if (invoices) {
+      if (!$("f-from").value || !$("f-to").value) { setRange("30"); }
+      else loadInvoices();   // sayfaya her gelişte güncel liste (yeni kesilen fatura görünsün)
+    }
+    window.scrollTo({ top: 0 });
   }
 
   // ---------- olaylar ----------
@@ -666,9 +940,28 @@
   for (const b of document.querySelectorAll("#price-cur button")) b.addEventListener("click", () => setPriceCurrency(b.dataset.cur));
   for (const b of document.querySelectorAll("#doc-cur button")) b.addEventListener("click", () => setDocCurrency(b.dataset.cur));
   for (const b of document.querySelectorAll("#stepper button")) b.addEventListener("click", () => goto(Number(b.dataset.step)));
+  for (const b of document.querySelectorAll("#inv-cur button")) b.addEventListener("click", () => setInvoiceCurrency(b.dataset.cur));
+  $("opt-edm").addEventListener("change", (e) => setSendToEdm(e.target.checked));
+  $("pdf-view-btn").addEventListener("click", (e) => state.lastInvoice && previewPdf(state.lastInvoice.externalId, state.lastInvoice.name, e.currentTarget));
+  $("pdf-dl-btn").addEventListener("click", (e) => state.lastInvoice && downloadPdf(state.lastInvoice.externalId, state.lastInvoice.name, e.currentTarget));
+  $("pdf-dialog-close").addEventListener("click", closePdf);
+  window.addEventListener("hashchange", () => { if (state.me) route(); });
+  $("inv-filter").addEventListener("submit", (e) => { e.preventDefault(); markPreset(); loadInvoices(); });
+  for (const b of document.querySelectorAll("#f-presets button")) b.addEventListener("click", () => setRange(b.dataset.range));
+  for (const id of ["f-from", "f-to"]) $(id).addEventListener("change", markPreset);
+  $("pdf-dialog").addEventListener("close", () => {
+    $("pdf-frame").removeAttribute("src");
+    if (pdfUrl) { URL.revokeObjectURL(pdfUrl); pdfUrl = null; }
+  });
   $("logout-btn").addEventListener("click", async () => {
-    try { await api("/logout", { method: "POST" }); } finally { location.replace("/login.html"); }
+    try { await api("/logout", { method: "POST" }); } finally { location.replace(CFG.login); }
   });
 
-  init().catch(() => location.replace("/login.html"));
+  init().catch((e) => {
+    if (!e || !e.backend) { location.replace(CFG.login); return; }
+    document.body.append(el("div", { class: "login-card fatal" },
+      el("h1", { text: "Fatura servisine ulaşılamadı" }),
+      el("p", { class: "alert alert-error", text: e.message }),
+      el("button", { class: "btn btn-primary", type: "button", text: "Tekrar dene", onclick: () => location.reload() })));
+  });
 })();

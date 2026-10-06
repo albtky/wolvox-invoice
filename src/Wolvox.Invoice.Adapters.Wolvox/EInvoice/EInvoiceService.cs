@@ -62,9 +62,17 @@ public sealed class EInvoiceService(WolvoxReadOnlyDb db, string root)
         var f = src.Tables["FATURA"][0];
         var at = (DateTime)f["TARIHI"]!;
         var reader = new WolvoxWriteContextReader(db);
+        // Faturanın kendi kuru (FATURA_KUR) varsa o: entegrasyonun yazdığı kur ya fatura anındaki DOVIZ_HAREKET ya da kullanıcının
+        // elle girdiği kur (WOLVOX kuru eskiyken). Diğer semboller için fatura anındaki DOVIZ_HAREKET.
+        var own = src.Tables.GetValueOrDefault("FATURA_KUR") ?? new List<Dictionary<string, object?>>();
         var rates = new List<(string, decimal)>();
         foreach (var sym in await reader.ReadCurrencySymbolsAsync(ct))
-            if (await reader.ReadRateAsync(sym, at, ct) is { } r) rates.Add((sym, r.Sell));
+        {
+            var k = own.FirstOrDefault(r => (r.GetValueOrDefault("DOVIZ_BIRIMI") as string)?.Trim() == sym
+                                            && Convert.ToDecimal(r.GetValueOrDefault("DOVIZ_SATIS") ?? 0m, System.Globalization.CultureInfo.InvariantCulture) > 0);
+            if (k is not null) rates.Add((sym, Convert.ToDecimal(k["DOVIZ_SATIS"], System.Globalization.CultureInfo.InvariantCulture)));
+            else if (await reader.ReadRateAsync(sym, at, ct) is { } r) rates.Add((sym, r.Sell));
+        }
         var profileGuess = Convert.ToInt32(f["EFATURA_TURU"] ?? 0) == 2 ? UblProfile.EArsivFatura : UblProfile.TemelFatura;
         var xsltPath = EdmLocalConfig.XsltPath(root, profileGuess);
         var ubl = UblFromWolvox.Build(src, new UblFromWolvox.Options(

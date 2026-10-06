@@ -1,6 +1,8 @@
 # Production Hazırlığı
 
-Entegrasyonun production WOLVOX'a (şirket 001) **yazmaya** başlamadan önce tamamlanması gerekenler. Bu doküman hazırlandığında (2026-09-30) production'a yazma **kapalı**: kod production DB'ye yazmayı engelliyor (`WriteGuard`), `.env` bayrakları kapalı.
+Entegrasyonun production WOLVOX'a (şirket 001) **yazmaya** başlamadan önce tamamlanması gerekenler. Bu doküman hazırlandığında (2026-09-30) production'a yazma **kapalıydı**.
+
+> **Güncel (2026-10-05):** kullanıcı kararıyla canlıya geçildi. Sunucudaki API servisi production'a yazıyor (E2 aşağıda). Açık kalan engeller: E4 kısıtlı Firebird kullanıcısı (şimdilik SYSDBA), E5 yedek provası, E7 Firebird portunun kapatılması.
 
 Komutlardaki `<...>` alanları yer tutucudur. **Gerçek şifreler bu dosyaya, Git'e, e-postaya veya sohbete yazılmaz.**
 
@@ -14,7 +16,7 @@ Bunlar tamamlanmadan production yazımı açılamaz:
 |---|---|---|---|
 | E1 | **Belge türü / sayaç seçimi** | Kararlaştırıldı + kodlandı; WEB'de gönderim testi bekliyor | **Karar (kullanıcı, 2026-10-01):** sayaç **WOLVOX_SF (22, A seri)** kalır. WOLVOX'un kendi akışıyla aynı: A seri ilk kayıt, gönderimde EDM resmi numarası (`FATURA_NO`), A numarası `FATURA_NO_ERP`'de. e-Fatura/e-Arşiv ayrımı `EFATURA_TURU` = `CARI.EFATURA_KULLAN` (1/2). Otomatik 23/43 seçimi gereksiz. `Write/EInvoiceTypeCheck.cs` onayda kontrol eder: kart e-Arşiv ama VKN GİB listesinde (`EFATURA_FIRMA`) → `DOCUMENT_TYPE_MISMATCH`; kart e-Fatura ama listede yok → uyarı (liste eksik: 434 fatura sorunsuz gönderilmiş); tür boş → durdurulur; 23/43 yapılandırılırsa cariyle uyumu. **Kalan:** entegrasyonun yazdığı bir faturanın WOLVOX'tan EDM'ye gönderilip resmi numara aldığı doğrulanmadı (WEB'den gönderim EDM portalına gerçek taslak düşürür; kullanıcı kararı). Resmi seri/tarih sırası EDM'de yönetilir. |
 | E1b | **Fatura tarihi** | Kodlandı; WEB'de test yazımı bekliyor | **Karar (kullanıcı, 2026-10-01).** `invoice_date` boş/bugün → onay anı; geçmiş gün → o gün + onay saati. En fazla 7 gün geriye (onay günü esas; onayda yeniden doğrulanır), ileri tarih yok. Kur fatura anına göre. `KAYIT_TARIHI` = onay anı; `FATURA.VADESI` ve borç `CARIHR.VADESI` = kayıt günü; tahsilat vadesi fatura günü. Geriye tarihlide istek ve onay yanıtında EDM seri uyarısı. Kurallar production geçmişinden (`scripts/discovery/backdated-invoices.sql`, 60+ geriye tarihli fatura). DRY_RUN planı doğrulandı; gerçek yazım WEB'de henüz yapılmadı. |
-| E2 | **Production yazma kilidi** | Bilinçli olarak kapalı | `WriteGuard` production DB'yi her koşulda reddediyor. Açmak için ayrı, açık bir anahtar (ör. `WOLVOX_ALLOW_PRODUCTION_WRITE=true` + `WOLVOX_WRITE_ALLOWED_DB`) ile kod değişikliği ve inceleme gerekir. |
+| E2 | **Production yazma kilidi** | **Açıldı (kullanıcı kararı 2026-10-04/05)** | `WriteGuard`: production (DB yolu `WOLVOX_DATABASE` ile aynı) yalnızca `productionCapable` çağıranda (API servisi; CLI asla) ve `WOLVOX_ALLOW_PRODUCTION_WRITE=true` + `WOLVOX_WRITE_ALLOWED_DB` = prod yolu + `ALLOW_DIRECT_DB_WRITE=true` + `DRY_RUN=false` iken. Kapatmak: sunucu `.env`'inde `WOLVOX_ALLOW_PRODUCTION_WRITE=false` (ya da `DRY_RUN=true`) + servisi yeniden başlatmak. Testler: `WriteGuardTests`. |
 | E3 | **e-Belge gönderim süreci** | Karar bekliyor | Entegrasyon e-belge göndermez; faturayı "gönderilecek" (`EFATURA_DURUM=1`) bırakır. WEB testlerinde bu faturalar kendiliğinden gönderilmedi. Production'da kimin, hangi WOLVOX ekranından, ne sıklıkla göndereceği belirlenmeli. İsteğe bağlı: e-belge durum takibi (GİB no'sunu API kaydına yansıtma) geliştirilmesi. |
 | E4 | **Kısıtlı Firebird kullanıcısı** | Yapılacak | Bölüm 1. |
 | E5 | **Yedek + geri dönüş provası** | Yapılacak | Bölüm 2. |

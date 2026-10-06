@@ -40,6 +40,7 @@ dotnet test WolvoxInvoice.sln
 | `edm-get <no1,no2> \| --uuid <uuid> [--pdf]` | EDM'den XML/PDF okur → `docs/diff/edm/` | Hayır (EDM okuma) |
 | `edm-extract-config <ref.xml> [--supplier] [--kamu]` | Referans UBL'den XSLT şablonu (ve firma bilgisi; KAMU referansından firma IBAN'ı → `config/edm-kamu.local.json`) → git dışı `config/` | Yerel dosya |
 | `web-user list \| add \| password \| disable \| enable \| unlock \| reset-2fa \| audit` | Web arayüzü kullanıcıları (`docs/web-ui.md`); şifre ekrandan gizli | Yerel (`data/web.db`) |
+| `scripts\php\package.ps1 [-Dev]` | Kolay Fatura PHP paketi (`publish\kolay-fatura-php.zip`); `-Dev`: şablon/CSS/JS'yi `php/kolay-fatura` altına kopyalar. PHP testleri: `php php/kolay-fatura/tests/run.php`, kullanıcılar: `php bin/kf-user.php …` | Hayır |
 | `search-eval [--n 200]` | Web cari aramasının gerçek veride ölçümü (adı bozup arar; yalnızca oranlar) | Hayır |
 | `edm-load-draft <BLKODU> --confirm <BLKODU> [--generate-id] [--write-back] [--request <json>]` | WEB faturasını EDM'ye **taslak** yükler; `--write-back` EDM numarasını WOLVOX'a yazar | **Evet** (`EDM_SEND_ENABLED` + yazma izinleri) |
 
@@ -96,7 +97,7 @@ Yeni bir alan, iskonto türü, belge türü vb. desteklenecekse:
 ## Commit / push
 
 - Uzak depo: `github.com/Prodos-Bilisim/wolvox-invoice` (private), dal `main`.
-- Commit öncesi: `git diff --cached --name-only` kontrolü. `.env`, `data/`, `logs/`, `publish/`, `docs/diff/`, `.claude/settings.local.json` **asla** girmez. Ayrıca gizli değer taraması yapılır: `.env`'deki değerler ve bilinen hassas değerler `git grep --cached` ile değer yazdırılmadan aranır.
+- Commit öncesi: `git diff --cached --name-only` kontrolü. `.env`, `data/` (web kullanıcıları, anahtarlar), `logs/`, `publish/`, `docs/diff/`, `config/*.local.json`, `config/edm-xslt/`, `config/certs/`, `*.pfx`/`*.pem`/`*.key`, `*API REQUEST*.txt`, `.claude/settings.local.json`, `.claude/launch.json` **asla** girmez. Ayrıca gizli değer taraması yapılır: `.env`'deki değerler ve bilinen hassas değerler `git grep --cached` ile değer yazdırılmadan aranır.
 - Gerçek cari verisi içeren dosyalar (ör. gerçek cariye ait `golden-*.json`) `docs/diff/` altında tutulur.
 - Commit mesajı sonu: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`
 
@@ -110,3 +111,10 @@ Yeni bir alan, iskonto türü, belge türü vb. desteklenecekse:
 - **PowerShell `[ordered]@{15949='…'}`:** tamsayı anahtar `$h[$k]` ile **indeks** olarak yorumlanır → anahtarları dize yapın.
 - **Sunucu bağlantısı ara sıra kopuyor** (`Unable to complete network request`): bir kez tekrar deneyin.
 - **Firebird 2.5:** şifrenin ilk 8 karakteri anlamlı; generator yetkisi yok; kullanıcılar sunucu genelinde, GRANT'lar DB başına.
+- **Yer tutucu `<ad>`:** dokümandaki `web-user add <ad>` aynen yazılırsa PowerShell `<` işaretini yönlendirme sanıp hata verir; gerçek kullanıcı adını yazın.
+- **`… | Select-Object -First N`:** yerel bir komutun çıktısını keserken süreci de erken sonlandırır; komut işini bitirmeden ölür (ör. `web-user reset-2fa --secret-file` dosyayı yazmadan). Çıktıyı kesmeyin ya da dosyaya yönlendirin.
+- **Çalışan sunucu `bin`'i kilitler:** `dotnet run --project src/Wolvox.Invoice.Api` açıkken aynı projeyi derlemek "dosya kullanımda" hatası verir. Ya sunucuyu durdurun ya da `dotnet build … -p:OutDir=<geçici klasör>` ile ayrı klasöre derleyin.
+- **Yalıtılmış web denemesi:** açık sunucuya dokunmadan denemek için `.env`'in geçici kopyası (farklı `API_URLS`/`WEB_URLS`, ör. 5081/8091, geçici `WEB_USERS_DB`) ile ayrı örnek çalıştırılır; iş bitince kopya ve geçici veritabanı silinir.
+- **Aynı localhost'ta iki sunucu:** çerezler port ayırmaz; iki örnek arasında geçişte yeniden giriş istenir (beklenen).
+- **Tarayıcı önbelleği:** statik dosyalar `no-cache` ile sunulur; yine de eski sürüm görünürse sunucuyu yeniden başlatıp Ctrl+F5.
+- **Web kullanıcısı şifresi borudan:** `web-user` yönlendirilmiş girdiyi UTF-8 okur ve BOM'u atar (PS 5.1 boruya BOM ekleyebiliyor). Giriş reddedilirse nedeni `web-user audit` gösterir.

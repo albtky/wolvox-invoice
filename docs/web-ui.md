@@ -5,9 +5,22 @@ Aynı Windows servisinin (Wolvox.Invoice.Api) içinde, entegrasyon API'sinden **
 ## Adımlar
 
 1. **Cari:** ad, VKN/TCKN ya da cari kodu ile WOLVOX'ta arama (Türkçe harf duyarsız: "şeker" = "SEKER"). Kartta e-Fatura/e-Arşiv ve kamu kurumu bilgisi görünür.
-2. **Ürünler:** stok arama (ad, kod, barkod); satırda adet, birim fiyat, **KDV dahil** seçimi, KDV oranı (stok kartından).
+2. **Ürünler:** stok arama (ad, kod, barkod); satırda adet, birim fiyat, **KDV dahil** seçimi, KDV oranı (stok kartından). Kalem düzeni kalem alanının genişliğine göre (CSS container query, ekran genişliğine göre değil): alan ≥ 900 px tek satır tablo; daha darsa ürün (seçim/arama) tam satır, altında adet / fiyat / KDV / tutar; ≤ 460 px 2×2. Yan panelli düzende ana sütun ~780 px olduğu için masaüstünde de ürün tam satır görünür.
 3. **Fatura bilgileri:** tarih (bugün ya da en fazla 7 gün geri), not, peşin tahsilat (kapalı fatura, kasa).
 4. **Kontrol ve kes:** sunucu önizlemesi (doğrulama, eşleştirme, tutarlar, e-belge türü/KAMU, yazma planı; WOLVOX'a yazılmaz) → onay → "Faturayı kes".
+
+**Seçenek çubuğu** (adım çubuğunun altı, 2026-10-06): adım çubuğu gibi **tek satır** ve aynı yükseklik. Açıklamalar `title` ipucunda (EDM için ekran okuyucu metni de var). Telefonda kısa etiket ("EDM"/"WOLVOX"), PDF düğmeleri yalnızca simge. Geniş ekranda (≥1200 px) her öğenin solunda simge.
+- **EDM'ye taslak gönder** (aç/kapa, varsayılan açık). Yalnızca `WOLVOX_EBELGE=true` ve `EDM_SEND_ENABLED=true` iken etkindir (`/me` → `edm_upload`). Kapalıyken `send_to_edm:false` gider. Fatura WOLVOX'a e-belge olarak yazılır ("gönderilecek" durumda), EDM'ye yüklenmez, kayıt `CREATED` kalır. UUID ayrılmadığı için `e-invoice/retry` de yüklemez. Kullanıcı e-belgeyi WOLVOX'un kendi gönderim ekranından gönderir. Bu durumda UBL WOLVOX'unkidir: eski `DVZ_KUR` gibi bilinçli farklar uygulanmaz. Eski sunucu `edm_upload` göndermez; anahtar o zaman gizlenir.
+- **Fatura ₺ TL / $ USD** (tek seçim): fiyat ve belge para birimini birlikte ayarlar. USD yalnızca $ takipli caride seçilebilir. Karma durum (dolar fiyat + TL belge ya da tersi) 2./3. adımdaki ayrıntılı seçicilerle kurulur; çubuk bunu ipucu olarak gösterir.
+- **PDF önizle / indir:** kesilip EDM'ye yüklenen faturada açılır (`/invoices/{id}/pdf`). Önizleme bir pencerede `blob:` iframe'iyle gösterilir; CSP'ye `frame-src blob:` eklendi (.NET ve PHP). PDF bir kez alınır, önizle ve indir aynı kopyayı kullanır. "Son kesilenler"deki PDF düğmesi de önizleme açar.
+
+**Faturalar sayfası** (üst çubukta rozetlerin sağında "Faturalar"; `#faturalar`, aynı sayfa içinde görünüm, 2026-10-06):
+- Kolay Fatura'dan kesilen, **WOLVOX'a yazılmış** faturalar (`WEB-…` kayıtları; prova/hata denemeleri listelenmez). Kaynak entegrasyonun deposu (`submissions`); cari adı WOLVOX cari listesinden, kesen kullanıcı ve kesim zamanı web denetim kaydından (`web_audit`, sonuç Created/Completed/EInvoicePending).
+- **Tarih aralığı** fatura tarihine göre (geriye tarihli fatura kendi tarihinde); hazır aralıklar Bugün / Bu hafta / Bu ay / Geçen ay / Son 30 gün (varsayılan). En fazla 366 gün, 2000 kayıt. Toplam KDV dahil TL; WOLVOX'ta silinenler toplama girmez.
+- **WOLVOX'taki güncel hal** salt okunur eklenir (`FATURA.BLKODU`, `FATURA_NO`, `EFATURA_DURUM`): fatura WOLVOX'ta yoksa "WOLVOX'ta silinmiş"; EDM'ye yüklenmeden kesilip WOLVOX'tan gönderilmişse numara WOLVOX'taki EDM numarası ve "WOLVOX'tan gönderildi" (`EFATURA_DURUM` 2), henüz gönderilmemişse "WOLVOX'tan gönderilecek" (1). WOLVOX'a ulaşılamazsa liste depo bilgisiyle gelir, uyarı gösterilir.
+- Satırda PDF önizleme penceresini açar. EDM'deki anahtar: entegrasyonun yüklediği ETTN; yoksa (EDM'ye taslak gönder kapalıyken kesilip **WOLVOX'tan gönderilmiş** fatura, `EFATURA_DURUM` 2) WOLVOX'taki `EFATURA_GUID`, o da yoksa GİB numarası (`EFATURA_FATURANO` / `FATURA_NO`) (`WebInvoiceService.PdfKey`). WOLVOX'tan henüz gönderilmemiş faturada PDF yok. Telefonda satırlar kart düzenine geçer.
+- **Son kesilenler** (yan panel): aynı kaynaktan son 5 fatura (numara, cari, durum, kesim zamanı · tutar, PDF) + "Tüm faturalar" bağlantısı.
+- Uçlar: `GET /invoices?from=yyyy-MM-dd&to=yyyy-MM-dd` (web `/web/api`, geçit `/gateway/v1`, PHP `api.php?r=/invoices`), `GET /invoices/recent` (son 5).
 
 **Mesajla doldur:** serbest metin ("ABC Yapı'ya 3 adet A4 kağıt, adedi 150 TL KDV dahil, tarih dün") yapay zekâya gider. Dönen alanlar (cari adı/VKN, ürünler, adet, fiyat, KDV dahil/hariç, KDV oranı, tarih, not, peşin) WOLVOX'ta **yerelde** aranır ve adımlar doldurulur. Tek aday ya da kod/VKN/barkod/birebir ad eşleşmesi seçili gelir. Diğer durumlarda kullanıcı seçer. Fatura **her zaman kullanıcı onayıyla** kesilir (kullanıcı kararı; `AUTO_INVOICE=false` ile uyumlu).
 
@@ -120,7 +133,11 @@ Statik dosyalar `Cache-Control: no-cache` ile sunulur: güncellemeden sonra tara
 
 - `src/Wolvox.Invoice.Api/Web/`: `WebSetup` (DI, ara katmanlar, uçlar), `WebOptions`, `WebInvoiceService` (+ `WebInvoiceMapper`), `AiInvoiceParser`.
 - `src/Wolvox.Invoice.Api/wwwroot/`: `index.html`, `login.html`, `js/app.js`, `js/login.js`, `css/app.css`.
+  - Bu dosyalar PHP sürümüyle ortaktır; yollar görelidir.
+  - Sunucu adresleri `<meta name="kf-api|kf-login|kf-home">` etiketlerinden okunur: .NET'te `web/api`, PHP'de `api.php?r=`.
+  - Arayüz değişince PHP paketi yeniden üretilir: `scripts\php\package.ps1`.
+- `Web/GatewayOptions.cs`, `Web/GatewaySetup.cs`: PHP geçidi (`/gateway/v1`). Ayrıntı: [../php/kolay-fatura/README.md](../php/kolay-fatura/README.md).
 - `src/Wolvox.Invoice.Core/Auth/`: `PasswordHasher`, `Totp`, `WebUserStore`. `Core/Text/TurkishSearch`. `Adapters.Wolvox/WolvoxDirectory`.
 - `InvoiceApiService.PreviewAsync`: önizleme (geçici depo, yazım yok).
-- Uçlar (`/web/api`): `GET csrf`, `POST login`, `POST logout`, `GET me`, `GET customers?q=`, `GET stocks?q=`, `POST parse`, `POST preview`, `POST invoices`, `GET invoices/recent`.
+- Uçlar (`/web/api`): `GET csrf`, `POST login`, `POST logout`, `GET me`, `GET customers?q=`, `GET stocks?q=`, `POST parse`, `POST preview`, `POST invoices`, `GET invoices/recent` (son 5), `GET invoices?from=&to=` (Faturalar sayfası), `GET invoices/{id}/pdf`.
 - Testler: `tests/Wolvox.Invoice.Tests/WebTests.cs` (TOTP RFC 6238 vektörleri, kilit/damga, Türkçe arama, KDV dahil çevirme, yapay zekâ yanıtı, güvensiz ayar reddi).

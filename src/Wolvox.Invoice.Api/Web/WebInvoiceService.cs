@@ -1,5 +1,6 @@
 using System.Globalization;
 using Wolvox.Invoice.Adapters.Wolvox;
+using Wolvox.Invoice.Adapters.Wolvox.Write;
 using Wolvox.Invoice.Core.Auth;
 using Wolvox.Invoice.Core.Config;
 using Wolvox.Invoice.Core.Invoice;
@@ -26,8 +27,46 @@ public sealed class WebInvoiceDraft
     /// <summary>e-belge para birimi: TRY / USD (USD yalnızca dolar takipli caride). Boşsa cari kartı.</summary>
     public string? DocumentCurrency { get; set; }
 
-    /// <summary>Kur (1 $ = ? ₺, en fazla 4 ondalık). Dolar fiyat ya da USD belgede zorunlu.</summary>
+    /// <summary>Kur (1 $ = ? ₺, en fazla 4 ondalık). Dolar fiyat ya da USD belgede zorunlu; dolar takipli caride TL faturada da verilebilir.</summary>
     public decimal? ExchangeRate { get; set; }
+
+    /// <summary>Kur uyarısına rağmen WOLVOX kuruyla kesmeyi kullanıcı onayladı (kur verilmediğinde).</summary>
+    public bool AcceptRate { get; set; }
+
+    /// <summary>e-belge EDM portalına taslak olarak yüklensin (varsayılan). false: yalnızca WOLVOX'a yazılır, WOLVOX'tan gönderilir.</summary>
+    public bool SendToEdm { get; set; } = true;
+}
+
+/// <summary>
+/// WOLVOX kur denetimi (2026-10-05, production): WOLVOX döviz kartındaki eski kuru (45,2714) fatura kaydında DOVIZ_HAREKET'e
+/// yeniden yazıyor; gerçek kur 49,02 iken son kayıt 45,27 oldu, ayrıca 2027 tarihli kayıtlar var. Uyarılar kullanıcıya gösterilir;
+/// kur uyarılıyken fatura ancak elle kur ya da açık onayla kesilir.
+/// </summary>
+public static class RateCheck
+{
+    /// <summary>Son kur, son 14 günün en yüksek kurundan bu orandan fazla düşükse şüpheli (TL'de 2 haftada %3 değer kazanımı olağan dışı).</summary>
+    public const decimal MaxDropFromRecentPeak = 0.03m;
+    private static readonly CultureInfo Tr = CultureInfo.GetCultureInfo("tr-TR");
+
+    public static List<string> Warnings(ExchangeRate? latest, IReadOnlyList<ExchangeRate> history, int futureCount, DateTime? firstFuture, DateTime now)
+    {
+        var w = new List<string>();
+        if (latest is null || latest.Sell <= 0)
+        {
+            w.Add("WOLVOX'ta dolar kuru kaydı yok; kuru elle girin.");
+            return w;
+        }
+        var age = now - latest.Date;
+        if (age > TimeSpan.FromDays(1))
+            w.Add($"WOLVOX kur kaydı {(int)age.TotalDays} gün önceye ait ({latest.Date.ToString("dd.MM.yyyy HH:mm", Tr)}).");
+        var recent = history.Where(h => h.Sell > 0 && h.Date >= now.AddDays(-14)).Select(h => h.Sell).ToList();
+        if (recent.Count > 0 && recent.Max() is var peak && latest.Sell < peak * (1 - MaxDropFromRecentPeak))
+            w.Add($"WOLVOX son kuru ({latest.Sell.ToString("N4", Tr)}) son 14 günün en yüksek kurundan ({peak.ToString("N4", Tr)}) " +
+                  $"%{((1 - latest.Sell / peak) * 100).ToString("N1", Tr)} düşük; WOLVOX döviz kartındaki eski kur olabilir.");
+        if (futureCount > 0)
+            w.Add($"WOLVOX'ta ileri tarihli {futureCount} dolar kuru kaydı var (ilki {firstFuture?.ToString("dd.MM.yyyy", Tr)}); WOLVOX'ta düzeltilmeli.");
+        return w;
+    }
 }
 
 public sealed class WebInvoiceLine
@@ -94,8 +133,9 @@ public static class WebInvoiceMapper
             // KAMU: harcama birimi = carinin VKN'si (WOLVOX'taki 342 KAMU faturasının 341'i); kullanıcı 4. adımda görür
             SpendingUnitTaxNumber = customer.PublicInstitution ? customer.TaxNumber : null,
             DocumentCurrency = d.DocumentCurrency,
-            // Kur yalnızca dolar takipli caride WOLVOX'a yazılır (alış = satış = kur); TL caride $ fiyat burada TL'ye çevrilir
-            ExchangeRate = customer.CurrencySymbol == "$" && UsesUsd(d) ? d.ExchangeRate : null,
+            // Kur yalnızca dolar takipli caride WOLVOX'a yazılır (alış = satış = kur; TL faturada da: WOLVOX kuru eski olduğunda
+            // kullanıcı düzeltir, 2026-10-05). TL caride $ fiyat burada TL'ye çevrilir, kur yazılmaz.
+            ExchangeRate = customer.CurrencySymbol == "$" ? d.ExchangeRate : null,
         },
         Items = d.Lines.Select(l => new InvoiceItem
         {
@@ -112,16 +152,110 @@ public static class WebInvoiceMapper
 /// <summary>Web sihirbazının iş mantığı: arama, mesajdan doldurma, önizleme, kesme. WOLVOX'a yazım mevcut onay akışından.</summary>
 public sealed class WebInvoiceService(
     InvoiceApiService api, WolvoxDirectory directory, WebUserStore users, AiInvoiceParser ai, AiOptions aiOptions,
-    IntegrationOptions options, WolvoxReadOnlyDb db, ILogger<WebInvoiceService> log)
+    IntegrationOptions options, WolvoxReadOnlyDb db, IReadOnlyDictionary<string, string> env, ILogger<WebInvoiceService> log)
 {
+    /// <summary>EDM'den okunan fatura PDF'i ya da hata (kod + kullanıcıya gösterilecek metin).</summary>
+    public sealed record PdfResult(byte[]? Content, string FileName, string? ErrorCode = null, string? Error = null, int Status = 200);
+
+    /// <summary>
+    /// Siteden kesilen faturanın PDF görüntüsü EDM'den (GetInvoice, PDF; yalnızca okuma — taslak için de çalışır, 16042/PBS…130).
+    /// Fatura kayıttaki EDM UUID'siyle aranır; kayıt dışı/başka kaynaklı faturalar verilmez.
+    /// </summary>
+    public async Task<PdfResult> PdfAsync(string externalId, string user, string? ip, CancellationToken ct)
+    {
+        if (!externalId.StartsWith("WEB-", StringComparison.Ordinal) || !WebInvoiceMapper.IsValidClientId(externalId[4..]))
+            return new PdfResult(null, "", "VALIDATION_ERROR", "Geçersiz fatura kimliği.", 400);
+        var rec = api.Get(externalId);
+        if (rec is null || rec.WolvoxInvoiceId is null) return new PdfResult(null, "", "NOT_FOUND", "Fatura bulunamadı.", 404);
+
+        // EDM'ye entegrasyon yüklemediyse (ör. "EDM'ye taslak gönder" kapalı) fatura WOLVOX'tan gönderilmiş olabilir: ETTN WOLVOX'ta
+        WolvoxWriteContextReader.InvoiceState? state = null;
+        if (string.IsNullOrEmpty(rec.EdmUuid))
+        {
+            try { state = (await new WolvoxWriteContextReader(db).ReadInvoiceStatesAsync(new[] { rec.WolvoxInvoiceId.Value }, ct)).GetValueOrDefault(rec.WolvoxInvoiceId.Value); }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                log.LogWarning("PDF: WOLVOX durumu okunamadı ({Error})", ex.GetType().Name);
+                return new PdfResult(null, "", "WOLVOX_UNAVAILABLE", "WOLVOX'a ulaşılamadı; faturanın e-belge bilgisi okunamadı.", 503);
+            }
+            if (state is null) return new PdfResult(null, "", "NOT_FOUND", "Fatura WOLVOX'ta bulunamadı (silinmiş olabilir).", 404);
+        }
+        var (edmId, edmUuid) = PdfKey(rec, state);
+        if (edmId is null && edmUuid is null)
+            return new PdfResult(null, "", "NO_EDOCUMENT",
+                "Bu fatura EDM'ye yüklenmedi ve WOLVOX'tan da henüz gönderilmedi; PDF, e-belge gönderildikten sonra açılır.", 409);
+        Wolvox.Invoice.Edm.EdmOptions edmOptions;
+        try { edmOptions = Wolvox.Invoice.Edm.EdmOptions.FromEnv(env); }
+        catch (InvalidOperationException) { return new PdfResult(null, "", "EDM_NOT_CONFIGURED", "EDM bağlantısı yapılandırılmamış.", 503); }
+        try
+        {
+            await using var edm = await Wolvox.Invoice.Edm.EdmReadClient.LoginAsync(edmOptions);
+            var inv = (await edm.GetOutgoingInvoiceAsync(edmUuid is null ? edmId : null, edmUuid, Wolvox.Invoice.Edm.Generated.INVOICE_CONTENT_TYPE.PDF)).FirstOrDefault();
+            var pdf = ExtractPdf(inv?.CONTENT?.Value);
+            if (pdf is null)
+                return new PdfResult(null, "", "EDM_PDF_NOT_FOUND", "EDM'de bu faturanın PDF'i bulunamadı (taslak portalda silinmiş olabilir).", 404);
+            users.Audit(user, "pdf", "OK", externalId, ip);
+            return new PdfResult(pdf, $"{rec.EdmInvoiceNo ?? edmId ?? inv?.ID ?? edmUuid}.pdf");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log.LogWarning(ex, "EDM PDF okunamadı: {ExternalId}", externalId);
+            return new PdfResult(null, "", "EDM_ERROR", "EDM'ye ulaşılamadı ya da PDF okunamadı; biraz sonra tekrar deneyin.", 502);
+        }
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex GibNo = new(@"^[A-Z0-9]{3}\d{13}$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// EDM'de PDF'i aranacak anahtar: entegrasyonun yüklediği ETTN; yoksa WOLVOX'tan gönderilmiş faturanın (EFATURA_DURUM 2)
+    /// EFATURA_GUID'i, o da yoksa GİB numarası (EFATURA_FATURANO / FATURA_NO, ör. PBE2026000000433). Hiçbiri yoksa (null, null).
+    /// </summary>
+    public static (string? Id, string? Uuid) PdfKey(Wolvox.Invoice.Core.Idempotency.SubmissionRecord rec, WolvoxWriteContextReader.InvoiceState? wolvox)
+    {
+        if (!string.IsNullOrEmpty(rec.EdmUuid)) return (rec.EdmInvoiceNo, rec.EdmUuid);
+        if (wolvox is not { EInvoiceStatus: 2 }) return (null, null);
+        var guid = wolvox.EInvoiceGuid?.Trim().Trim('{', '}');
+        if (Guid.TryParse(guid, out var g)) return (wolvox.EInvoiceNo ?? wolvox.InvoiceNo, g.ToString().ToUpperInvariant());
+        var no = new[] { wolvox.EInvoiceNo, wolvox.InvoiceNo }.Select(n => n?.Trim()).FirstOrDefault(n => n is not null && GibNo.IsMatch(n));
+        return (no, null);
+    }
+
+    /// <summary>EDM içeriği doğrudan PDF ya da içinde PDF olan ZIP olabilir.</summary>
+    public static byte[]? ExtractPdf(byte[]? content)
+    {
+        if (content is not { Length: > 4 }) return null;
+        if (content[0] == (byte)'%' && content[1] == (byte)'P' && content[2] == (byte)'D' && content[3] == (byte)'F') return content;
+        if (content[0] == (byte)'P' && content[1] == (byte)'K')
+        {
+            using var zip = new System.IO.Compression.ZipArchive(new MemoryStream(content));
+            var entry = zip.Entries.FirstOrDefault(e => e.FullName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase));
+            if (entry is null) return null;
+            using var s = entry.Open();
+            using var ms = new MemoryStream();
+            s.CopyTo(ms);
+            return ExtractPdf(ms.ToArray());
+        }
+        return null;
+    }
+
     /// <summary>
     /// Önerilen dolar kuru: şu anki son DOVIZ_HAREKET kaydı (satış), tarihiyle. WOLVOX'ta bu tablo bazen eski kur kaydıyla
     /// güncelleniyor (2 Eylül'de 48,19'dan sonra 45,27 kaydı) → arayüz tarihi gösterir, kullanıcı kuru düzeltebilir.
     /// </summary>
-    public async Task<object?> RateAsync(CancellationToken ct) =>
-        await new Wolvox.Invoice.Adapters.Wolvox.Write.WolvoxWriteContextReader(db).ReadRateAsync("$", DateTime.Now, ct) is { } r
-            ? new { r.Symbol, r.Buy, r.Sell, r.Date }
-            : null;
+    public async Task<object?> RateAsync(CancellationToken ct)
+    {
+        var (latest, warnings) = await RateStatusAsync(ct);
+        return new { Symbol = "$", latest?.Buy, latest?.Sell, latest?.Date, Warnings = warnings };
+    }
+
+    /// <summary>Şu anki WOLVOX dolar kuru ve denetim uyarıları (bkz. <see cref="RateCheck"/>).</summary>
+    private async Task<(ExchangeRate? Latest, List<string> Warnings)> RateStatusAsync(CancellationToken ct)
+    {
+        var now = DateTime.Now;
+        var (history, futureCount, firstFuture) = await new WolvoxWriteContextReader(db).ReadRateHistoryAsync("$", now, 30, ct);
+        var latest = history.FirstOrDefault();
+        return (latest, RateCheck.Warnings(latest, history, futureCount, firstFuture, now));
+    }
 
     public const int MaxBackdateDays = 7;
     private static readonly CultureInfo Tr = CultureInfo.GetCultureInfo("tr-TR");
@@ -277,6 +411,9 @@ public sealed class WebInvoiceService(
             warnings.Add($"Cari dolar takipli değil: dolar fiyatlar {d.ExchangeRate?.ToString("N4", Tr)} kuruyla TL'ye çevrildi; fatura TL, dolar karşılığı tutulmaz.");
         if (customer!.PublicInstitution)
             warnings.Add($"Kamu kurumu: KAMU faturası olarak kesilir, harcama birimi VKN'si = carinin VKN'si ({customer.TaxNumber}).");
+        // Dolar takipli caride kur girilmediyse WOLVOX kuru kullanılır: şüpheliyse uyar (kesmede elle kur ya da onay istenir)
+        var rateWarnings = customer.CurrencySymbol == "$" && d.ExchangeRate is null ? (await RateStatusAsync(ct)).Warnings : new List<string>();
+        warnings.AddRange(rateWarnings.Select(x => "Kur: " + x));
         return new
         {
             r.ErrorCode, r.Errors, Warnings = warnings, r.Totals, GrandTotal = grand,
@@ -291,6 +428,7 @@ public sealed class WebInvoiceService(
             Usd = dvz is null ? null : new { dvz.Rate, dvz.DocumentCurrency, Subtotal = R2(dvz.Subtotal), Vat = R2(dvz.Vat), Total = R2(dvz.Total) },
             DocumentCurrency = dvz?.DocumentCurrency ?? "TRY",
             d.PriceCurrency,
+            RateWarnings = rateWarnings,
             r.Plan,
             Write = new { options.DryRun, options.AllowDirectDbWrite, options.EBelge },
         };
@@ -304,8 +442,15 @@ public sealed class WebInvoiceService(
         var externalId = WebInvoiceMapper.ExternalId(d.ClientId!);
         if (d.ExpectedGrandTotal is null)
             return new InvoiceResponse { ExternalId = externalId, ErrorCode = "VALIDATION_ERROR", Errors = { "Önce 4. adımda önizleme yapılmalı." } };
-        var (request, error, _) = await BuildAsync(d, externalId, ct);
+        var (request, error, customer) = await BuildAsync(d, externalId, ct);
         if (error is not null) return error;
+        if (customer!.CurrencySymbol == "$" && d.ExchangeRate is null && !d.AcceptRate
+            && (await RateStatusAsync(ct)).Warnings is { Count: > 0 } rw)
+            return new InvoiceResponse
+            {
+                ExternalId = externalId, ErrorCode = "RATE_CHECK",
+                Errors = rw.Append("3. adımda güncel kuru girin ya da WOLVOX kuruyla devam etmeyi onaylayın.").ToList(),
+            };
 
         // Aynı sihirbaz: WOLVOX'a yazılmamışsa (ör. DRY_RUN) içerik güncellenir; yazılmışsa ikinci fatura oluşmaz
         var existing = api.Get(externalId);
@@ -324,7 +469,7 @@ public sealed class WebInvoiceService(
             return InvoiceResponse.From(sub);
         }
 
-        var approved = await api.ApproveAsync(externalId, ct);
+        var approved = await api.ApproveAsync(externalId, ct, uploadEInvoice: d.SendToEdm);
         var rec = api.Get(externalId);
         users.Audit(user, "invoice", approved.ErrorCode ?? (approved.DryRun ? "DRY_RUN" : approved.Status?.ToString() ?? "?"), externalId, ip,
             $"wolvox={rec?.WolvoxInvoiceNo ?? "-"} edm={rec?.EdmInvoiceNo ?? "-"}");
@@ -332,14 +477,97 @@ public sealed class WebInvoiceService(
         return approved;
     }
 
-    public object Recent(int limit) =>
-        users.Recent("invoice", limit).Select(a =>
+    // ---------- kesilen faturalar ----------
+
+    public const string WebPrefix = "WEB-";
+    public const int MaxListDays = 366;
+    public const int MaxListItems = 2000;
+    public const int RecentCount = 5;   // yan paneldeki "Son kesilenler"
+
+    /// <summary>Faturayı kesen web denetim satırının sonuçları (InvoiceStatus adları; hata/DRY_RUN değil).</summary>
+    private static readonly string[] CutResults =
+        { nameof(InvoiceStatus.Created), nameof(InvoiceStatus.Completed), nameof(InvoiceStatus.EInvoicePending) };
+
+    /// <summary>Kolay Fatura'dan kesilmiş (WOLVOX'a yazılmış) bir fatura. Tutar TL, KDV dahil (kullanıcının 4. adımda onayladığı).</summary>
+    public sealed record InvoiceListItem(
+        string ExternalId, DateOnly InvoiceDate, DateTimeOffset CutAt, string? Username,
+        string? CustomerCode, string? CustomerName, decimal? Total, string DocumentCurrency,
+        InvoiceStatus Status, string? InvoiceNo, string? WolvoxNo, string? EdmNo, bool HasPdf,
+        bool? InWolvox, int? WolvoxEInvoiceStatus);
+
+    /// <summary>Son kesilen faturalar (yan panel): en yeni <paramref name="limit"/> fatura.</summary>
+    public async Task<object> RecentAsync(int limit, CancellationToken ct) =>
+        (await RowsAsync(api.ListWritten(WebPrefix, DateTimeOffset.MinValue, DateTimeOffset.MaxValue, limit), ct)).Items;
+
+    /// <summary>
+    /// Faturalar sayfası: fatura tarihi [from, to] aralığındaki faturalar, yeniden eskiye (varsayılan son 30 gün).
+    /// Kaynak entegrasyonun deposu (yalnızca WOLVOX'a yazılmış WEB-… kayıtları); WOLVOX'taki güncel numara/durum salt okunur eklenir.
+    /// </summary>
+    public async Task<object> ListAsync(DateOnly? from, DateOnly? to, CancellationToken ct)
+    {
+        var today = DateOnly.FromDateTime(DateTime.Now);
+        var t = to ?? today;
+        var f = from ?? t.AddDays(-29);
+        if (f > t)
+            return new InvoiceResponse { ErrorCode = "VALIDATION_ERROR", Errors = { "Başlangıç tarihi bitiş tarihinden sonra olamaz." } };
+        if (t.DayNumber - f.DayNumber >= MaxListDays)
+            return new InvoiceResponse { ErrorCode = "VALIDATION_ERROR", Errors = { $"En fazla {MaxListDays} günlük aralık listelenir." } };
+
+        // Fatura tarihi kesim gününden en fazla 7 gün geride: kesim zamanı [f − 1 gün, t + 7 + 2 gün) aralığında aranır (saat dilimi payı)
+        var createdFrom = new DateTimeOffset(f.AddDays(-1).ToDateTime(TimeOnly.MinValue));
+        var createdTo = new DateTimeOffset(t.AddDays(MaxBackdateDays + 2).ToDateTime(TimeOnly.MinValue));
+        var records = api.ListWritten(WebPrefix, createdFrom, createdTo, MaxListItems + 1);
+        var (items, warnings) = await RowsAsync(records.Take(MaxListItems).ToList(), ct);
+        items = items.Where(i => i.InvoiceDate >= f && i.InvoiceDate <= t)
+            .OrderByDescending(i => i.InvoiceDate).ThenByDescending(i => i.CutAt).ToList();
+        if (records.Count > MaxListItems) warnings.Add($"İlk {MaxListItems} kayıt gösteriliyor; aralığı daraltın.");
+        return new
         {
-            var rec = a.ExternalId is null ? null : api.Get(a.ExternalId);
-            return new
-            {
-                a.At, a.Username, a.ExternalId, Result = a.Result,
-                Status = rec?.Status, WolvoxNo = rec?.WolvoxInvoiceNo, EdmNo = rec?.EdmInvoiceNo,
-            };
-        }).ToList();
+            From = f, To = t, Count = items.Count,
+            TotalTl = items.Where(i => i.InWolvox != false).Sum(i => i.Total ?? 0m),   // WOLVOX'ta silinenler toplama girmez
+            Items = items, Warnings = warnings,
+        };
+    }
+
+    private async Task<(List<InvoiceListItem> Items, List<string> Warnings)> RowsAsync(
+        IReadOnlyList<(Wolvox.Invoice.Core.Idempotency.SubmissionRecord Record, string? RequestJson)> records, CancellationToken ct)
+    {
+        var warnings = new List<string>();
+        var items = new List<InvoiceListItem>();
+        if (records.Count == 0) return (items, warnings);
+        var authors = users.LatestByExternalId("invoice", records.Select(r => r.Record.ExternalId).ToList(), CutResults);
+        Dictionary<long, WolvoxWriteContextReader.InvoiceState>? states = null;
+        try
+        {
+            states = await new WolvoxWriteContextReader(db).ReadInvoiceStatesAsync(records.Select(r => r.Record.WolvoxInvoiceId!.Value).ToList(), ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log.LogWarning("Fatura listesi: WOLVOX durumu okunamadı ({Error})", ex.GetType().Name);
+            warnings.Add("WOLVOX'a ulaşılamadı; faturaların WOLVOX'taki güncel numarası ve durumu gösterilemiyor.");
+        }
+
+        foreach (var (rec, json) in records)
+        {
+            InvoiceRequest? req = null;
+            try { if (json is not null) req = InvoiceJson.Deserialize(json); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { /* eski/bozuk kayıt: cari ve tutar boş görünür */ }
+            var author = authors.GetValueOrDefault(rec.ExternalId);
+            var cutAt = author?.At ?? rec.CreatedAt;
+            var code = req?.Customer?.Code;
+            var customer = string.IsNullOrWhiteSpace(code) ? null : await directory.CustomerByCodeAsync(code, ct);
+            var st = states is null ? null : states.GetValueOrDefault(rec.WolvoxInvoiceId!.Value);
+            items.Add(new InvoiceListItem(
+                rec.ExternalId,
+                req?.Invoice?.InvoiceDate ?? DateOnly.FromDateTime(cutAt.LocalDateTime),   // boş = kesim günü
+                cutAt, author?.Username, code, customer?.Name,
+                req?.Totals?.GrandTotal,
+                req?.Invoice?.DocumentCurrency == "USD" ? "USD" : "TRY",
+                rec.Status,
+                rec.EdmInvoiceNo ?? st?.InvoiceNo ?? rec.WolvoxInvoiceNo,   // WOLVOX'tan gönderilince FATURA_NO = EDM no
+                rec.WolvoxInvoiceNo, rec.EdmInvoiceNo, PdfKey(rec, st) is not (null, null),   // WOLVOX'tan gönderilmişse de PDF var
+                states is null ? null : st is not null, st?.EInvoiceStatus));
+        }
+        return (items, warnings);
+    }
 }

@@ -8,11 +8,24 @@ namespace Wolvox.Invoice.Adapters.Wolvox.Write;
 /// Yazma izni kontrolleri. Hepsi sağlanmadıkça WOLVOX'a yazılmaz:
 ///   - ALLOW_DIRECT_DB_WRITE=true ve DRY_RUN=false
 ///   - hedef DB, .env'deki WOLVOX_WRITE_ALLOWED_DB ile birebir aynı
-///   - hedef DB, production (WOLVOX_HOST + WOLVOX_DATABASE) değil
+///   - hedef DB production (yolu WOLVOX_DATABASE ile aynı; sunucu adresine bakılmaz) ise ayrıca:
+///     çağıran production'a yazabilen bir yol olmalı (API servisi; CLI test yazımı asla) ve
+///     WOLVOX_ALLOW_PRODUCTION_WRITE=true (kullanıcı kararı 2026-10-04: 001 şirketine geçiş)
 /// </summary>
 public static class WriteGuard
 {
-    public static void Ensure(IntegrationOptions options, IReadOnlyDictionary<string, string> env, WolvoxConnectionOptions target)
+    public const string ProductionFlag = "WOLVOX_ALLOW_PRODUCTION_WRITE";
+
+    /// <summary>Hedef DB production mı (yol, büyük/küçük harf duyarsız; adres yazımı localhost/IP farkıyla kilidi atlatamasın).</summary>
+    public static bool IsProduction(IReadOnlyDictionary<string, string> env, WolvoxConnectionOptions target) =>
+        env.GetValueOrDefault("WOLVOX_DATABASE") is { } prodDb && !string.IsNullOrWhiteSpace(prodDb)
+        && string.Equals(prodDb.Trim(), target.Database.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    public static bool ProductionWriteEnabled(IReadOnlyDictionary<string, string> env) =>
+        env.GetValueOrDefault(ProductionFlag)?.Trim().ToLowerInvariant() is "true" or "1";
+
+    public static void Ensure(IntegrationOptions options, IReadOnlyDictionary<string, string> env, WolvoxConnectionOptions target,
+        bool productionCapable = false)
     {
         if (!options.AllowDirectDbWrite) throw new InvalidOperationException("Yazma kapalı: ALLOW_DIRECT_DB_WRITE=true değil.");
         if (options.DryRun) throw new InvalidOperationException("Yazma kapalı: DRY_RUN=true.");
@@ -23,12 +36,13 @@ public static class WriteGuard
         if (!string.Equals(allowed.Trim(), target.Database, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException($"Yazma reddedildi: hedef DB ({target.Database}) WOLVOX_WRITE_ALLOWED_DB ile aynı değil.");
 
-        var prodDb = env.GetValueOrDefault("WOLVOX_DATABASE");
-        var prodHost = env.GetValueOrDefault("WOLVOX_HOST");
-        if (!string.IsNullOrWhiteSpace(prodDb)
-            && string.Equals(prodDb.Trim(), target.Database, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(prodHost?.Trim(), target.Host, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Yazma reddedildi: hedef production DB.");
+        if (IsProduction(env, target))
+        {
+            if (!productionCapable)
+                throw new InvalidOperationException("Yazma reddedildi: hedef production DB (bu araç production'a yazamaz).");
+            if (!ProductionWriteEnabled(env))
+                throw new InvalidOperationException($"Yazma reddedildi: hedef production DB ({ProductionFlag}=true değil).");
+        }
     }
 }
 

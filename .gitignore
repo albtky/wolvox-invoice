@@ -1,5 +1,6 @@
 .env
 .env.*
+*.env
 !.env.example
 logs/
 backup/
@@ -37,6 +38,14 @@ ChatGPT-5.6-luna API REQUEST.txt
 
 # Claude Code önizleme yapılandırması (makineye özel)
 .claude/launch.json
+
+# Kolay Fatura PHP sürümü: .env ve data/ (kullanıcılar, oturumlar) yukarıdaki kurallarla dışarıda;
+# şablon ve statik dosyalar wwwroot'tan kopyalanır (scripts/php/package.ps1 -Dev)
+!php/kolay-fatura/bin/
+php/kolay-fatura/templates/
+php/kolay-fatura/public/css/
+php/kolay-fatura/public/js/
+php/kolay-fatura/public/img/
 
 # Web arayüzü TLS sertifikası ve özel anahtarı (asla git'e girmez)
 config/certs/

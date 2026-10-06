@@ -49,6 +49,11 @@ public class WebTests
         Assert.Null(PasswordHasher.Weakness("Uzun-ve-guclu-sifre-42", "ali"));
     }
 
+    /// <summary>PHP sürümüyle (php/kolay-fatura/tests/run.php) aynı sabit vektör: kullanıcı veritabanı iki yönde taşınabilir.</summary>
+    [Fact]
+    public void Sifre_PhpSurumuyleAyniBicim() =>
+        Assert.True(PasswordHasher.Verify("Deneme-Sifre-2026!", "pbkdf2-sha256$10000$AQIDBAUGBwgJCgsMDQ4PEA==$XPr+SNLCXfvMD5TccqrGiIS5s1VLbWRBwf5ADLQZcQI="));
+
     [Fact]
     public void Giris_SifreVeKod_HataliDenemeKilit_DamgaYenilenir()
     {
@@ -205,6 +210,65 @@ public class WebTests
         var tlReq = WebInvoiceMapper.ToRequest(tlDraft, "WEB-x", tlCari, stocks);
         Assert.Null(tlReq.Invoice.ExchangeRate);
         Assert.Equal(4887.8m, tlReq.Items[0].UnitPrice);
+    }
+
+    // ---- Kur denetimi (production 2026-10: WOLVOX eski kuru 45,2714 yeniden yazıyor; gerçek kur ~49) ----
+    private static Wolvox.Invoice.Adapters.Wolvox.Write.ExchangeRate Kur(decimal sell, DateTime at) => new("$", sell - 0.08m, sell, at);
+
+    [Fact]
+    public void KurDenetimi_EskiKurUyarisi()
+    {
+        var now = new DateTime(2026, 10, 5, 10, 0, 0);
+        var history = new[]
+        {
+            Kur(45.2714m, new DateTime(2026, 10, 3, 9, 4, 1)), Kur(45.2714m, new DateTime(2026, 10, 2, 16, 52, 26)),
+            Kur(49.0184m, new DateTime(2026, 10, 1, 0, 10, 3)), Kur(49.0013m, new DateTime(2026, 9, 30, 11, 16, 28)),
+        };
+        var w = RateCheck.Warnings(history[0], history, futureCount: 2, firstFuture: new DateTime(2027, 4, 3), now);
+        Assert.Contains(w, x => x.Contains("2 gün önceye ait"));
+        Assert.Contains(w, x => x.Contains("49,0184") && x.Contains("düşük"));        // %7,6 düşüş
+        Assert.Contains(w, x => x.Contains("ileri tarihli 2") && x.Contains("03.04.2027"));
+    }
+
+    [Fact]
+    public void KurDenetimi_GuncelKurdaUyariYok()
+    {
+        var now = new DateTime(2026, 10, 1, 12, 0, 0);
+        var history = new[] { Kur(49.0184m, new DateTime(2026, 10, 1, 0, 10, 3)), Kur(48.9889m, new DateTime(2026, 9, 29, 3, 59, 22)) };
+        Assert.Empty(RateCheck.Warnings(history[0], history, 0, null, now));
+        // Aynı gün yeniden yazılmış eski kur: tarih güncel ama değer düşük → yine uyarı
+        var stale = new[] { Kur(45.2714m, now.AddHours(-1)), history[0], history[1] };
+        Assert.Single(RateCheck.Warnings(stale[0], stale, 0, null, now));
+        Assert.Contains("kuru kaydı yok", Assert.Single(RateCheck.Warnings(null, Array.Empty<Wolvox.Invoice.Adapters.Wolvox.Write.ExchangeRate>(), 0, null, now)));
+    }
+
+    [Fact]
+    public void DolarTakipliCari_TlFaturadaElleKurYazilir()
+    {
+        var stocks = new Dictionary<string, WolvoxDirectory.StockEntry> { ["S"] = new(1, "S", "X", null, "ADET", 20) };
+        var usdCari = new WolvoxDirectory.CustomerEntry(1, "C", "A", "1234567890", null, null, 1, false, "$", 1);
+        var tlFatura = new WebInvoiceDraft { CustomerCode = "C", ExchangeRate = 49.0184m, Lines = { new WebInvoiceLine { StockCode = "S", Quantity = 1, Price = 100, VatRate = 20 } } };
+        var req = WebInvoiceMapper.ToRequest(tlFatura, "WEB-x", usdCari, stocks);
+        Assert.Equal(49.0184m, req.Invoice.ExchangeRate);   // alış = satış = girilen (WOLVOX'ta elle kur)
+        Assert.Equal(100m, req.Items[0].UnitPrice);          // fiyat TL, çevrilmez
+        Assert.Null(WebInvoiceMapper.ToRequest(new WebInvoiceDraft { CustomerCode = "C", Lines = tlFatura.Lines }, "WEB-x", usdCari, stocks).Invoice.ExchangeRate);
+    }
+
+    /// <summary>EDM PDF içeriği doğrudan PDF ya da içinde PDF olan ZIP; başka içerik reddedilir.</summary>
+    [Fact]
+    public void EdmPdf_DogrudanYaDaZipIcinden()
+    {
+        var pdf = Encoding.ASCII.GetBytes("%PDF-1.7\n%test");
+        Assert.Equal(pdf, WebInvoiceService.ExtractPdf(pdf));
+        using var ms = new MemoryStream();
+        using (var zip = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+        {
+            using var s = zip.CreateEntry("PBE2026000000434.pdf").Open();
+            s.Write(pdf);
+        }
+        Assert.Equal(pdf, WebInvoiceService.ExtractPdf(ms.ToArray()));
+        Assert.Null(WebInvoiceService.ExtractPdf(Encoding.ASCII.GetBytes("<Invoice/>")));
+        Assert.Null(WebInvoiceService.ExtractPdf(null));
     }
 
     // ---- Yapay zekâ ----

@@ -1,0 +1,24 @@
+# Kolay Fatura (PHP) — web kökü
+Options -Indexes
+DirectoryIndex index.php
+
+# Gizli dosyalar ve ortak giriş dosyası doğrudan açılmaz
+<FilesMatch "^(\.|_bootstrap\.php$)">
+    Require all denied
+</FilesMatch>
+
+# HTTPS'e yönlendir (hosting panelinde "Force HTTPS" açıksa bu blok gereksiz)
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteCond %{HTTPS} !=on
+    RewriteCond %{HTTP_HOST} !^(localhost|127\.0\.0\.1)(:\d+)?$ [NC]
+    RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+</IfModule>
+
+# Statik dosyalar: tarayıcı her seferinde doğrular (güncellemeden sonra eski arayüz kalmaz)
+<IfModule mod_headers.c>
+    <FilesMatch "\.(css|js|png)$">
+        Header set Cache-Control "no-cache"
+        Header set X-Content-Type-Options "nosniff"
+    </FilesMatch>
+</IfModule>

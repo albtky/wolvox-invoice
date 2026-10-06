@@ -88,6 +88,22 @@ public class InvoicePlanBuilderTests
         Assert.Equal(1, Lit(f, "EFATURA_DURUM"));
     }
 
+    /// <summary>ACIKLAMA VARCHAR(100): uzun stok adları birleşince kolona sığacak şekilde kesilir (aksi halde yazım reddedilir).</summary>
+    [Fact]
+    public void OtomatikAciklama_KolonUzunlugunaSigar()
+    {
+        var longName = "128 GB USB 3.2 METAL BELLEK TYPE C + TYPE A / SSD DISK UZUN URUN ADI";   // 68 karakter
+        var stocks = new Dictionary<string, StockDetails> { ["ST06042"] = Stocks["ST06042"] with { Name = longName } };
+        var req = Request("UZUN-ACIKLAMA", Item(vat: 20), Item(vat: 20));
+        var plan = InvoicePlanBuilder.Build(new InvoicePlanBuilder.Input(
+            req, InvoiceCalculator.Calculate(req), TestCari, stocks, Settings, SfCounter, Usd, At, "uzak"));
+        var expected = (longName + "," + longName)[..InvoicePlanBuilder.DescriptionMaxLength];
+        Assert.Equal(expected, Lit(plan.RowsOf("FATURA").Single(), "ACIKLAMA"));
+        Assert.All(plan.RowsOf("STOKHR"), r => Assert.Equal(expected, Lit(r, "ACIKLAMA")));
+        Assert.Equal(expected, Lit(plan.RowsOf("CARIHR").Single(), "ACIKLAMA"));
+        Assert.Equal(longName, Lit(plan.RowsOf("FATURAHR").First(), "STOK_ADI"));   // satırdaki ad 250'ye sığar, kesilmez
+    }
+
     [Fact]
     public void SatirDovizDegerleriYuvarlanmaz()
     {
