@@ -52,7 +52,7 @@ if ($selfContained) { Set-Content -LiteralPath (Join-Path $out 'SELF_CONTAINED.t
 New-Item -ItemType Directory -Force (Join-Path $out 'config'), (Join-Path $out 'scripts'), (Join-Path $out 'docs') | Out-Null
 Copy-Item (Join-Path $root 'config\wolvox-default-zeros.json') (Join-Path $out 'config\')
 Copy-Item (Join-Path $root '.env.example') (Join-Path $out '.env.example')
-Copy-Item (Join-Path $PSScriptRoot 'install-service.ps1'), (Join-Path $PSScriptRoot 'update-service.ps1'), (Join-Path $PSScriptRoot 'uninstall-service.ps1') (Join-Path $out 'scripts\')
+Copy-Item (Join-Path $PSScriptRoot 'install-service.ps1'), (Join-Path $PSScriptRoot 'update-service.ps1'), (Join-Path $PSScriptRoot 'uninstall-service.ps1'), (Join-Path $PSScriptRoot 'backup-data.ps1') (Join-Path $out 'scripts\')
 Copy-Item (Join-Path $root 'docs\api.md'), (Join-Path $root 'docs\deployment-windows-service.md'), (Join-Path $root 'docs\production-readiness.md') (Join-Path $out 'docs\')
 Set-Content -LiteralPath (Join-Path $out 'VERSION.txt') -Value $Version -Encoding UTF8
 

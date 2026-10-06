@@ -117,7 +117,13 @@ Tüm uç noktalar: `docs\api.md`.
 | Başlamazsa | Olay Görüntüleyicisi → Windows Günlükleri → Uygulama |
 | `.env` değişikliği | Kaydettikten sonra `Restart-Service WolvoxInvoiceApi` (ayarlar açılışta okunur) |
 
-**Yedekleme:** `C:\WolvoxInvoiceApi\data\submissions.db` hangi `external_id`'nin hangi WOLVOX faturasına dönüştüğünü tutar (çift fatura koruması). WOLVOX yedeğiyle birlikte **günlük** yedeklenmeli. `.env` de güvenli bir yerde yedeklenmeli.
+**Yedekleme:** `C:\WolvoxInvoiceApi\data\submissions.db` hangi `external_id`'nin hangi WOLVOX faturasına dönüştüğünü tutar (çift fatura koruması); `data\web.db` faturayı kimin kestiğini. İkisi de yeniden üretilemez → **günlük yedek görevi** (`scripts\backup-data.ps1`):
+
+- SQLite WAL modunda; servis açıkken düz kopya tutarsız olabilir. Betik servisi birkaç saniye durdurur, `data\submissions.db*`, `data\web.db*`, `data\keys\` ve `config\`'i `C:\WolvoxYedek\<yyyyMMdd-HHmm>\`'e kopyalar, boyutları doğrular, servisi başlatıp `/api/health` denetler. `.env` kopyalanmaz (gizli değerler parola yöneticisinde).
+- 30 günden eski yedek klasörleri silinir. Günlük: `C:\WolvoxYedek\yedek.log`. Klasör yalnızca SYSTEM + Yöneticiler.
+- Kurulum (yönetici PowerShell): `powershell -ExecutionPolicy Bypass -File C:\WolvoxInvoiceApi\scripts\backup-data.ps1 -Install` → her gün 03:00, SYSTEM hesabıyla. Saat `-At`, ikinci konum `-CopyTo \\sunucu\paylasim\klasor` (aynı diskteki yedek disk arızasına karşı korumaz).
+- Deneme: `Start-ScheduledTask -TaskName 'WolvoxInvoiceApi Gunluk Yedek'`, sonra `Get-Content C:\WolvoxYedek\yedek.log -Tail 10`.
+- WOLVOX'un kendi DB yedeği ayrıdır (WOLVOX tarafında).
 
 ## 8. Güncelleme
 
