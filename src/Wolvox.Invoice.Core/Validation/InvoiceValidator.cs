@@ -14,6 +14,8 @@ public sealed partial class InvoiceValidator
 
     /// <summary>En fazla kaç gün geriye tarihli fatura (kullanıcı kararı, 2026-10-01; GİB 7 gün kuralı).</summary>
     public const int MaxBackdateDays = 7;
+    /// <summary>Alış faturası (gelen e-fatura) geriye tarih sınırı: e-faturanın kendi tarihi.</summary>
+    public const int MaxPurchaseBackdateDays = 366;
 
     private readonly IntegrationOptions _options;
     private readonly Func<DateOnly> _today;
@@ -64,8 +66,25 @@ public sealed partial class InvoiceValidator
         }
         else
         {
-            if (h.Type is not ("SALE" or "PURCHASE_RETURN"))
-                Add("invoice.type", "SALE veya PURCHASE_RETURN olmalı");
+            if (h.Type is not ("SALE" or "PURCHASE_RETURN" or "PURCHASE"))
+                Add("invoice.type", "SALE, PURCHASE_RETURN veya PURCHASE olmalı");
+            if (h.Type == "PURCHASE")
+            {
+                // Alış faturası (gelen e-faturadan, 001 referansı 15513): tedarikçi numarası zorunlu; doğrulanmamış durumlar açık hata
+                if (string.IsNullOrWhiteSpace(h.SupplierInvoiceNo)) Add("invoice.supplier_invoice_no", "alış faturasında tedarikçinin fatura numarası zorunlu");
+                else if (h.SupplierInvoiceNo.Trim().Length > 30) Add("invoice.supplier_invoice_no", "en fazla 30 karakter");
+                if (h.Closed) Add("invoice.closed", "kapalı alış faturası doğrulanmadı");
+                if (h.InternetSale is not null) Add("invoice.internet_sale", "alış faturasında kullanılamaz");
+                if (h.DocumentCurrency is not null) Add("invoice.document_currency", "alış faturasında kullanılmaz (e-belge alıcı tarafında)");
+                if (h.DiscountRate != 0 || request.Items?.Any(i => i.DiscountRate != 0) == true)
+                    Add("invoice.discount_rate", "iskontolu alış faturası doğrulanmadı");
+                if (!string.IsNullOrWhiteSpace(h.SpendingUnitTaxNumber)) Add("invoice.spending_unit_tax_number", "alış faturasında kullanılmaz");
+            }
+            else
+            {
+                if (!string.IsNullOrWhiteSpace(h.SupplierInvoiceNo)) Add("invoice.supplier_invoice_no", "yalnızca PURCHASE faturasında");
+                if (request.Items?.Any(i => i.UnitPriceFx is not null) == true) Add("items", "unit_price_fx yalnızca PURCHASE faturasında");
+            }
             if (h.Type == "PURCHASE_RETURN")
             {
                 if (h.ReturnOf is not { } rf || string.IsNullOrWhiteSpace(rf.InvoiceNo) || rf.InvoiceDate is null)
@@ -83,8 +102,11 @@ public sealed partial class InvoiceValidator
                 Add("invoice.currency", $"desteklenen: {string.Join(", ", _options.AllowedCurrencies)}");
             if (h.InvoiceDate is { } date && date > _today())
                 Add("invoice.invoice_date", "ileri tarihli fatura kabul edilmiyor");
-            else if (h.InvoiceDate is { } past && past < _today().AddDays(-MaxBackdateDays))
-                Add("invoice.invoice_date", $"en fazla {MaxBackdateDays} gün geriye tarihli fatura kesilebilir (onay günü esas alınır)");
+            // Alış faturası e-faturanın kendi tarihini taşır (001'de haftalar sonra girilenler var): yalnızca 1 yıl sınırı
+            else if (h.InvoiceDate is { } past && past < _today().AddDays(h.Type == "PURCHASE" ? -MaxPurchaseBackdateDays : -MaxBackdateDays))
+                Add("invoice.invoice_date", h.Type == "PURCHASE"
+                    ? $"alış faturası en fazla {MaxPurchaseBackdateDays} gün geriye tarihli olabilir"
+                    : $"en fazla {MaxBackdateDays} gün geriye tarihli fatura kesilebilir (onay günü esas alınır)");
             if (h.DiscountRate is < 0 or >= 100)
                 Add("invoice.discount_rate", "0 ile 100 arasında olmalı");
             else if (h.DiscountRate != 0 && request.Items?.Any(i => i.DiscountRate != 0) == true)
@@ -125,11 +147,17 @@ public sealed partial class InvoiceValidator
                 if (it.Quantity <= 0) Add($"{p}.quantity", "0'dan büyük olmalı");
                 if (it.Quantity.Scale > 3) Add($"{p}.quantity", "en fazla 3 ondalık hane");
                 if (it.UnitPrice < 0) Add($"{p}.unit_price", "negatif olamaz");
-                if (it.UnitPrice.Scale > 4) Add($"{p}.unit_price", "en fazla 4 ondalık hane");
+                // Alışta TL fiyat dövizden türetilebilir (15513: 450,96084): 8 hane
+                var purchase = request.Invoice?.Type == "PURCHASE";
+                if (it.UnitPrice.Scale > (purchase ? 8 : 4) && decimal.Round(it.UnitPrice, purchase ? 8 : 4) != it.UnitPrice)
+                    Add($"{p}.unit_price", $"en fazla {(purchase ? 8 : 4)} ondalık hane");
+                if (it.UnitPriceFx is { } fx && (fx < 0 || decimal.Round(fx, 6) != fx)) Add($"{p}.unit_price_fx", "negatif olamaz, en fazla 6 ondalık");
                 if (!_options.AllowedVatRates.Contains(it.VatRate))
                     Add($"{p}.vat_rate", $"desteklenen oranlar: {string.Join(", ", _options.AllowedVatRates)}");
                 if (it.DiscountRate is < 0 or > 100) Add($"{p}.discount_rate", "0 ile 100 arasında olmalı");
                 if (string.IsNullOrWhiteSpace(it.Unit)) Add($"{p}.unit", "zorunlu");
+                if (it.Description is { } desc && (desc.Trim().Length > InvoiceItem.DescriptionMaxLength || desc.Any(char.IsControl)))
+                    Add($"{p}.description", $"en fazla {InvoiceItem.DescriptionMaxLength} karakter, satır sonu/denetim karakteri olamaz");
             }
         }
 

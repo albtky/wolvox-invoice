@@ -7,9 +7,9 @@ Kaynak sistemlerden (web sitesi, sipariş sistemi vb.) gelen faturaları doğrul
 - Aynı `external_id` hiçbir koşulda ikinci faturayı oluşturmaz.
 - Fatura WOLVOX'a ancak **onaydan sonra** yazılır; tek transaction, ardından geri okuma doğrulaması.
 - e-belge modunda fatura WOLVOX'a e-Arşiv/e-Fatura olarak yazılır, e-belge XML'i (UBL-TR) üretilir, **EDM web servisine** yüklenir ve EDM'nin verdiği numara WOLVOX'a geri yazılır.
-- **Kolay Fatura web arayüzü:** faturayı tarayıcıdan 4 adımda ya da serbest bir mesajdan (yapay zekâ doldurur, kullanıcı onaylar) keser.
+- **Kolay Fatura web arayüzü:** faturayı tarayıcıdan 4 adımda ya da serbest bir mesajdan (yapay zekâ doldurur, kullanıcı onaylar) keser; WOLVOX'a yeni **cari ve stok kartı** açar; kesilen, WOLVOX'tan gönderilen ve **EDM'ye gelen** faturaları listeler.
 
-> **Durum (2026-10-06): canlıda.** Kolay Fatura (PHP sürümü) `https://fatura.prodos.com.tr` adresinde; faturalar Cloudflare Tunnel üzerinden WOLVOX sunucusundaki servise gider ve **production WOLVOX'a (şirket 001)** yazılır. EDM'ye **numaralı taslak** yüklenir; GİB'e gönderim EDM portalından yapılır. Kalan production işleri (kısıtlı Firebird kullanıcısı, yedek provası, Firebird portunun kapatılması): [docs/production-readiness.md](docs/production-readiness.md). EDM ayrıntıları: [docs/edm-integration.md](docs/edm-integration.md).
+> **Durum (2026-10-09): canlıda.** Kolay Fatura (PHP sürümü) `https://fatura.prodos.com.tr` adresinde; faturalar Cloudflare Tunnel üzerinden WOLVOX sunucusundaki servise gider ve **production WOLVOX'a (şirket 001)** yazılır. EDM'ye **numaralı taslak** yüklenir; GİB'e gönderim EDM portalından yapılır. Kalan production işleri (kısıtlı Firebird kullanıcısı, yedek provası, Firebird portunun kapatılması): [docs/production-readiness.md](docs/production-readiness.md). EDM ayrıntıları: [docs/edm-integration.md](docs/edm-integration.md).
 
 ## Nasıl çalışır?
 
@@ -36,9 +36,11 @@ Ayrıntı: [docs/api.md](docs/api.md) (uç noktalar, hata kodları, internet sat
 - **Adımlar:** cari → ürünler → fatura bilgileri → kontrol ve kes. Fatura, API'yle aynı onay akışından geçer (aynı doğrulama, idempotency, yazma kilidi).
 - **Mesajdan doldurma:** "ABC Ltd'ye 3 adet X, KDV dahil 1.200 TL, dünkü tarihle" gibi bir mesajdan cari, ürün, adet, fiyat (KDV hariç/dahil, TL/$) ve tarih çıkarılır. KDV dahil fiyat KDV hariçe çevrilir. Yapay zekâ yalnızca formu doldurur; faturayı kullanıcı kontrol edip keser.
 - **Cari/stok arama:** Türkçe harf duyarsız; cari adı, kodu, VKN/TCKN; stok adı ve kodu. Bulunamazsa **"Bunu mu demek istediniz?"** önerileri çıkar (yazım hatası, fazladan kelime, şirket eki). Öneriler hiçbir zaman otomatik seçilmez.
-- **Dolar:** dolar fiyatla TL fatura ya da USD belge (yalnızca $ takipli caride), kur tarihiyle gösterilir ve elle değiştirilebilir. **Kur denetimi:** WOLVOX'taki kur eski, ani düşük ya da ileri tarihliyse uyarır; fatura ancak güncel kur girilerek ya da açık onayla kesilir.
+- **Dolar:** dolar fiyatla TL fatura ya da USD belge (yalnızca $ takipli caride). **Kur:** önerilen kur **TCMB döviz satış** (günlük bülten, tarihiyle); altında bilgi olarak **İş Bankası satış** kuru, ikisi de tek tıkla seçilir, kur elle de düzeltilebilir. WOLVOX'un kendi kuru (döviz kartındaki eski değeri yeniden yazdığı için) arayüzde kullanılmaz; dolar takipli caride kur girilmeden fatura kesilmez.
 - **Seçenek çubuğu:** "EDM'ye taslak" anahtarı (kapalıyken fatura yalnızca WOLVOX'a yazılır, WOLVOX'tan gönderilir), tek tıkla `Fatura ₺ TL / $ USD`, kesilen faturanın EDM'deki **PDF**'ini önizleme ve indirme.
-- **Faturalar sayfası:** Kolay Fatura'dan kesilen faturalar, tarih aralığıyla (Bugün / Bu hafta / Bu ay / Geçen ay / Son 30 gün); WOLVOX'taki güncel durumla (silinmiş, WOLVOX'tan gönderilmiş) ve PDF'iyle. Yan panelde son 5 fatura.
+- **Faturalar sayfası:** Kolay Fatura'dan kesilen faturalar, tarih aralığıyla (Bugün / Bu hafta / Bu ay / Geçen ay / Son 30 gün); WOLVOX'taki güncel durumla (silinmiş, WOLVOX'tan gönderilmiş) ve PDF'iyle. **"WOLVOX'tan gönderilenler"** düğmesi WOLVOX'tan kesilip EDM'ye gönderilen faturaları da listeye ekler. Yan panelde son 5 fatura.
+- **Gelen Faturalar:** EDM'ye gelen e-faturalar (gönderen, tutar, profil/tip, kabul/red durumu, PDF); yalnızca görüntüleme, EDM'deki okundu bilgisi değişmez. **"Alışa işle":** gelen e-faturayı WOLVOX'ta tedarikçi carisine alış faturası olarak yazar (tedarikçi VKN'den, satırlar stok kartlarına eşlenir ve seçim hatırlanır, mükerrer kontrolü, e-faturayla toplam karşılaştırması, sayfa içi onay). Ayrı yazma izniyle (`WOLVOX_ALLOW_PURCHASE_WRITE`) açılır; kapalıyken yalnızca önizleme.
+- **Cari ekle / Stok ekle:** WOLVOX'a yeni cari (ünvan, VKN/TCKN, vergi dairesi, adres, il/ilçe, telefon, e-posta; e-Fatura/e-Arşiv GİB listesinden) ve stok (ad, barkod, KDV, $/TL satış fiyatı, KDV dahil/hariç; TL fiyat TCMB kuruyla dolara çevrilebilir) kartı. Kodu WOLVOX'un sayacı verir; önce "Kontrol et" (mükerrer VKN/barkod/ad, sıradaki kod), sonra sayfa içi onayla "Kaydet". Ayrı yazma izniyle (`WOLVOX_ALLOW_CARD_WRITE`) açılır.
 - **Ekran düzeni:** masaüstü, dar pencere ve telefonda çalışır; ürün kalemleri alan genişliğine göre düzen değiştirir.
 - **Güvenlik:** HTTPS zorunlu (.pfx ya da encryptssl/Let's Encrypt PEM), şifre + TOTP iki adımlı doğrulama, hesap kilidi, deneme sınırı, CSRF/CSP. Çok kullanıcı; kullanıcılar `web-user` komutuyla yönetilir, işlemler denetim kaydına yazılır.
 
@@ -57,7 +59,7 @@ Satış faturası · çok satır · KDV %0/1/10/20 · kuruşlu tutar ve ondalık
 
 GİB'e gönderim: entegrasyon numaralı taslağı EDM'ye yükler, gönderim EDM portalından yapılır.
 
-Henüz yok: otomatik GİB gönderimi (`SendInvoice`), satıştan iade, harcama birimi carisinden farklı KAMU faturası, USD dışı döviz belge, USD faturada iskonto/KAMU/internet satışı/iade, tutar bazlı fatura iskontosu (e-belgede), banka/POS tahsilatı, cari/stok otomatik oluşturma, EDM tarafında e-belge durum takibi (taslak / gönderildi / silindi; WOLVOX tarafındaki durum Faturalar sayfasında).
+Henüz yok: otomatik GİB gönderimi (`SendInvoice`), satıştan iade, harcama birimi carisinden farklı KAMU faturası, USD dışı döviz belge, USD faturada iskonto/KAMU/internet satışı/iade, tutar bazlı fatura iskontosu (e-belgede), banka/POS tahsilatı, EDM tarafında e-belge durum takibi (taslak / gönderildi / silindi; WOLVOX tarafındaki durum Faturalar sayfasında), gelen faturayı alış faturası olarak işleme (yazma modeli hazır, ekran ve yazım yok), gelen ticari faturaya kabul/red yanıtı.
 
 ## Geliştirici için hızlı başlangıç
 
@@ -87,7 +89,7 @@ Web arayüzü için ayrıca: `.env`'de `WEB_ENABLED=true`, `WEB_URLS` (yerelde `
 dotnet run --project src/Wolvox.Invoice.Cli -- web-user add muhasebe --name "Muhasebe"
 ```
 
-Tüm CLI komutları (`plan`, `compare-golden`, `write-test`, `ubl-build`, `edm-get`, `edm-list`, `edm-load-draft`, `web-user`, `search-eval` …), referans fatura ile doğrulama yöntemi, test yazımı prosedürü ve bilinen tuzaklar: [docs/development.md](docs/development.md), [docs/edm-integration.md](docs/edm-integration.md).
+Tüm CLI komutları (`plan`, `compare-golden`, `golden-request`, `write-test`, `ubl-build`, `edm-get`, `edm-list`, `edm-incoming`, `edm-incoming-get`, `edm-load-draft`, `show-card`, `card-plan`, `card-golden-request`, `capture-card-defaults`, `card-write-test`, `web-user`, `search-eval` …), referans fatura ile doğrulama yöntemi, test yazımı prosedürü ve bilinen tuzaklar: [docs/development.md](docs/development.md), [docs/edm-integration.md](docs/edm-integration.md).
 
 ## Sunucuya kurulum
 
@@ -106,9 +108,11 @@ src/Wolvox.Invoice.Core/              WOLVOX'tan bağımsız çekirdek: model, d
                                       web kullanıcıları (şifre, TOTP), Türkçe arama
 src/Wolvox.Invoice.Adapters.Wolvox/   Firebird: salt okunur aramalar, yazma planı, yazıcı, e-belge durum yazıcı,
                                       karşılaştırma; EInvoice/: WOLVOX kaydı → UBL, EDM taslak + geri yazım
-src/Wolvox.Invoice.Edm/               EDM web servisi istemcisi (WSDL'den üretildi) ve UBL-TR üretici/karşılaştırıcı
+src/Wolvox.Invoice.Edm/               EDM web servisi istemcisi (WSDL'den üretildi; giden + gelen fatura okuma, taslak yükleme),
+                                      UBL-TR üretici/karşılaştırıcı, gelen e-fatura okuyucu (IncomingInvoiceParser)
 src/Wolvox.Invoice.Api/               HTTP API v1 + Windows servisi; Web/: Kolay Fatura arayüzü (giriş, yapay zekâ,
-                                      sertifika) ve PHP geçidi, wwwroot/: sayfalar (.NET ve PHP ortak)
+                                      sertifika, kart servisi, TCMB/İş Bankası kurları) ve PHP geçidi,
+                                      wwwroot/: sayfalar (.NET ve PHP ortak)
 php/kolay-fatura/                     Kolay Fatura PHP sürümü (paylaşımlı hosting ön yüzü)
 src/Wolvox.Invoice.Cli/               geliştirme ve doğrulama araçları
 tests/Wolvox.Invoice.Tests/           birim testleri

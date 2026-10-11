@@ -12,7 +12,8 @@ public sealed record PlanParameters(
     DateTime? RecordedAt = null, // kayıt anı (KAYIT_TARIHI); null = At
     bool EBelge = false,         // e-belge: kutu işaretli + yuvarlama; sayaç cariye göre (aşağıdaki iki sayaç)
     long EFaturaCounterId = 23,  // e-Fatura carisi (CARI.EFATURA_KULLAN=1) → WOLVOX_ESF
-    long EArsivCounterId = 43);  // e-Arşiv carisi (2) → WOLVOX_EASF (16040/16041: WOLVOX kutu işaretlenince 43'e geçiyor)
+    long EArsivCounterId = 43,   // e-Arşiv carisi (2) → WOLVOX_EASF (16040/16041: WOLVOX kutu işaretlenince 43'e geçiyor)
+    long PurchaseCounterId = 25); // alış faturası → WOLVOX_AF (FATURAFISSAYAC 25; numara tedarikçinin, sayaç tüketilmez)
 
 public sealed record PlanBuildResult(WritePlan Plan, InvoiceCounter Counter, ExchangeRate? Rate);
 
@@ -38,17 +39,24 @@ public sealed class InvoiceWriteService(WolvoxReadOnlyDb db)
         var reader = new WolvoxWriteContextReader(db);
         var settings = await reader.ReadSettingsAsync(ct);
         var customer = await reader.ReadCustomerAsync(customerId, ct);
-        var counterId = p.EBelge ? (customer.EInvoiceUsage == EInvoiceTypeCheck.EFatura ? p.EFaturaCounterId : p.EArsivCounterId) : p.CounterId;
+        var isPurchase = request.Invoice.Type == "PURCHASE";
+        var counterId = isPurchase ? p.PurchaseCounterId
+            : p.EBelge ? (customer.EInvoiceUsage == EInvoiceTypeCheck.EFatura ? p.EFaturaCounterId : p.EArsivCounterId) : p.CounterId;
         var counter = await reader.ReadCounterAsync(counterId, ct);
 
-        // e-belge türü: cari kartı x GİB listesi; tutarsızsa DocumentTypeException (plan kurulmaz)
-        var gibListed = await reader.IsInEInvoiceRegistryAsync(new[] { customer.TaxNumber, customer.TcNumber }, ct);
-        var typeWarnings = EInvoiceTypeCheck.Check(customer.EInvoiceUsage, gibListed);
-        EInvoiceTypeCheck.CheckCounter(counter, customer.EInvoiceUsage);
-        EInvoiceTypeCheck.CheckPublicInstitution(customer.PublicInstitution, customer.EInvoiceUsage,
-            InvoicePlanBuilder.Scenario(request, customer), customer.TaxNumber, request.Invoice.SpendingUnitTaxNumber);
+        // e-belge türü: cari kartı x GİB listesi; tutarsızsa DocumentTypeException (plan kurulmaz). Alışta cari tedarikçi: kontrol yok.
+        var typeWarnings = new List<string>();
+        if (!isPurchase)
+        {
+            var gibListed = await reader.IsInEInvoiceRegistryAsync(new[] { customer.TaxNumber, customer.TcNumber }, ct);
+            typeWarnings = EInvoiceTypeCheck.Check(customer.EInvoiceUsage, gibListed).ToList();
+            EInvoiceTypeCheck.CheckCounter(counter, customer.EInvoiceUsage);
+            EInvoiceTypeCheck.CheckPublicInstitution(customer.PublicInstitution, customer.EInvoiceUsage,
+                InvoicePlanBuilder.Scenario(request, customer), customer.TaxNumber, request.Invoice.SpendingUnitTaxNumber);
+        }
 
         var stocks = await reader.ReadStocksAsync(request.Items.Select(i => i.StockCode.Trim()).ToList(), ct);
+        if (isPurchase) CheckPurchaseLineCurrency(customer, stocks.Values);
         var tracked = p.CurrencyTracking && customer.CurrencyTracking && !string.IsNullOrEmpty(customer.CurrencySymbol);
         // Kur: istekte verildiyse alış = satış = verilen (WOLVOX'ta elle girilen kur; USD belgelerin 313/337'si), yoksa DOVIZ_HAREKET
         var rate = !customer.CurrencyTracking || string.IsNullOrEmpty(customer.CurrencySymbol) ? null
@@ -61,17 +69,34 @@ public sealed class InvoiceWriteService(WolvoxReadOnlyDb db)
                 "Dolar (USD) belge yalnızca dolar ($) takipli caride kesilebilir; cari kartında döviz takibi yok ya da para birimi $ değil.");
 
         var plan = InvoicePlanBuilder.Build(new InvoicePlanBuilder.Input(
-            request, calc, customer, stocks, settings, counter, rate, p.At, p.User, p.CurrencyTracking, p.CashName, p.RecordedAt, p.EBelge,
-            documentCurrency));
+            request, calc, customer, stocks, settings, counter, rate, p.At, p.User, p.CurrencyTracking, p.CashName, p.RecordedAt,
+            p.EBelge && !isPurchase, documentCurrency));
         plan.Warnings.AddRange(typeWarnings);
         if (request.Invoice.ExchangeRate is not null && !tracked)
             plan.Warnings.Add("Kur verildi ama fatura döviz takipli değil; WOLVOX'a kur yazılmadı.");
         return new PlanBuildResult(plan, counter, rate);
     }
 
+    /// <summary>
+    /// Alışta satır dövizi doğrulaması: WOLVOX satırın dövizini stok kartından alıyor (001 alış satırları: € takipli stok $ caride
+    /// satıra €, 15475; satışta da 33/33). Plan carinin dövizini yazar → stok kartının dövizi carininkinden farklıysa açık hata.
+    /// Stok dövizsiz ya da carininkiyle aynıysa (2025+ alış satırlarının 1345/1362'si) desteklenir.
+    /// </summary>
+    public static void CheckPurchaseLineCurrency(CustomerDetails customer, IEnumerable<StockDetails> stocks)
+    {
+        var cari = customer.CurrencyTracking ? customer.CurrencySymbol?.Trim() ?? "" : "";   // planın satıra yazacağı döviz
+        var bad = stocks.Where(s => !string.IsNullOrWhiteSpace(s.CurrencySymbol) && s.CurrencySymbol!.Trim() != cari)
+            .Select(s => $"{s.Code} ({s.CurrencySymbol!.Trim()})").ToList();
+        if (bad.Count > 0)
+            throw new DocumentTypeException(
+                $"Stok kartının dövizi tedarikçi carisininkinden ({(cari.Length == 0 ? "TL" : cari)}) farklı: " +
+                $"{string.Join(", ", bad)}. WOLVOX bu satırı stok kartının dövizine göre yazıyor; bu durum doğrulanmadı.");
+    }
+
     /// <summary>e-belge para birimi: istek → cari kartı (CARI.EFATURA_HESAP 2 = USD), WOLVOX gibi.</summary>
     public static string DocumentCurrency(InvoiceRequest request, CustomerDetails customer) =>
-        request.Invoice.DocumentCurrency ?? (customer.EInvoiceAccount == 2 ? "USD" : "TRY");
+        request.Invoice.Type == "PURCHASE" ? "TRY"   // alış: e-belge alıcı tarafında, EFATURA_HESAP 1 (001'deki alışlar)
+        : request.Invoice.DocumentCurrency ?? (customer.EInvoiceAccount == 2 ? "USD" : "TRY");
 
     /// <summary>
     /// Fatura zamanı: <c>invoice_date</c> verilmemiş veya bugünse kayıt anı; geçmiş bir günse o gün + kayıt anının saati
@@ -99,7 +124,8 @@ public sealed class InvoiceWriteService(WolvoxReadOnlyDb db)
             now,
             env.TryGetValue("WOLVOX_EBELGE", out var eb) && bool.TryParse(eb, out var ebv) && ebv,
             env.TryGetValue("WOLVOX_COUNTER_EFATURA", out var ef) && long.TryParse(ef, out var efv) ? efv : 23,
-            env.TryGetValue("WOLVOX_COUNTER_EARSIV", out var ea) && long.TryParse(ea, out var eav) ? eav : 43);
+            env.TryGetValue("WOLVOX_COUNTER_EARSIV", out var ea) && long.TryParse(ea, out var eav) ? eav : 43,
+            env.TryGetValue("WOLVOX_COUNTER_PURCHASE", out var pc) && long.TryParse(pc, out var pcv) ? pcv : 25);
 
     /// <summary>
     /// Planı uygular (tek transaction) ve yazılanı geri okuyup planla karşılaştırır.

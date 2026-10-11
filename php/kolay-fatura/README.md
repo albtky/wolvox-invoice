@@ -130,6 +130,16 @@ php ~/kolay-fatura/bin/kf-user.php audit --limit 20
 1. Windows'ta .NET `web-user` komutuyla ayrı bir dosyada kullanıcı oluşturun: `.env`'de geçici olarak `WEB_USERS_DB=data/php-users.db` yapın.
 2. Bu dosyayı hosting'e `kolay-fatura/data/users.db` olarak yükleyin.
 
+### E-posta ile giriş kodu (isteğe bağlı)
+
+Giriş ekranının 2. adımında Authenticator ve WhatsApp'ın yanında **E-posta** seçeneği: kod `MAIL_FROM` adresinden (ör. `fatura@prodos.com.tr`) kullanıcının e-postasına gider (6 hane, 5 dk geçerli, 5 yanlış denemede geçersiz, 60 sn'de bir yeniden, kullanıcı başına saatte 5; WhatsApp koduyla aynı kurallar ve aynı `login_otps` tablosu).
+
+1. `.env`'e (0600) ekleyin: `MAIL_FROM=fatura@prodos.com.tr`, `MAIL_SMTP_HOST` (cPanel → E-posta Hesapları → fatura@ → **Connect Devices / Mail Client Manual Settings**'teki giden sunucu, ör. `cp29.hostagen.com`), `MAIL_SMTP_PORT=465` (SSL; 587 → STARTTLS), `MAIL_SMTP_USER=fatura@prodos.com.tr`, `MAIL_SMTP_PASSWORD=<kutunun şifresi>`. Sunucu sertifikası doğrulanır: sertifikası sunucu adına ait olan adı kullanın. Şifre saklamak istemezseniz `MAIL_TRANSPORT=mail` (PHP `mail()`, cPanel'in yerel posta sunucusu; `MAIL_SMTP_*` gerekmez).
+2. Kullanıcının adresini tanımlayın (terminal yoksa yerelde .NET'le, sonra `users.db` yüklenir): `web-user email emrullahyz ad@firma.com` (ya da `php bin/kf-user.php email emrullahyz ad@firma.com`; `--remove` kaldırır; adres değişince açık oturumlar kapanır).
+3. Giriş ekranında "Devam" → **E-posta** → "Kodu e-postaya gönder" → gelen kodu yazın. Gönderilemezse ekranda SMTP durumu görünür (şifre/adres yazılmaz), `kf-user audit` / `web_audit` `login_email` `SEND_FAILED`.
+
+Yerel deneme: `python -I tests/fake_smtp.py 2526` + `KF_SMTP_TEST_PORT=2526 php tests/run.php` (sahte SMTP sunucusu; `MAIL_SMTP_SECURE=none` yalnızca localhost'ta kabul edilir).
+
 ## 4. Deneme
 
 - `https://<alan-adınız>/` adresi giriş sayfasını açar. Giriş yapın.

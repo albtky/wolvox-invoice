@@ -6,6 +6,8 @@ declare(strict_types=1);
  *   php bin/kf-user.php list
  *   php bin/kf-user.php add muhasebe --name "Muhasebe" [--no-2fa] [--secret-file anahtar.txt]
  *   php bin/kf-user.php password|disable|enable|unlock|reset-2fa muhasebe
+ *   php bin/kf-user.php whatsapp muhasebe 05321234567   (giriş kodu WhatsApp'a; --remove ile kaldırılır)
+ *   php bin/kf-user.php email muhasebe muhasebe@firma.com (giriş kodu e-postaya; --remove ile kaldırılır)
  *   php bin/kf-user.php audit [--action login|logout] [--limit 20]
  * Şifre komut satırından alınmaz: ekrandan gizli (ya da yönlendirilmiş girdiden) okunur.
  * İki adımlı doğrulama anahtarı yalnızca bir kez gösterilir (--secret-file: ekrana değil dosyaya).
@@ -19,9 +21,11 @@ require __DIR__ . '/../src/bootstrap.php';
 
 use KolayFatura\Config;
 use KolayFatura\Env;
+use KolayFatura\Mailer;
 use KolayFatura\Password;
 use KolayFatura\Totp;
 use KolayFatura\UserStore;
+use KolayFatura\WhatsApp;
 
 ini_set('display_errors', 'stderr');
 
@@ -109,8 +113,11 @@ try {
             foreach ($users as $u) {
                 $locked = UserStore::parseTime($u['locked_until']);
                 $last = UserStore::parseTime($u['last_login_at']);
-                printf("%-20s %-24s %-6s 2FA:%-4s kilit:%-6s son giriş:%s%s", $u['username'], $u['display_name'] ?? '',
+                $wa = $u['whatsapp_phone'] ?? null;
+                $em = $u['email'] ?? null;
+                printf("%-20s %-24s %-6s 2FA:%-4s WhatsApp:%-18s E-posta:%-22s kilit:%-6s son giriş:%s%s", $u['username'], $u['display_name'] ?? '',
                     (int)$u['active'] === 1 ? 'aktif' : 'PASİF', $u['totp_secret'] === null ? 'yok' : 'var',
+                    $wa ? WhatsApp::mask((string)$wa) : 'yok', $em ? Mailer::mask((string)$em) : 'yok',
                     $locked !== null && $locked > time() ? date('H:i', $locked) : '-', $last !== null ? date('d.m.Y H:i', $last) : '-', PHP_EOL);
             }
             exit(0);
@@ -145,6 +152,28 @@ try {
         case 'unlock':
             $store->unlock($name);
             echo 'Kilit kaldırıldı.', PHP_EOL;
+            exit(0);
+        case 'whatsapp':
+            // php bin/kf-user.php whatsapp muhasebe 05321234567   |   ... whatsapp muhasebe --remove
+            $raw = $args[2] ?? null;
+            if ($raw === null) {
+                throw new InvalidArgumentException('Numara ya da --remove gerekli: kf-user whatsapp ' . $name . ' 05321234567');
+            }
+            $store->setWhatsappPhone($name, $raw === '--remove' ? null : $raw);
+            $store->audit($operator, 'user_whatsapp', 'OK', null, null, $name);
+            echo $raw === '--remove' ? 'WhatsApp numarası kaldırıldı.' : 'WhatsApp numarası tanımlandı: ' . WhatsApp::mask((string)WhatsApp::normalizePhone($raw)),
+                '; açık oturumlar kapandı.', PHP_EOL;
+            exit(0);
+        case 'email':
+            // php bin/kf-user.php email muhasebe muhasebe@firma.com   |   ... email muhasebe --remove
+            $raw = $args[2] ?? null;
+            if ($raw === null) {
+                throw new InvalidArgumentException('Adres ya da --remove gerekli: kf-user email ' . $name . ' muhasebe@firma.com');
+            }
+            $store->setEmail($name, $raw === '--remove' ? null : $raw);
+            $store->audit($operator, 'user_email', 'OK', null, null, $name);
+            echo $raw === '--remove' ? 'E-posta adresi kaldırıldı.' : 'E-posta adresi tanımlandı: ' . Mailer::mask((string)Mailer::normalizeEmail($raw)),
+                '; açık oturumlar kapandı.', PHP_EOL;
             exit(0);
         case 'reset-2fa':
             $secret = Totp::newSecret();

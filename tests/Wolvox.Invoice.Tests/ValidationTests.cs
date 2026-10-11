@@ -16,6 +16,28 @@ public class ValidationTests
     public void GecerliIstek_HataYok() => Assert.Empty(_v.Validate(Request()));
 
     [Theory]
+    [InlineData("MASAÜSTÜ BİLGİSAYAR", true)]
+    [InlineData(null, true)]
+    [InlineData("", true)]
+    [InlineData("a\nb", false)]                       // satır sonu: e-belge/XML için yasak
+    public void SatirAdi_KuralDisiReddedilir(string? name, bool ok)
+    {
+        var r = Request();
+        r.Items[0].Description = name;
+        Assert.Equal(ok, !Fields(r).Any(f => f.EndsWith(".description")));
+    }
+
+    [Fact]
+    public void SatirAdi_250KarakterdenUzunReddedilir()
+    {
+        var r = Request();
+        r.Items[0].Description = new string('A', InvoiceItem.DescriptionMaxLength + 1);
+        Assert.Contains("items[0].description", Fields(r));
+        r.Items[0].Description = new string('A', InvoiceItem.DescriptionMaxLength);
+        Assert.DoesNotContain("items[0].description", Fields(r));
+    }
+
+    [Theory]
     [InlineData("")]
     [InlineData("   ")]
     [InlineData("ORDER 123")]      // boşluk

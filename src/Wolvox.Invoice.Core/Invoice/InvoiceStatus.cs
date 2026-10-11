@@ -43,4 +43,7 @@ public static class ErrorCodes
 
     /// <summary>WOLVOX Firebird veritabanı erişilemiyor.</summary>
     public const string WolvoxUnavailable = "WOLVOX_UNAVAILABLE";
+
+    /// <summary>Alış faturası yazımı kapalı (.env WOLVOX_ALLOW_PURCHASE_WRITE=false).</summary>
+    public const string PurchaseWriteDisabled = "PURCHASE_WRITE_DISABLED";
 }

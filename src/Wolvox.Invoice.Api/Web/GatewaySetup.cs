@@ -2,6 +2,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using Wolvox.Invoice.Core.Auth;
+using Wolvox.Invoice.Core.Cards;
 using Wolvox.Invoice.Core.Config;
 
 namespace Wolvox.Invoice.Api.Web;
@@ -9,8 +10,8 @@ namespace Wolvox.Invoice.Api.Web;
 /// <summary>
 /// PHP geçidi uçları (/gateway/v1). Web arayüzüyle aynı iş mantığı (WebInvoiceService) ve aynı JSON; fark yalnızca kimlikte:
 /// tarayıcı oturumu yerine PHP sunucusunun anahtarı (X-Gateway-Key) + kaynak IP listesi. Kullanıcıyı PHP bildirir
-/// (X-Web-User, X-Web-Client-Ip); işlem kaydına "php:&lt;kullanıcı&gt;" olarak yazılır. WOLVOX yazımı mevcut onay akışından
-/// (WriteGuard, DRY_RUN, idempotency), yeni bir yazma yolu yoktur.
+/// (X-Web-User, X-Web-Client-Ip); işlem kaydına "php:&lt;kullanıcı&gt;" olarak yazılır. WOLVOX yazımı web arayüzüyle aynı
+/// servislerden (fatura: onay akışı; kart: WebCardService), aynı WriteGuard / DRY_RUN korumasıyla.
 /// </summary>
 public static class GatewaySetup
 {
@@ -57,8 +58,11 @@ public static class GatewaySetup
         if (!gateway.Enabled) return;
         var g = app.MapGroup("/gateway/v1").RequireRateLimiting("gateway").AddEndpointFilter(RequireUser);
 
-        g.MapGet("/config", (IntegrationOptions o, IReadOnlyDictionary<string, string> env, WebInvoiceService svc) =>
-            Results.Json(WebSetup.ClientConfig(o, env, svc)));
+        g.MapGet("/config", (IntegrationOptions o, IReadOnlyDictionary<string, string> env, WebInvoiceService svc, WebCardService cards) =>
+            Results.Json(WebSetup.ClientConfig(o, env, svc, cards)));
+
+        // Şirket listesi (şirket seçici); şirketten bağımsız
+        g.MapGet("/companies", (CompanyRuntime rt) => Results.Json(CompanySetup.List(rt)));
 
         g.MapGet("/customers", async (string? q, WebInvoiceService svc, CancellationToken ct) =>
             Results.Json(await svc.SearchCustomersAsync(q, ct)));
@@ -86,12 +90,38 @@ public static class GatewaySetup
         g.MapGet("/invoices/recent", async (WebInvoiceService svc, CancellationToken ct) =>
             Results.Json(await svc.RecentAsync(WebInvoiceService.RecentCount, ct)));
 
-        g.MapGet("/invoices", async (string? from, string? to, WebInvoiceService svc, CancellationToken ct) =>
-            await WebSetup.InvoiceList(from, to, svc, ct));
+        g.MapGet("/invoices", async (string? from, string? to, string? include, WebInvoiceService svc, CancellationToken ct) =>
+            await WebSetup.InvoiceList(from, to, include, svc, ct));
 
         // EDM'den fatura PDF'i (yalnızca okuma); kullanıcı başına sınır yapay zekâ ile aynı (her istek EDM oturumu açar)
         g.MapGet("/invoices/{externalId}/pdf", async (string externalId, HttpContext ctx, WebInvoiceService svc, CancellationToken ct) =>
             WebSetup.PdfResponse(await svc.PdfAsync(externalId, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
+
+        // Gelen faturalar (EDM gelen kutusu, yalnızca okuma)
+        g.MapGet("/incoming", async (string? from, string? to, HttpContext ctx, WebInvoiceService svc, CancellationToken ct) =>
+            await WebSetup.IncomingList(from, to, AuditUser(ctx), ClientIp(ctx), svc, ct)).RequireRateLimiting("gateway-ai");
+        g.MapGet("/incoming/{uuid}/pdf", async (string uuid, HttpContext ctx, WebInvoiceService svc, CancellationToken ct) =>
+            WebSetup.PdfResponse(await svc.IncomingPdfAsync(uuid, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
+        g.MapPost("/incoming/purchase-preview", async (IncomingPurchaseDraft d, HttpContext ctx, IncomingPurchaseService svc, CancellationToken ct) =>
+            Results.Json(await svc.PreviewAsync(d, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
+        g.MapPost("/incoming/purchase", async (IncomingPurchaseDraft d, HttpContext ctx, IncomingPurchaseService svc, CancellationToken ct) =>
+            Results.Json(await svc.ProcessAsync(d, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
+
+        // Rapor + Zirve Excel dökümü (salt okunur)
+        g.MapGet("/reports/invoices", async (string? from, string? to, string? kind, HttpContext ctx, InvoiceReportService svc, CancellationToken ct) =>
+            await WebSetup.ReportList(from, to, kind, AuditUser(ctx), ClientIp(ctx), svc, ct)).RequireRateLimiting("gateway-ai");
+        g.MapGet("/reports/invoices/zirve", async (string? from, string? to, string? kind, HttpContext ctx, InvoiceReportService svc, CancellationToken ct) =>
+            await WebSetup.ReportZirve(from, to, kind, AuditUser(ctx), ClientIp(ctx), svc, ct)).RequireRateLimiting("gateway-ai");
+
+        // Cari ekle / Stok ekle (web arayüzüyle aynı servis; kayıt WriteGuard + WOLVOX_ALLOW_CARD_WRITE)
+        g.MapPost("/cards/customers/preview", async (CustomerCardRequest r, WebCardService svc, CancellationToken ct) =>
+            Results.Json(await svc.PreviewCustomerAsync(r, ct)));
+        g.MapPost("/cards/customers", async (CustomerCardRequest r, HttpContext ctx, WebCardService svc, CancellationToken ct) =>
+            Results.Json(await svc.CreateCustomerAsync(r, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
+        g.MapPost("/cards/stocks/preview", async (StockCardRequest r, WebCardService svc, CancellationToken ct) =>
+            Results.Json(await svc.PreviewStockAsync(r, ct)));
+        g.MapPost("/cards/stocks", async (StockCardRequest r, HttpContext ctx, WebCardService svc, CancellationToken ct) =>
+            Results.Json(await svc.CreateStockAsync(r, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
     }
 
     private static string AuditUser(HttpContext ctx) => AuditPrefix + WebUser(ctx);

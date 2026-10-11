@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.HttpOverrides;
 using Wolvox.Invoice.Adapters.Wolvox;
 using Wolvox.Invoice.Core.Auth;
+using Wolvox.Invoice.Core.Cards;
 using Wolvox.Invoice.Core.Config;
 
 namespace Wolvox.Invoice.Api.Web;
@@ -33,6 +34,22 @@ public static class WebSetup
         s.AddSingleton(ai);
         s.AddHttpClient<AiInvoiceParser>(c => c.Timeout = ai.Timeout + TimeSpan.FromSeconds(5));
         s.AddScoped<WebInvoiceService>();
+        s.AddScoped<IncomingPurchaseService>();
+        s.AddScoped<InvoiceReportService>();   // Rapor ekranı + Zirve Excel dökümü (salt okunur)   // gelen e-fatura → alış faturası önizlemesi (yazım yok)
+        s.AddHttpClient(TcmbRates.ClientName, c =>
+        {
+            c.Timeout = TimeSpan.FromSeconds(10);
+            c.DefaultRequestHeaders.UserAgent.ParseAdd("KolayFatura/1.0 (+PRODOS)");
+        });
+        s.AddSingleton<TcmbRates>();   // TCMB gösterge kuru (önbellek tekil)
+        s.AddHttpClient(IsbankRates.ClientName, c =>
+        {
+            c.Timeout = TimeSpan.FromSeconds(10);
+            c.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (compatible; KolayFatura/1.0; +PRODOS)");
+        });
+        s.AddSingleton<IsbankRates>();   // İş Bankası USD banka satış (bilgi + seçilebilir kur)
+        s.AddSingleton(sp => new Wolvox.Invoice.Adapters.Wolvox.Write.CardWriteService(sp.GetRequiredService<WolvoxReadOnlyDb>()));
+        s.AddSingleton<WebCardService>();   // tekil: kart yazım kilidi tüm isteklerde ortak
         s.AddRateLimiter(o =>
         {
             o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
@@ -194,11 +211,13 @@ public static class WebSetup
     }
 
     /// <summary>Arayüzün ihtiyaç duyduğu çalışma ayarları (web /me ve geçit /config ortak).</summary>
-    public static object ClientConfig(IntegrationOptions o, IReadOnlyDictionary<string, string> env, WebInvoiceService svc) => new
+    public static object ClientConfig(IntegrationOptions o, IReadOnlyDictionary<string, string> env, WebInvoiceService svc, WebCardService cards) => new
     {
         target = env.GetValueOrDefault("WOLVOX_API_TARGET", "test"),
+        company = new { code = env.GetValueOrDefault("COMPANY_CODE", ""), name = env.GetValueOrDefault("COMPANY_NAME", "") },
         dry_run = o.DryRun, write_allowed = o.AllowDirectDbWrite, e_belge = o.EBelge, ai = svc.AiConfigured,
         edm_upload = EdmUploadEnabled(o, env),
+        card_write = cards.WriteEnabled, card_write_flag = cards.CardWriteFlagOn,   // Cari ekle / Stok ekle
         vat_rates = o.AllowedVatRates, max_backdate_days = WebInvoiceService.MaxBackdateDays,
         today = DateOnly.FromDateTime(DateTime.Now),
     };
@@ -212,7 +231,8 @@ public static class WebSetup
         if (!web.Enabled) return;
         var g = app.MapGroup("/web/api").RequireRateLimiting("web");
 
-        g.MapGet("/csrf", (HttpContext ctx, IAntiforgery af) => Results.Json(new { token = af.GetAndStoreTokens(ctx).RequestToken }));
+        // totp: giriş ekranında doğrulama kodu adımı gösterilsin mi (WEB_REQUIRE_2FA)
+        g.MapGet("/csrf", (HttpContext ctx, IAntiforgery af) => Results.Json(new { token = af.GetAndStoreTokens(ctx).RequestToken, totp = web.RequireTotp }));
 
         g.MapPost("/login", async (LoginBody b, HttpContext ctx, WebUserStore users) =>
         {
@@ -245,7 +265,8 @@ public static class WebSetup
             return Results.Ok();
         }).AddEndpointFilter(Csrf);
 
-        auth.MapGet("/me", (HttpContext ctx, WebUserStore users, WebInvoiceService svc, IntegrationOptions o, IReadOnlyDictionary<string, string> env, WebTls tls) =>
+        auth.MapGet("/me", (HttpContext ctx, WebUserStore users, WebInvoiceService svc, WebCardService cards, IntegrationOptions o,
+            IReadOnlyDictionary<string, string> env, WebTls tls) =>
         {
             var user = users.Find(ctx.User.Identity!.Name!);
             var days = tls.Certificate?.DaysLeft(DateTime.Now);
@@ -253,13 +274,18 @@ public static class WebSetup
             {
                 username = user?.Username, display_name = user?.DisplayName,
                 target = env.GetValueOrDefault("WOLVOX_API_TARGET", "test"),
+                company = new { code = env.GetValueOrDefault("COMPANY_CODE", ""), name = env.GetValueOrDefault("COMPANY_NAME", "") },
                 dry_run = o.DryRun, write_allowed = o.AllowDirectDbWrite, e_belge = o.EBelge, ai = svc.AiConfigured,
                 edm_upload = EdmUploadEnabled(o, env),
+                card_write = cards.WriteEnabled, card_write_flag = cards.CardWriteFlagOn,
                 vat_rates = o.AllowedVatRates, max_backdate_days = WebInvoiceService.MaxBackdateDays,
                 today = DateOnly.FromDateTime(DateTime.Now),
                 cert_days_left = days is < WebCertificate.WarnDaysBeforeExpiry ? days : null,   // yalnızca yenileme yaklaşınca
             });
         });
+
+        // Şirket listesi (şirket seçici); şirketten bağımsız
+        auth.MapGet("/companies", (CompanyRuntime rt) => Results.Json(CompanySetup.List(rt)));
 
         auth.MapGet("/customers", async (string? q, WebInvoiceService svc, CancellationToken ct) =>
             Results.Json(await svc.SearchCustomersAsync(q, ct)));
@@ -287,15 +313,43 @@ public static class WebSetup
         auth.MapGet("/invoices/recent", async (WebInvoiceService svc, CancellationToken ct) =>
             Results.Json(await svc.RecentAsync(WebInvoiceService.RecentCount, ct)));
 
-        auth.MapGet("/invoices", async (string? from, string? to, WebInvoiceService svc, CancellationToken ct) =>
-            await InvoiceList(from, to, svc, ct));
+        auth.MapGet("/invoices", async (string? from, string? to, string? include, WebInvoiceService svc, CancellationToken ct) =>
+            await InvoiceList(from, to, include, svc, ct));
 
         auth.MapGet("/invoices/{externalId}/pdf", async (string externalId, HttpContext ctx, WebInvoiceService svc, CancellationToken ct) =>
             PdfResponse(await svc.PdfAsync(externalId, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai");
+
+        // Gelen faturalar: EDM gelen kutusu (yalnızca okuma; her istek EDM oturumu açar → kullanıcı başına sınır)
+        auth.MapGet("/incoming", async (string? from, string? to, HttpContext ctx, WebInvoiceService svc, CancellationToken ct) =>
+            await IncomingList(from, to, ctx.User.Identity!.Name!, Ip(ctx), svc, ct)).RequireRateLimiting("ai");
+        auth.MapGet("/incoming/{uuid}/pdf", async (string uuid, HttpContext ctx, WebInvoiceService svc, CancellationToken ct) =>
+            PdfResponse(await svc.IncomingPdfAsync(uuid, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai");
+        // Gelen e-fatura → alış faturası: önizleme (EDM'den UBL + WOLVOX salt okunur + DRY_RUN plan; yazım yok)
+        auth.MapPost("/incoming/purchase-preview", async (IncomingPurchaseDraft d, HttpContext ctx, IncomingPurchaseService svc, CancellationToken ct) =>
+            Results.Json(await svc.PreviewAsync(d, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
+        // "İşle": WOLVOX'a alış faturası (API'nin kaydet → onayla akışı; WriteGuard + WOLVOX_ALLOW_PURCHASE_WRITE)
+        auth.MapPost("/incoming/purchase", async (IncomingPurchaseDraft d, HttpContext ctx, IncomingPurchaseService svc, CancellationToken ct) =>
+            Results.Json(await svc.ProcessAsync(d, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
+
+        // Rapor: satış/alış faturaları (WOLVOX + Kolay Fatura) ve Zirve uyumlu Excel dökümü (salt okunur)
+        auth.MapGet("/reports/invoices", async (string? from, string? to, string? kind, HttpContext ctx, InvoiceReportService svc, CancellationToken ct) =>
+            await ReportList(from, to, kind, ctx.User.Identity!.Name!, Ip(ctx), svc, ct)).RequireRateLimiting("ai");
+        auth.MapGet("/reports/invoices/zirve", async (string? from, string? to, string? kind, HttpContext ctx, InvoiceReportService svc, CancellationToken ct) =>
+            await ReportZirve(from, to, kind, ctx.User.Identity!.Name!, Ip(ctx), svc, ct)).RequireRateLimiting("ai");
+
+        // Cari ekle / Stok ekle: önizleme salt okunur, kayıt WOLVOX'a yazar (WriteGuard + WOLVOX_ALLOW_CARD_WRITE)
+        auth.MapPost("/cards/customers/preview", async (CustomerCardRequest r, WebCardService svc, CancellationToken ct) =>
+            Results.Json(await svc.PreviewCustomerAsync(r, ct))).AddEndpointFilter(Csrf);
+        auth.MapPost("/cards/customers", async (CustomerCardRequest r, HttpContext ctx, WebCardService svc, CancellationToken ct) =>
+            Results.Json(await svc.CreateCustomerAsync(r, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
+        auth.MapPost("/cards/stocks/preview", async (StockCardRequest r, WebCardService svc, CancellationToken ct) =>
+            Results.Json(await svc.PreviewStockAsync(r, ct))).AddEndpointFilter(Csrf);
+        auth.MapPost("/cards/stocks", async (StockCardRequest r, HttpContext ctx, WebCardService svc, CancellationToken ct) =>
+            Results.Json(await svc.CreateStockAsync(r, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
     }
 
     /// <summary>Faturalar sayfası (web ve PHP geçidi ortak): tarihler yyyy-MM-dd, boşsa son 30 gün.</summary>
-    internal static async Task<IResult> InvoiceList(string? from, string? to, WebInvoiceService svc, CancellationToken ct)
+    internal static async Task<IResult> InvoiceList(string? from, string? to, string? include, WebInvoiceService svc, CancellationToken ct)
     {
         static bool TryDate(string? s, out DateOnly? d)
         {
@@ -308,7 +362,61 @@ public static class WebSetup
         }
         if (!TryDate(from, out var f) || !TryDate(to, out var t))
             return Results.Json(new { error_code = "VALIDATION_ERROR", errors = new[] { "Tarih yyyy-MM-dd biçiminde olmalı." } }, statusCode: 400);
-        return Results.Json(await svc.ListAsync(f, t, ct));
+        // include=wolvox: WOLVOX'tan EDM'ye gönderilen faturalar da (Faturalar sayfasındaki düğme)
+        return Results.Json(await svc.ListAsync(f, t, ct, includeWolvox: string.Equals(include, "wolvox", StringComparison.Ordinal)));
+    }
+
+    /// <summary>Gelen faturalar (web ve PHP geçidi ortak): tarihler yyyy-MM-dd, boşsa son 30 gün.</summary>
+    internal static async Task<IResult> IncomingList(string? from, string? to, string user, string? ip, WebInvoiceService svc, CancellationToken ct)
+    {
+        static bool TryDate(string? s, out DateOnly? d)
+        {
+            d = null;
+            if (string.IsNullOrWhiteSpace(s)) return true;
+            if (!DateOnly.TryParseExact(s.Trim(), "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.None, out var v)) return false;
+            d = v;
+            return true;
+        }
+        if (!TryDate(from, out var f) || !TryDate(to, out var t))
+            return Results.Json(new { error_code = "VALIDATION_ERROR", errors = new[] { "Tarih yyyy-MM-dd biçiminde olmalı." } }, statusCode: 400);
+        return Results.Json(await svc.IncomingAsync(f, t, user, ip, ct));
+    }
+
+    private static bool TryReportArgs(string? from, string? to, string? kind, out DateOnly? f, out DateOnly? t, out string? k, out IResult? error)
+    {
+        static bool TryDate(string? s, out DateOnly? d)
+        {
+            d = null;
+            if (string.IsNullOrWhiteSpace(s)) return true;
+            if (!DateOnly.TryParseExact(s.Trim(), "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.None, out var v)) return false;
+            d = v;
+            return true;
+        }
+        k = kind is "giden" or "gelen" ? kind : null;
+        error = null;
+        if (!TryDate(from, out f) | !TryDate(to, out t))
+        {
+            error = Results.Json(new { error_code = "VALIDATION_ERROR", errors = new[] { "Tarih yyyy-MM-dd biçiminde olmalı." } }, statusCode: 400);
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>Rapor (web ve PHP geçidi ortak): tarihler yyyy-MM-dd (boşsa bu ay), kind giden / gelen / boş.</summary>
+    internal static async Task<IResult> ReportList(string? from, string? to, string? kind, string user, string? ip, InvoiceReportService svc, CancellationToken ct) =>
+        TryReportArgs(from, to, kind, out var f, out var t, out var k, out var error)
+            ? Results.Json(await svc.ReportAsync(f, t, k, user, ip, ct)) : error!;
+
+    /// <summary>Zirve Excel (.xlsx) ya da { error_code, errors }.</summary>
+    internal static async Task<IResult> ReportZirve(string? from, string? to, string? kind, string user, string? ip, InvoiceReportService svc, CancellationToken ct)
+    {
+        if (!TryReportArgs(from, to, kind, out var f, out var t, out var k, out var error)) return error!;
+        var r = await svc.ZirveAsync(f, t, k, user, ip, ct);
+        return r.File is { } file
+            ? Results.File(file, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", r.FileName)
+            : Results.Json(new { error_code = r.ErrorCode, errors = new[] { r.Error } }, statusCode: r.Status);
     }
 
     /// <summary>PDF ya da { error_code, errors } (web ve PHP geçidi ortak).</summary>

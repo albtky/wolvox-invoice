@@ -73,8 +73,23 @@ public sealed class WolvoxDirectory(WolvoxReadOnlyDb db, TimeSpan? ttl = null)
         return hits.Count > 0 || tokens.All(t => t.All(char.IsDigit)) ? hits : Suggest(all, s => s.Key, tokens, Math.Min(limit, 5));
     }
 
+    /// <summary>Önbelleği boşaltır (Kolay Fatura'dan yeni kart açılınca arama hemen görsün).</summary>
+    public void Invalidate()
+    {
+        _customers = null;
+        _stocks = null;
+    }
+
     public async Task<CustomerEntry?> CustomerByCodeAsync(string code, CancellationToken ct = default) =>
         (await CustomersAsync(ct)).FirstOrDefault(c => c.Code == code.Trim());
+
+    /// <summary>VKN ya da TCKN'si tam olarak bu olan aktif cariler (gelen e-faturanın tedarikçisi).</summary>
+    public async Task<IReadOnlyList<CustomerEntry>> CustomersByTaxIdAsync(string taxId, CancellationToken ct = default) =>
+        (await CustomersAsync(ct)).Where(c => c.TaxNumber == taxId.Trim() || c.TcNumber == taxId.Trim()).ToList();
+
+    /// <summary>Ana barkodu tam olarak bu olan stoklar.</summary>
+    public async Task<IReadOnlyList<StockEntry>> StocksByBarcodeAsync(string barcode, CancellationToken ct = default) =>
+        (await StocksAsync(ct)).Where(s => s.Barcode is { } b && b.Trim() == barcode.Trim()).ToList();
 
     public async Task<StockEntry?> StockByCodeAsync(string code, CancellationToken ct = default) =>
         (await StocksAsync(ct)).FirstOrDefault(s => s.Code == code.Trim());

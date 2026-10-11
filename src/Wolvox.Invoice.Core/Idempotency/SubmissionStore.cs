@@ -75,6 +75,46 @@ public sealed class SubmissionStore : IDisposable
         // Geçiş: EDM (e-belge) alanları
         if (!ColumnExists("submissions", "edm_uuid")) Exec("ALTER TABLE submissions ADD COLUMN edm_uuid TEXT");
         if (!ColumnExists("submissions", "edm_invoice_no")) Exec("ALTER TABLE submissions ADD COLUMN edm_invoice_no TEXT");
+        // Gelen e-fatura → alış faturası: tedarikçinin ürünü ↔ WOLVOX stok kartı (kullanıcının seçimi hatırlanır, 2026-10-08)
+        Exec("""
+            CREATE TABLE IF NOT EXISTS purchase_item_map (
+                supplier_tax_id TEXT NOT NULL,
+                item_key        TEXT NOT NULL,
+                stock_code      TEXT NOT NULL,
+                updated_at      TEXT NOT NULL,
+                updated_by      TEXT,
+                PRIMARY KEY (supplier_tax_id, item_key)
+            );
+            """);
+    }
+
+    /// <summary>Tedarikçinin (VKN/TCKN) hatırlanan ürün eşlemeleri: ürün anahtarı → WOLVOX stok kodu.</summary>
+    public IReadOnlyDictionary<string, string> GetItemMappings(string supplierTaxId)
+    {
+        lock (_gate)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "SELECT item_key, stock_code FROM purchase_item_map WHERE supplier_tax_id = $t";
+            cmd.Parameters.AddWithValue("$t", supplierTaxId);
+            using var r = cmd.ExecuteReader();
+            var map = new Dictionary<string, string>(StringComparer.Ordinal);
+            while (r.Read()) map[r.GetString(0)] = r.GetString(1);
+            return map;
+        }
+    }
+
+    /// <summary>Kullanıcının seçtiği eşlemeyi kaydeder (varsa günceller).</summary>
+    public void SaveItemMapping(string supplierTaxId, string itemKey, string stockCode, string? user)
+    {
+        lock (_gate)
+        {
+            Exec("""
+                INSERT INTO purchase_item_map(supplier_tax_id, item_key, stock_code, updated_at, updated_by)
+                VALUES ($t, $k, $s, $now, $u)
+                ON CONFLICT(supplier_tax_id, item_key) DO UPDATE SET stock_code = excluded.stock_code,
+                    updated_at = excluded.updated_at, updated_by = excluded.updated_by
+                """, null, ("$t", supplierTaxId), ("$k", itemKey), ("$s", stockCode), ("$now", DateTimeOffset.UtcNow.ToString("O")), ("$u", user));
+        }
     }
 
     private bool ColumnExists(string table, string column)

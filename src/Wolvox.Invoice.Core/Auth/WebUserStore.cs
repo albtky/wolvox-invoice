@@ -57,6 +57,113 @@ public sealed partial class WebUserStore : IDisposable
             );
             CREATE INDEX IF NOT EXISTS ix_web_audit_action ON web_audit(action, id);
             """);
+        // Geçiş: WhatsApp numarası (PHP Kolay Fatura girişinde tek kullanımlık kod bu numaraya gider; PHP de aynı sütunu ekler)
+        if (!HasColumn("users", "whatsapp_phone")) Exec("ALTER TABLE users ADD COLUMN whatsapp_phone TEXT");
+        // Geçiş: e-posta adresi (PHP Kolay Fatura girişinde kod e-postayla da gidebilir; PHP de aynı sütunu ekler)
+        if (!HasColumn("users", "email")) Exec("ALTER TABLE users ADD COLUMN email TEXT");
+        // Geçiş: çok şirketli çalışma — işlem kaydı hangi şirket için (eski kayıtlar null = varsayılan şirket)
+        if (!HasColumn("web_audit", "company")) Exec("ALTER TABLE web_audit ADD COLUMN company TEXT");
+    }
+
+    /// <summary>Geçerli e-posta adresini küçük harfe çevirir; geçersizse null. PHP Mailer::normalizeEmail ile uyumlu.</summary>
+    public static string? NormalizeEmail(string raw)
+    {
+        var e = raw.Trim().ToLowerInvariant();
+        if (e.Length is 0 or > 254 || e.Any(c => char.IsWhiteSpace(c) || c is '<' or '>' or '"')) return null;
+        var at = e.IndexOf('@');
+        if (at <= 0 || at != e.LastIndexOf('@')) return null;
+        var domain = e[(at + 1)..];
+        return domain.Contains('.') && !domain.StartsWith('.') && !domain.EndsWith('.') && !domain.Contains("..")
+               && System.Net.Mail.MailAddress.TryCreate(e, out var m) && m.Address == e ? e : null;
+    }
+
+    /// <summary>Ekranda gösterim: e***h@p***s.com.tr (PHP Mailer::mask ile aynı).</summary>
+    public static string MaskEmail(string email)
+    {
+        var at = email.IndexOf('@');
+        if (at < 0) return email;
+        string M(string s) => s.Length == 0 ? "" : s.Length <= 2 ? s[0] + "*" : s[0] + "***" + s[^1];
+        var domain = email[(at + 1)..];
+        var dot = domain.IndexOf('.');
+        return M(email[..at]) + "@" + (dot < 0 ? M(domain) : M(domain[..dot]) + domain[dot..]);
+    }
+
+    /// <summary>E-posta adresini tanımlar (null: kaldırır). Bekleyen tek kullanımlık kod (PHP login_otps) silinir.</summary>
+    public void SetEmail(string username, string? email)
+    {
+        string? normalized = null;
+        if (email is not null && (normalized = NormalizeEmail(email)) is null)
+            throw new ArgumentException("E-posta adresi geçersiz (ör. ad.soyad@firma.com).");
+        Update(username, "email = $v", normalized);
+        lock (_gate)
+            if (HasTable("login_otps")) Exec("DELETE FROM login_otps WHERE user_id = (SELECT id FROM users WHERE username = $u)", ("$u", username));
+    }
+
+    public string? Email(string username)
+    {
+        lock (_gate)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "SELECT email FROM users WHERE username = $u";
+            cmd.Parameters.AddWithValue("$u", username);
+            return cmd.ExecuteScalar() as string;
+        }
+    }
+
+    private bool HasColumn(string table, string column)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = $"PRAGMA table_info({table})";
+        using var r = cmd.ExecuteReader();
+        while (r.Read()) if (string.Equals(r.GetString(1), column, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Numarayı WhatsApp sağlayıcısının biçimine çevirir: yalnızca rakam, ülke koduyla (TR: 905xxxxxxxxx).
+    /// "0532 …", "532 …", "+90 532 …", "0090 532 …" kabul edilir; geçersizse null. PHP WhatsApp::normalizePhone ile aynı.
+    /// </summary>
+    public static string? NormalizePhone(string raw)
+    {
+        var d = new string(raw.Where(char.IsAsciiDigit).ToArray());
+        if (d.StartsWith("00", StringComparison.Ordinal)) d = d[2..];
+        if (d.Length == 11 && d[0] == '0') d = "9" + d;
+        else if (d.Length == 10 && d[0] == '5') d = "90" + d;
+        if (d.StartsWith("90", StringComparison.Ordinal) && d.Length != 12) return null;
+        return d.Length is >= 10 and <= 15 && d[0] != '0' ? d : null;
+    }
+
+    public static string MaskPhone(string phone) =>
+        "+" + phone[..2] + " " + string.Join(' ', new string('*', Math.Max(0, phone.Length - 4)).Chunk(3).Select(c => new string(c))) + " " + phone[^2..];
+
+    /// <summary>WhatsApp numarasını tanımlar (null: kaldırır). Bekleyen WhatsApp kodu (PHP login_otps) silinir.</summary>
+    public void SetWhatsappPhone(string username, string? phone)
+    {
+        string? normalized = null;
+        if (phone is not null && (normalized = NormalizePhone(phone)) is null)
+            throw new ArgumentException("Telefon numarası geçersiz (ör. 0532 123 45 67 ya da 905321234567).");
+        Update(username, "whatsapp_phone = $v", normalized);
+        lock (_gate)
+            if (HasTable("login_otps")) Exec("DELETE FROM login_otps WHERE user_id = (SELECT id FROM users WHERE username = $u)", ("$u", username));
+    }
+
+    public string? WhatsappPhone(string username)
+    {
+        lock (_gate)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "SELECT whatsapp_phone FROM users WHERE username = $u";
+            cmd.Parameters.AddWithValue("$u", username);
+            return cmd.ExecuteScalar() as string;
+        }
+    }
+
+    private bool HasTable(string table)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = $n";
+        cmd.Parameters.AddWithValue("$n", table);
+        return cmd.ExecuteScalar() is not null;
     }
 
     public static WebUserStore OpenFile(string path)
@@ -150,8 +257,9 @@ public sealed partial class WebUserStore : IDisposable
     public void Audit(string? username, string action, string result, string? externalId = null, string? ip = null, string? detail = null)
     {
         lock (_gate)
-            Exec("INSERT INTO web_audit (ts, username, action, result, external_id, ip, detail) VALUES ($t, $u, $a, $r, $e, $ip, $d)", null,
-                ("$t", Now()), ("$u", username), ("$a", action), ("$r", result), ("$e", externalId), ("$ip", ip), ("$d", detail));
+            Exec("INSERT INTO web_audit (ts, username, action, result, external_id, ip, detail, company) VALUES ($t, $u, $a, $r, $e, $ip, $d, $c)", null,
+                ("$t", Now()), ("$u", username), ("$a", action), ("$r", result), ("$e", externalId), ("$ip", ip), ("$d", detail),
+                ("$c", Wolvox.Invoice.Core.Config.CompanyAmbient.Current));
     }
 
     public IReadOnlyList<WebAuditEntry> Recent(string action, int limit)

@@ -21,6 +21,9 @@ var apiKey = env.GetValueOrDefault("API_KEY");
 if (string.IsNullOrWhiteSpace(apiKey) || apiKey.Length < 24)
     throw new InvalidOperationException(".env API_KEY tanımlı değil veya çok kısa (en az 24 karakter).");
 
+// Çok şirketli çalışma: varsayılan şirket eski (önekli olmayan) anahtarları kullanır; diğerleri COMPANY_<kod>_… ile (docs/multi-company.md)
+var companies = CompanyCatalog.FromEnv(env, root);
+env = companies.Default.Env;
 var options = IntegrationOptions.FromEnv(env);
 var target = env.GetValueOrDefault("WOLVOX_API_TARGET", "test");
 var apiUrls = WebOptions.SplitUrls(env.GetValueOrDefault("API_URLS", "http://localhost:5080"));
@@ -54,6 +57,9 @@ builder.Services.AddSingleton(db);
 builder.Services.AddSingleton(_ => SubmissionStore.OpenFile(storePath));
 builder.Services.AddSingleton(_ => File.Exists(profilePath) ? DefaultValueProfile.Load(profilePath) : null!);
 builder.Services.AddSingleton(new ApiPaths(root));
+builder.Services.AddSingleton(companies);
+builder.Services.AddSingleton(new CompanyInfo(companies.Default.Code, companies.Default.Name, true));
+builder.Services.AddSingleton(sp => new CompanyRuntime(companies, sp, root));
 builder.Services.AddSingleton<InvoiceApiService>();
 if (web.Enabled || gateway.Enabled) builder.AddWolvoxWeb(web, gateway, env, root);
 
@@ -82,6 +88,20 @@ app.Use(async (ctx, next) =>
     }
     await next();
 });
+
+// ---- Şirket seçimi (X-Company; yoksa varsayılan şirket) ----
+app.UseCompany();
+{
+    var rt = app.Services.GetRequiredService<CompanyRuntime>();
+    if (companies.IsMulti)
+        foreach (var c in companies.Companies)
+        {
+            var (o, problem) = rt.OptionsOf(c);
+            if (o is null) app.Logger.LogError("Şirket {Code} ({Name}) kullanılamıyor: {Problem}", c.Code, c.Name, problem);
+            else app.Logger.LogInformation("Şirket {Code} ({Name}){Default}: yazma {Write}", c.Code, c.Name, c.IsDefault ? " [varsayılan]" : "",
+                o.AllowDirectDbWrite && !o.DryRun ? "AÇIK" : "kapalı (salt okunur / prova)");
+        }
+}
 
 static int StatusFor(ProcessingResult r) => r.ErrorCode switch
 {
@@ -188,6 +208,8 @@ v1.MapPost("/invoices/{externalId}/e-invoice/retry", async (string externalId, I
         null => 200, ErrorCodes.NotFound => 404, ErrorCodes.RevisionNotAllowed => 409, "EDM_RECORD_EXISTS" => 409, "EDM_DISABLED" => 409, "WRITE_NOT_ALLOWED" => 409, _ => 502,
     });
 });
+
+v1.MapGet("/companies", (CompanyRuntime rt) => Results.Json(CompanySetup.List(rt)));
 
 v1.MapGet("/customers/search", async (string? tax_number, string? tc_number, string? code, WolvoxReadOnlyDb wdb, CancellationToken ct) =>
 {

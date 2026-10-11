@@ -38,6 +38,12 @@ public sealed class InvoiceHeader
     /// <summary>İadeye konu fatura (PURCHASE_RETURN): WOLVOX "e-Fatura Detaylar → Fatura Bilgileri" → FATURA_TEVKIFAT_IADE.</summary>
     public ReturnReference? ReturnOf { get; set; }
 
+    /// <summary>
+    /// PURCHASE (alış faturası, gelen e-faturadan; WOLVOX FATURA_DURUMU=5, sayaç 25 AF): tedarikçinin fatura numarası
+    /// (ör. KBE2026000001056) → FATURA_NO, STOKHR/CARIHR.EVRAK_NO. Zorunlu; AF sayacı kullanılmaz (kullanıcı kararı 2026-10-08).
+    /// </summary>
+    public string? SupplierInvoiceNo { get; set; }
+
     /// <summary>e-Fatura senaryosu: "TEMEL" (1) veya "TICARI" (2) → FATURA.EFATURA_SENARYO. Boşsa cari kartındaki değer.</summary>
     public string? Scenario { get; set; }
 
@@ -125,7 +131,14 @@ public sealed class CarrierInfo
 public sealed class InvoiceItem
 {
     public string StockCode { get; set; } = "";
+
+    /// <summary>
+    /// Fatura satırında görünecek ürün/hizmet adı → FATURAHR.STOK_ADI (ve e-belge satır adı, otomatik fatura açıklaması). Boşsa stok kartının
+    /// adı. Stok kartlarında yer tutucu ad (".") kullanan şirketler için (007: gerçek ad fatura satırına elle yazılıyor). En fazla 250 karakter.
+    /// </summary>
     public string? Description { get; set; }
+    public const int DescriptionMaxLength = 250;
+
     public decimal Quantity { get; set; }
     public string Unit { get; set; } = "ADET";
     public decimal UnitPrice { get; set; }
@@ -133,6 +146,13 @@ public sealed class InvoiceItem
 
     /// <summary>Satır iskonto yüzdesi (0-100). WOLVOX: FATURAHR.ISK_TUTAR_STOK.</summary>
     public decimal DiscountRate { get; set; }
+
+    /// <summary>
+    /// Alış faturasında satırın döviz birim fiyatı (dövizli e-faturadaki fiyat): verilirse fiyat dövizden girilmiş sayılır
+    /// (FATURAHR.KPBDVZ 0; 001'deki alış satırlarının 1028/1228'i), DVZ_FIYATI = bu değer, <see cref="UnitPrice"/> = TL karşılığı
+    /// (döviz fiyat × kur; 15660: 69 × 45,2714 = 3123,7266). Yalnızca PURCHASE.
+    /// </summary>
+    public decimal? UnitPriceFx { get; set; }
 }
 
 public sealed class SourceTotals

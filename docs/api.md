@@ -88,7 +88,8 @@ Her istekte `X-Api-Key: <anahtar>` başlığı zorunludur (`.env` `API_KEY`, en 
     }
   },
   "items": [
-    { "stock_code": "ST06042", "quantity": 1, "unit": "ADET", "unit_price": 100.00, "vat_rate": 20, "discount_rate": 0 }
+    { "stock_code": "ST06042", "quantity": 1, "unit": "ADET", "unit_price": 100.00, "vat_rate": 20, "discount_rate": 0,
+      "description": "isteğe bağlı: faturada görünecek ürün adı (FATURAHR.STOK_ADI); boşsa stok kartı adı, en fazla 250 karakter" }
   ],
   "totals": { "grand_total": 120.00 }   // kuruş düzeyinde karşılaştırılır; uyuşmazsa TOTAL_MISMATCH
 }

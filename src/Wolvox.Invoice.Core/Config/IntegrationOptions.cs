@@ -24,9 +24,16 @@ public sealed class IntegrationOptions
     /// </summary>
     public bool EBelge { get; init; }
 
+    /// <summary>
+    /// Alış faturası (PURCHASE, gelen e-faturadan) WOLVOX'a yazılabilir. Satış yazımından ayrı bayrak (WOLVOX_ALLOW_PURCHASE_WRITE,
+    /// varsayılan false); ayrıca ALLOW_DIRECT_DB_WRITE / DRY_RUN / WriteGuard koşulları geçerli.
+    /// </summary>
+    public bool AllowPurchaseWrite { get; init; }
+
     public static IntegrationOptions FromEnv(IReadOnlyDictionary<string, string> env) => new()
     {
         EBelge = ParseBool(env, "WOLVOX_EBELGE", false),
+        AllowPurchaseWrite = ParseBool(env, "WOLVOX_ALLOW_PURCHASE_WRITE", false),
         AppMode = env.GetValueOrDefault("APP_MODE", "discovery"),
         AutoInvoice = ParseBool(env, "AUTO_INVOICE", false),
         AllowDirectDbWrite = ParseBool(env, "ALLOW_DIRECT_DB_WRITE", false),

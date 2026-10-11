@@ -179,6 +179,44 @@
       "GM_ENTEGRASYON": "0",
       "BAG_NO": "",
       "SOURCE_APP": ""
+    },
+    "CARI": {
+      "ISKONTO": "0",
+      "KREDI_LIMITI_CEKSENET": "0",
+      "VADE_KULLAN": "0",
+      "PAZARLAMA_KULLAN": "0",
+      "RISKLI_MUSTERI": "0",
+      "SILINDI": "0",
+      "GARSON": "0",
+      "SERVIS_PERSONELI": "0",
+      "ISK1_KULLAN": "0",
+      "ISK2_KULLAN": "0",
+      "ISK3_KULLAN": "0",
+      "TAKSITLI_MUSTERI": "0",
+      "EIRSALIYE_KULLAN": "0",
+      "SEVK_ADRESI_FATURADAN_AL": "0",
+      "ZODEME_YONTEMI": "0",
+      "ZODEME_TURU": "0",
+      "ZODEME_KISMI_ORANI": "0"
+    },
+    "STOK": {
+      "ALIS_ISKONTO_KULLAN": "0",
+      "SATIS_ISKONTO_KULLAN": "0",
+      "BAKIYE_UYARI": "0",
+      "ANA_STOK": "0",
+      "WEBDE_GORUNSUN": "0",
+      "STISK1_KULLAN": "0",
+      "STISK2_KULLAN": "0",
+      "STISK3_KULLAN": "0",
+      "SERINO_KULLAN": "0",
+      "ALISISK1_KULLAN": "0",
+      "ALISISK2_KULLAN": "0",
+      "ALISISK3_KULLAN": "0",
+      "KDV_85_KULLAN": "0",
+      "LOT_PARCALANABILIR": "0"
+    },
+    "STOK_FIYAT": {
+      "FIYATI": "0"
     }
   },
   "SourceInvoices": [

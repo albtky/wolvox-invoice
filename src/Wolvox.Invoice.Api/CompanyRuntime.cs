@@ -1,0 +1,216 @@
+using Wolvox.Invoice.Adapters.Wolvox;
+using Wolvox.Invoice.Adapters.Wolvox.Write;
+using Wolvox.Invoice.Api.Web;
+using Wolvox.Invoice.Core.Auth;
+using Wolvox.Invoice.Core.Config;
+using Wolvox.Invoice.Core.Idempotency;
+
+namespace Wolvox.Invoice.Api;
+
+/// <summary>Bir şirketin yapılandırması geçersiz ya da eksik (mesaj gizli değer içermez).</summary>
+public sealed class CompanyUnavailableException(string message) : Exception(message);
+
+/// <summary>
+/// Şirket başına çalışma nesneleri: WOLVOX bağlantısı, işlem kaydı (SQLite), varsayılan değer profili, EDM/yazma ayarları.
+/// Varsayılan şirket doğrudan ana DI'dır (hiçbir şey değişmez: tek şirket davranışı birebir). Diğer şirketler için ayrı bir
+/// servis sağlayıcısı kurulur (tembel: ilk istekte). Bir şirketin yapılandırma hatası yalnızca o şirketin isteklerini düşürür,
+/// varsayılan şirketi ve servisin açılışını etkilemez.
+/// </summary>
+public sealed class CompanyRuntime : IDisposable
+{
+    public const string Header = "X-Company";
+
+    private readonly IServiceProvider _root;
+    private readonly string _rootDir;
+    private readonly Dictionary<string, Lazy<Built>> _built = new(StringComparer.OrdinalIgnoreCase);
+
+    public CompanyCatalog Catalog { get; }
+
+    public CompanyRuntime(CompanyCatalog catalog, IServiceProvider root, string rootDir)
+    {
+        Catalog = catalog;
+        _root = root;
+        _rootDir = rootDir;
+        foreach (var c in catalog.Companies.Where(c => !c.IsDefault))
+        {
+            var def = c;
+            _built[c.Code] = new Lazy<Built>(() => Build(def), LazyThreadSafetyMode.ExecutionAndPublication);
+        }
+    }
+
+    private sealed record Built(ServiceProvider Provider, IntegrationOptions Options, WolvoxConnectionOptions Connection);
+
+    /// <summary>Şirketin servis sağlayıcısı. Varsayılan şirket için null (ana DI kullanılır). Yapılandırma hatasında <see cref="CompanyUnavailableException"/>.</summary>
+    public IServiceProvider? ProviderOf(CompanyDefinition company)
+    {
+        if (company.IsDefault) return null;
+        try { return _built[company.Code].Value.Provider; }
+        catch (CompanyUnavailableException) { throw; }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            throw new CompanyUnavailableException($"{company.Code} şirketi yapılandırılmamış ya da hatalı: {ex.Message.Split('\n')[0]}");
+        }
+    }
+
+    /// <summary>Şirketin çalışma ayarları (yazma açık mı, hedef, EDM, kart). Hata ise null ve <paramref name="problem"/> dolar.</summary>
+    public (IntegrationOptions? Options, string? Problem) OptionsOf(CompanyDefinition company)
+    {
+        if (company.IsDefault) return (_root.GetRequiredService<IntegrationOptions>(), null);
+        try { ProviderOf(company); return (_built[company.Code].Value.Options, null); }
+        catch (CompanyUnavailableException ex) { return (null, ex.Message); }
+    }
+
+    private Built Build(CompanyDefinition company)
+    {
+        var env = company.Env;
+        var options = IntegrationOptions.FromEnv(env);
+        var target = env.GetValueOrDefault("WOLVOX_API_TARGET", "test");
+        WolvoxConnectionOptions conn;
+        try { conn = WolvoxConnectionOptions.FromEnv(env, target); }
+        catch (InvalidOperationException ex)
+        {
+            var keys = target == "test" ? "COMPANY_{0}_WOLVOX_TEST_HOST / _TEST_DB / _TEST_USER / _TEST_PASSWORD" : "COMPANY_{0}_WOLVOX_HOST / _DATABASE / _USER / _PASSWORD";
+            throw new CompanyUnavailableException($"{ex.Message.Replace(".env içinde WOLVOX", "WOLVOX").Replace(" boş", " tanımlı değil")} (şirket {company.Code}; gerekli: {string.Format(keys, company.Code)} ve COMPANY_{company.Code}_WOLVOX_API_TARGET)");
+        }
+
+        // İki şirket aynı veritabanına bakamaz (kopyala-yapıştır hatası: faturalar yanlış şirkete düşerdi)
+        var defaultEnv = Catalog.Default.Env;
+        var defaultTarget = defaultEnv.GetValueOrDefault("WOLVOX_API_TARGET", "test");
+        try
+        {
+            var def = WolvoxConnectionOptions.FromEnv(defaultEnv, defaultTarget);
+            if (string.Equals(def.Database.Trim(), conn.Database.Trim(), StringComparison.OrdinalIgnoreCase)
+                && string.Equals(def.Host.Trim(), conn.Host.Trim(), StringComparison.OrdinalIgnoreCase) && def.Port == conn.Port)
+                throw new CompanyUnavailableException($"{company.Code} şirketinin veritabanı varsayılan şirketle aynı; farklı bir WOLVOX veritabanı verin.");
+        }
+        catch (InvalidOperationException) { /* varsayılan şirketin kendi hatası burada ilgisiz */ }
+
+        var storePath = Path.IsPathRooted(options.SubmissionDbPath) ? options.SubmissionDbPath : Path.Combine(_rootDir, options.SubmissionDbPath);
+        var defaultStore = Path.GetFullPath(Path.IsPathRooted(Catalog.Default.Env.GetValueOrDefault("SUBMISSION_DB_PATH", "data/submissions.db"))
+            ? Catalog.Default.Env["SUBMISSION_DB_PATH"]
+            : Path.Combine(_rootDir, Catalog.Default.Env.GetValueOrDefault("SUBMISSION_DB_PATH", "data/submissions.db")));
+        if (string.Equals(Path.GetFullPath(storePath), defaultStore, StringComparison.OrdinalIgnoreCase))
+            throw new CompanyUnavailableException($"{company.Code} şirketinin işlem kaydı dosyası varsayılan şirketle aynı; COMPANY_{company.Code}_SUBMISSION_DB_PATH ayrı olmalı.");
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(storePath))!);
+
+        // Varsayılan değer profili: şirkete özel dosya varsa o, yoksa ortak (aynı WOLVOX sürümü şeması)
+        var ownProfile = Path.Combine(company.ConfigRoot, "config", "wolvox-default-zeros.json");
+        var sharedProfile = Path.Combine(_rootDir, "config", "wolvox-default-zeros.json");
+        var profilePath = File.Exists(ownProfile) ? ownProfile : sharedProfile;
+        var profile = File.Exists(profilePath) ? DefaultValueProfile.Load(profilePath) : null;
+
+        var db = new WolvoxReadOnlyDb(conn);
+        var store = SubmissionStore.OpenFile(storePath);
+        var paths = new ApiPaths(company.ConfigRoot);
+
+        var s = new ServiceCollection();
+        s.AddSingleton(options);
+        s.AddSingleton<IReadOnlyDictionary<string, string>>(env);
+        s.AddSingleton(db);
+        s.AddSingleton(store);
+        s.AddSingleton(_ => profile!);
+        s.AddSingleton(paths);
+        s.AddSingleton(new CompanyInfo(company.Code, company.Name, false));
+        s.AddSingleton<InvoiceApiService>();
+        s.AddSingleton(sp => new WolvoxDirectory(sp.GetRequiredService<WolvoxReadOnlyDb>()));
+        s.AddSingleton(sp => new CardWriteService(sp.GetRequiredService<WolvoxReadOnlyDb>()));
+        s.AddSingleton<WebCardService>();
+        s.AddScoped<WebInvoiceService>();
+        s.AddScoped<IncomingPurchaseService>();
+        s.AddScoped<InvoiceReportService>();
+        // Ortak (şirketten bağımsız) servisler ana DI'dan
+        s.AddSingleton(_ => _root.GetRequiredService<ILoggerFactory>());
+        s.AddSingleton(typeof(ILogger<>), typeof(Logger<>));
+        s.AddSingleton(_ => _root.GetRequiredService<WebUserStore>());
+        s.AddSingleton(_ => _root.GetRequiredService<AiOptions>());
+        s.AddTransient(_ => _root.GetRequiredService<AiInvoiceParser>());
+        s.AddSingleton(_ => _root.GetRequiredService<TcmbRates>());
+        s.AddSingleton(_ => _root.GetRequiredService<IsbankRates>());
+        s.AddSingleton(_ => _root.GetRequiredService<WebOptions>());
+        s.AddSingleton(_ => _root.GetRequiredService<GatewayOptions>());
+        return new Built(s.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = false }), options, conn);
+    }
+
+    public void Dispose()
+    {
+        foreach (var l in _built.Values)
+            if (l.IsValueCreated && l.Value is { } b)
+            {
+                b.Provider.GetService<SubmissionStore>()?.Dispose();
+                b.Provider.Dispose();
+            }
+    }
+}
+
+/// <summary>İstekteki şirket (UI gösterimi ve yanıtlar için).</summary>
+public sealed record CompanyInfo(string Code, string Name, bool IsDefault);
+
+public static class CompanySetup
+{
+    /// <summary>
+    /// Şirket seçimi ara katmanı: <c>X-Company</c> başlığı (boşsa varsayılan şirket). Varsayılan dışı şirkette istek, o şirketin
+    /// servis sağlayıcısıyla çalışır. Bilinmeyen kod → 400, yapılandırması bozuk şirket → 503. İşlem kaydına şirket kodu yazılır.
+    /// Şirket listesi uçları (<c>/companies</c>) şirketten bağımsızdır.
+    /// </summary>
+    public static void UseCompany(this WebApplication app)
+    {
+        var rt = app.Services.GetRequiredService<CompanyRuntime>();
+        app.Use(async (ctx, next) =>
+        {
+            var path = ctx.Request.Path;
+            var apiPath = path.StartsWithSegments("/api") || path.StartsWithSegments("/web/api") || path.StartsWithSegments("/gateway");
+            if (!apiPath || path.Value!.EndsWith("/companies", StringComparison.Ordinal)) { await next(); return; }
+
+            var asked = ctx.Request.Headers[CompanyRuntime.Header].ToString().Trim();
+            var company = asked.Length == 0 ? rt.Catalog.Default : rt.Catalog.Find(asked);
+            if (company is null)
+            {
+                ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
+                await ctx.Response.WriteAsJsonAsync(new { error_code = "UNKNOWN_COMPANY", errors = new[] { "Bilinmeyen şirket." } });
+                return;
+            }
+            ctx.Items["company"] = company;
+            using var _ = CompanyAmbient.Use(rt.Catalog.IsMulti ? company.Code : null);
+            IServiceProvider? provider;
+            try { provider = rt.ProviderOf(company); }
+            catch (CompanyUnavailableException ex)
+            {
+                app.Logger.LogError("Şirket {Company} kullanılamıyor: {Reason}", company.Code, ex.Message);
+                ctx.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                await ctx.Response.WriteAsJsonAsync(new { error_code = "COMPANY_UNAVAILABLE", errors = new[] { ex.Message } });
+                return;
+            }
+            if (provider is null) { await next(); return; }   // varsayılan şirket: ana DI
+
+            // Şirket servisleri öncelikli; geri kalan her şey (CSRF, TLS, kullanıcı deposu ...) isteğin kendi kapsamından
+            await using var scope = provider.CreateAsyncScope();
+            var original = ctx.RequestServices;
+            ctx.RequestServices = new FallbackServiceProvider(scope.ServiceProvider, original);
+            try { await next(); }
+            finally { ctx.RequestServices = original; }
+        });
+    }
+
+    private sealed class FallbackServiceProvider(IServiceProvider primary, IServiceProvider fallback) : IServiceProvider
+    {
+        public object? GetService(Type serviceType) => primary.GetService(serviceType) ?? fallback.GetService(serviceType);
+    }
+
+    /// <summary>Şirket listesi (şirket seçici): kod, ad, varsayılan mı, yazma açık mı, kullanılabilir mi.</summary>
+    public static object List(CompanyRuntime rt) => new
+    {
+        multi = rt.Catalog.IsMulti,
+        default_company = rt.Catalog.Default.Code,
+        companies = rt.Catalog.Companies.Select(c =>
+        {
+            var (o, problem) = rt.OptionsOf(c);
+            return new
+            {
+                code = c.Code, name = c.Name, is_default = c.IsDefault,
+                available = o is not null,
+                read_only = o is null || !(o.AllowDirectDbWrite && !o.DryRun),
+                problem,
+            };
+        }).ToList(),
+    };
+}

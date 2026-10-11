@@ -34,8 +34,13 @@
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></symbol>
     <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 18a5 5 0 0 1-.6-10A6 6 0 0 1 18 9a4.5 4.5 0 0 1-.5 9z"/><path d="m12 16 0-6M9.5 12.5 12 10l2.5 2.5"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20h16"/><path d="M7 16v-5M12 16V7M17 16v-8"/></symbol>
     <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6h.01M4 12h.01M4 18h.01"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+    <symbol id="i-user-plus" viewBox="0 0 24 24"><circle cx="10" cy="8" r="4"/><path d="M2 21a8 8 0 0 1 13.3-6"/><path d="M19 14v6M16 17h6"/></symbol>
+    <symbol id="i-box-plus" viewBox="0 0 24 24"><path d="M21 10V8l-9-5-9 5v8l9 5 2-1.1"/><path d="m3 8 9 5 9-5M12 13v8"/><path d="M19 15v6M16 18h6"/></symbol>
+    <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 4v14M18 12l-6 6-6-6"/><path d="M5 21h14"/></symbol>
+    <symbol id="i-barcode" viewBox="0 0 24 24"><path d="M3 5v14M7 5v14M11 5v14M14 5v14M18 5v14M21 5v14"/></symbol>
   </svg>
 
   <header class="topbar">
@@ -45,9 +50,17 @@
       </a>
       <div id="env-badges" class="badges"></div>
       <nav class="top-nav" aria-label="Sayfalar">
-        <a id="nav-invoices" class="nav-btn" href="#faturalar"><svg class="i"><use href="#i-list"/></svg><span>Faturalar</span></a>
+        <a id="nav-customer" class="nav-btn" href="#cari-ekle" title="WOLVOX'a yeni cari kartı"><svg class="i"><use href="#i-user-plus"/></svg><span>Cari ekle</span></a>
+        <a id="nav-stock" class="nav-btn" href="#stok-ekle" title="WOLVOX'a yeni stok kartı"><svg class="i"><use href="#i-box-plus"/></svg><span>Stok ekle</span></a>
+        <a id="nav-invoices" class="nav-btn" href="#faturalar" title="Kesilen faturalar"><svg class="i"><use href="#i-list"/></svg><span>Faturalar</span></a>
+        <a id="nav-incoming" class="nav-btn" href="#gelen-faturalar" title="EDM'ye gelen e-faturalar"><svg class="i"><use href="#i-arrow-down"/></svg><span>Gelen Faturalar</span></a>
+        <a id="nav-report" class="nav-btn" href="#rapor" title="Satış/alış raporu ve muhasebe (Zirve) dökümü"><svg class="i"><use href="#i-chart"/></svg><span>Rapor</span></a>
       </nav>
       <div class="user-menu">
+        <label id="company-box" class="company-box" hidden>
+          <span class="sr-only">Şirket</span>
+          <select id="company-select" class="company-select" title="Çalışılan şirket"></select>
+        </label>
         <span id="user-avatar" class="avatar" aria-hidden="true"></span>
         <span id="user-name" class="user-name"></span>
         <button id="logout-btn" class="btn btn-ghost btn-sm" type="button"><svg class="i"><use href="#i-logout"/></svg><span>Çıkış</span></button>
@@ -216,6 +229,7 @@
             <div><h2>Fatura özeti</h2></div>
           </div>
           <dl class="summary-list">
+            <dt id="sum-company-dt" hidden>Şirket</dt><dd id="sum-company" hidden>—</dd>
             <dt>Cari</dt><dd id="sum-customer">—</dd>
             <dt>Belge</dt><dd id="sum-doc">—</dd>
             <dt>Tarih</dt><dd id="sum-date">—</dd>
@@ -264,6 +278,9 @@
         <label>Başlangıç<input id="f-from" type="date" required></label>
         <label>Bitiş<input id="f-to" type="date" required></label>
         <button class="btn btn-primary" type="submit"><svg class="i"><use href="#i-search"/></svg><span>Listele</span></button>
+        <!-- WOLVOX'tan EDM'ye gönderilen faturaları da listeye ekler (salt okunur; seçim tarayıcıda hatırlanır) -->
+        <button id="f-wolvox" class="btn btn-soft toggle-btn" type="button" aria-pressed="false"
+          title="WOLVOX'tan kesilip EDM portalına gönderilen faturaları da listeye ekle"><svg class="i"><use href="#i-refresh"/></svg><span>WOLVOX'tan gönderilenler</span></button>
         <div class="seg seg-sm presets" id="f-presets" role="group" aria-label="Hazır aralıklar">
           <button type="button" data-range="today">Bugün</button><button type="button" data-range="week">Bu hafta</button><button type="button" data-range="month">Bu ay</button><button type="button" data-range="last-month">Geçen ay</button><button type="button" data-range="30">Son 30 gün</button>
         </div>
@@ -276,6 +293,189 @@
       <div id="inv-warnings"></div>
       <div id="inv-list"></div>
     </section>
+   </div>
+
+   <!-- Rapor: satış ve alış faturaları (WOLVOX + Kolay Fatura; salt okunur) ve muhasebe için Zirve uyumlu Excel dökümü -->
+   <div id="report-view" hidden>
+    <div class="page-head">
+      <div>
+        <h1>Rapor</h1>
+        <p>Satış ve alış faturaları (Kolay Fatura'dan ve WOLVOX'tan kesilenler birlikte); muhasebe için Zirve uyumlu Excel dökümü.</p>
+      </div>
+    </div>
+
+    <section class="card filter-card">
+      <form id="r-filter" class="filter-form" novalidate>
+        <label>Başlangıç<input id="r-from" type="date" required></label>
+        <label>Bitiş<input id="r-to" type="date" required></label>
+        <div class="seg seg-sm" id="r-kind" role="group" aria-label="Fatura yönü">
+          <button type="button" data-v="" class="active">Tümü</button><button type="button" data-v="giden">Giden (satış)</button><button type="button" data-v="gelen">Gelen (alış)</button>
+        </div>
+        <button class="btn btn-primary" type="submit"><svg class="i"><use href="#i-search"/></svg><span>Listele</span></button>
+        <button id="r-zirve" class="btn btn-success" type="button" title="Zirve &quot;Fatura Excel&quot; aktarımı için .xlsx (iptaller hariç)"><svg class="i"><use href="#i-download"/></svg><span>Zirve Excel</span></button>
+        <div class="seg seg-sm presets" id="r-presets" role="group" aria-label="Hazır aralıklar">
+          <button type="button" data-range="month">Bu ay</button><button type="button" data-range="last-month">Geçen ay</button><button type="button" data-range="year">Bu yıl</button>
+        </div>
+      </form>
+      <span id="r-error" class="error-text" role="alert"></span>
+    </section>
+
+    <section class="card list-card">
+      <div class="list-head" id="r-summary"></div>
+      <div id="r-warnings"></div>
+      <div id="r-cards" class="r-cards"></div>
+      <div id="r-vat"></div>
+      <div id="r-list"></div>
+    </section>
+   </div>
+
+   <!-- Gelen faturalar: EDM gelen kutusu (yalnızca görüntüleme; okundu bilgisi değişmez) -->
+   <div id="incoming-view" hidden>
+    <div class="page-head">
+      <div>
+        <h1>Gelen Faturalar</h1>
+        <p>EDM'ye gelen e-faturalar. Yalnızca görüntülenir; EDM'deki okundu bilgisi değişmez.</p>
+      </div>
+    </div>
+
+    <section class="card filter-card">
+      <form id="g-filter" class="filter-form" novalidate>
+        <label>Başlangıç<input id="g-from" type="date" required></label>
+        <label>Bitiş<input id="g-to" type="date" required></label>
+        <button class="btn btn-primary" type="submit"><svg class="i"><use href="#i-search"/></svg><span>Listele</span></button>
+        <div class="seg seg-sm presets" id="g-presets" role="group" aria-label="Hazır aralıklar">
+          <button type="button" data-range="today">Bugün</button><button type="button" data-range="week">Bu hafta</button><button type="button" data-range="month">Bu ay</button><button type="button" data-range="last-month">Geçen ay</button><button type="button" data-range="30">Son 30 gün</button>
+        </div>
+      </form>
+      <span id="g-error" class="error-text" role="alert"></span>
+    </section>
+
+    <!-- Gelen e-fatura → alış faturası önizlemesi (WOLVOX'a yazılmaz; "İşle" yazım kararına kadar kapalı) -->
+    <section class="card purchase-card" id="g-purchase" hidden>
+      <div class="card-head">
+        <span class="icon-tile icon-tile-grad" aria-hidden="true"><svg class="i"><use href="#i-box-plus"/></svg></span>
+        <div><h2 id="gp-title">Alışa işle</h2><p>e-Faturayı WOLVOX'ta tedarikçi carisine alış faturası olarak işleyin: önce önizleme, onaylarsanız "İşle" ile WOLVOX'a yazılır.</p></div>
+        <div class="card-head-end"><button class="btn btn-ghost btn-sm" type="button" id="gp-close"><svg class="i"><use href="#i-x"/></svg><span>Kapat</span></button></div>
+      </div>
+      <div id="gp-status" class="gp-status muted" aria-live="polite"></div>
+      <div id="gp-body"></div>
+    </section>
+
+    <section class="card list-card">
+      <div class="list-head" id="g-summary"></div>
+      <div id="g-warnings"></div>
+      <div id="g-list"></div>
+    </section>
+   </div>
+
+   <!-- Cari ekle: WOLVOX'ta yeni cari kartı (kod WOLVOX cari sayacından) -->
+   <div id="customer-card-view" hidden>
+    <div class="page-head">
+      <div>
+        <h1>Cari ekle</h1>
+        <p>WOLVOX'ta yeni cari kartı açın; cari kodunu WOLVOX verir.</p>
+      </div>
+    </div>
+    <div class="card-mode" id="cc-mode"></div>
+    <form id="cc-form" class="card card-form" novalidate autocomplete="off">
+      <div class="card-head">
+        <span class="icon-tile" aria-hidden="true"><svg class="i"><use href="#i-user-plus"/></svg></span>
+        <div><h2>Firma bilgileri</h2><p>Faturada görünen bilgiler; e-belgede alıcı adresi için il ve ilçe gerekir.</p></div>
+      </div>
+      <div class="form-grid">
+        <label class="span2"><span class="lbl">Firma ünvanı <span class="req" aria-hidden="true">*</span></span>
+          <input id="cc-name" maxlength="250" required placeholder="Şahısta ad soyad">
+        </label>
+        <label><span class="lbl">Vergi numarası <span class="req" aria-hidden="true">*</span></span>
+          <input id="cc-tax" inputmode="numeric" maxlength="11" required placeholder="VKN 10 hane / TCKN 11 hane">
+        </label>
+        <label><span class="lbl">Vergi dairesi <span class="req" aria-hidden="true">*</span></span>
+          <input id="cc-office" maxlength="250" required>
+        </label>
+        <label class="span2"><span class="lbl">Adres <span class="req" aria-hidden="true">*</span></span>
+          <textarea id="cc-address" rows="2" maxlength="250" required></textarea>
+        </label>
+        <label><span class="lbl">İl <span class="req" aria-hidden="true">*</span></span>
+          <input id="cc-city" maxlength="25" required>
+        </label>
+        <label><span class="lbl">İlçe <span class="req" aria-hidden="true">*</span></span>
+          <input id="cc-district" maxlength="25" required>
+        </label>
+        <label><span class="lbl">Telefon</span>
+          <input id="cc-phone" type="tel" inputmode="tel" maxlength="20" placeholder="0262 123 45 67">
+        </label>
+        <label><span class="lbl">E-posta</span>
+          <input id="cc-email" type="email" inputmode="email" maxlength="60" placeholder="ornek@firma.com">
+        </label>
+        <div class="span2 field-block">
+          <span class="field-label">e-Belge türü</span>
+          <div class="seg" id="cc-einv" role="group" aria-label="e-Belge türü">
+            <button type="button" data-v="" class="active">Otomatik</button><button type="button" data-v="e-Fatura">e-Fatura</button><button type="button" data-v="e-Arşiv">e-Arşiv</button>
+          </div>
+          <span class="field-hint">Otomatik: vergi numarası WOLVOX'taki GİB e-Fatura listesindeyse e-Fatura, değilse e-Arşiv.</span>
+        </div>
+      </div>
+      <div id="cc-check"></div>
+      <div class="form-actions">
+        <button id="cc-preview" class="btn btn-ghost btn-lg" type="button"><svg class="i"><use href="#i-search"/></svg><span>Kontrol et</span></button>
+        <button id="cc-save" class="btn btn-success btn-lg" type="submit" disabled><svg class="i"><use href="#i-check"/></svg><span>Cariyi kaydet</span></button>
+      </div>
+    </form>
+    <div id="cc-result"></div>
+   </div>
+
+   <!-- Stok ekle: WOLVOX'ta yeni stok kartı (kod WOLVOX stok sayacından) -->
+   <div id="stock-card-view" hidden>
+    <div class="page-head">
+      <div>
+        <h1>Stok ekle</h1>
+        <p>WOLVOX'ta yeni stok kartı açın; stok kodunu WOLVOX verir.</p>
+      </div>
+    </div>
+    <div class="card-mode" id="sc-mode"></div>
+    <form id="sc-form" class="card card-form" novalidate autocomplete="off">
+      <div class="card-head">
+        <span class="icon-tile" aria-hidden="true"><svg class="i"><use href="#i-box-plus"/></svg></span>
+        <div><h2>Ürün bilgileri</h2><p>Satış fiyatı WOLVOX'ta "Satış fiyatı 1" olarak, KDV hariç kaydedilir.</p></div>
+      </div>
+      <div class="form-grid">
+        <label class="span2"><span class="lbl">Ürün adı <span class="req" aria-hidden="true">*</span></span>
+          <input id="sc-name" maxlength="250" required>
+        </label>
+        <label><span class="lbl">Barkod</span>
+          <input id="sc-barcode" maxlength="100" inputmode="numeric" placeholder="İsteğe bağlı">
+        </label>
+        <label><span class="lbl">KDV oranı <span class="req" aria-hidden="true">*</span></span>
+          <select id="sc-vat"></select>
+        </label>
+        <div class="span-all field-block">
+          <span class="field-label">Satış fiyatı</span>
+          <div class="price-row">
+            <input id="sc-price" inputmode="decimal" placeholder="İsteğe bağlı" aria-label="Satış fiyatı">
+            <div class="seg" id="sc-cur" role="group" aria-label="Fiyat para birimi">
+              <button type="button" data-v="USD" class="active">$ USD</button><button type="button" data-v="TRY">₺ TL</button>
+            </div>
+            <div class="seg" id="sc-vatmode" role="group" aria-label="Fiyat KDV durumu">
+              <button type="button" data-v="excl" class="active">KDV hariç</button><button type="button" data-v="incl">KDV dahil</button>
+            </div>
+          </div>
+          <span class="field-hint" id="sc-price-hint">Boş bırakılırsa fiyat yazılmaz (fiyat faturada girilir).</span>
+          <!-- $ seçiliyken: TL'den çevirme kuru (TCMB döviz satış önerilir, düzeltilebilir) -->
+          <div class="sc-rate" id="sc-rate-box" hidden>
+            <label class="sc-rate-label" for="sc-rate">Kur (1 $ = ₺)</label>
+            <input id="sc-rate" inputmode="decimal" aria-describedby="sc-rate-meta">
+            <span class="field-hint" id="sc-rate-meta"></span>
+            <span class="field-hint" id="sc-rate-ib"></span>
+          </div>
+        </div>
+      </div>
+      <div id="sc-check"></div>
+      <div class="form-actions">
+        <button id="sc-preview" class="btn btn-ghost btn-lg" type="button"><svg class="i"><use href="#i-search"/></svg><span>Kontrol et</span></button>
+        <button id="sc-save" class="btn btn-success btn-lg" type="submit" disabled><svg class="i"><use href="#i-check"/></svg><span>Stoku kaydet</span></button>
+      </div>
+    </form>
+    <div id="sc-result"></div>
    </div>
   </main>
 

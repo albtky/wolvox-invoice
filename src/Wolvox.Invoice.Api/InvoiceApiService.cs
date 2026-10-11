@@ -239,6 +239,18 @@ public sealed class InvoiceApiService(
                 };
             }
 
+            // Alış faturası ayrı bayrakla (kullanıcı kararı 2026-10-09): kapalıyken kayıt onay bekler, plan döner
+            var isPurchase = request.Invoice.Type == "PURCHASE";
+            if (isPurchase && !options.AllowPurchaseWrite)
+            {
+                store.Audit(check.RequestId, externalId, "approve", "REJECTED", ErrorCodes.PurchaseWriteDisabled);
+                return new InvoiceResponse
+                {
+                    ExternalId = externalId, Status = rec.Status, ErrorCode = ErrorCodes.PurchaseWriteDisabled, Plan = planSummary,
+                    Errors = { "Alış faturası yazımı kapalı (.env WOLVOX_ALLOW_PURCHASE_WRITE=false); WOLVOX'a yazılmadı." },
+                };
+            }
+
             WriteGuard.Ensure(options, env, db.Options, productionCapable: true);   // production yalnızca WOLVOX_ALLOW_PRODUCTION_WRITE ile
             if (profile is null) throw new InvalidOperationException("config/wolvox-default-zeros.json yüklenemedi; yazma yapılmaz.");
             if (!store.TryTransition(externalId, InvoiceStatus.SendingToWolvox, InvoiceStatus.ApprovalRequired, InvoiceStatus.Ready))
@@ -269,7 +281,9 @@ public sealed class InvoiceApiService(
                 externalId, outcome.Execution.InvoiceId, outcome.Execution.InvoiceNo);
 
             // e-belge: EDM'ye taslak + WOLVOX'a geri yazım (WOLVOX_EBELGE=true ve EDM_SEND_ENABLED=true ise)
-            var (status, eInvoice, eWarnings) = uploadEInvoice
+            // Alış faturasında e-belge yok (e-fatura tedarikçinin; EDM'ye hiçbir şey yüklenmez)
+            var (status, eInvoice, eWarnings) = isPurchase ? (InvoiceStatus.Created, (object?)null, new List<string>())
+                : uploadEInvoice
                 ? await EInvoiceStepAsync(externalId, check.RequestId, request, outcome.Execution.InvoiceId, ct)
                 : SkippedEInvoice(externalId, check.RequestId);
 

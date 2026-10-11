@@ -11,7 +11,10 @@ final class Gateway
 {
     public const PREFIX = '/gateway/v1';
 
-    public function __construct(private readonly Config $config)
+    /** Şirket kodu (001, 007 …): geçide X-Company olarak gider. Boşsa geçit varsayılan şirketi kullanır. */
+    public const COMPANY_PATTERN = '/^[A-Za-z0-9]{1,8}$/D';
+
+    public function __construct(private readonly Config $config, private readonly ?string $company = null)
     {
     }
 
@@ -30,6 +33,9 @@ final class Gateway
             'X-Web-User: ' . $user,
             'X-Web-Client-Ip: ' . $clientIp,
         ];
+        if ($this->company !== null && $this->company !== '') {
+            $headers[] = 'X-Company: ' . $this->company;
+        }
         if ($this->config->cfAccessClientId !== null) {
             // Cloudflare Tunnel + Access: tünel adresine yalnızca bu service token'la girilir (geçit anahtarına ek kilit)
             $headers[] = 'CF-Access-Client-Id: ' . $this->config->cfAccessClientId;

@@ -15,7 +15,9 @@
 param(
     [string]$Sql = 'schema-discovery.sql',
     [string]$Out = 'wolvox-schema-raw.txt',
-    [ValidateSet('prod', 'test')][string]$Target = 'prod'
+    [ValidateSet('prod', 'test')][string]$Target = 'prod',
+    # Başka bir .env (ör. geliştirme .env'i sunucu kopyasıysa: adresi düzeltilmiş salt okuma kopyası)
+    [string]$EnvFile
 )
 $ErrorActionPreference = 'Stop'
 $root    = Resolve-Path (Join-Path $PSScriptRoot '..\..')
@@ -25,7 +27,7 @@ $outFile = Join-Path $outDir $Out
 $isql    = 'C:\Program Files (x86)\Firebird\Firebird_2_5\bin\isql.exe'
 
 # --- .env ---
-$envFile = Join-Path $root '.env'
+$envFile = if ($EnvFile) { $EnvFile } else { Join-Path $root '.env' }
 if (-not (Test-Path $envFile)) { throw ".env bulunamadı: $envFile (.env.example'dan kopyalayın)" }
 $cfg = @{}
 Get-Content $envFile | Where-Object { $_ -cmatch '^\s*[A-Z_]+\s*=' } | ForEach-Object {

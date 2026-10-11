@@ -1,9 +1,21 @@
 "use strict";
 (() => {
-  const form = document.getElementById("login-form");
-  const err = document.getElementById("login-error");
-  const btn = document.getElementById("login-btn");
+  const $ = (id) => document.getElementById(id);
+  const form = $("login-form");
+  const err = $("login-error");
+  const btn = $("login-btn");
   let csrf = null;
+  let method = "totp";       // "totp" (Authenticator) | "whatsapp" | "email" (tek kullanımlık kod)
+  // Tek kullanımlık kod kanalları: gönderim ucu ve ekran metinleri
+  const CHANNELS = {
+    whatsapp: { route: "/login/whatsapp", send: "Kodu WhatsApp'a gönder", hint: "Kodu WhatsApp'a gönderin; gelen 6 haneli kodu yazın.", target: (j) => j.phone + " numarasına" },
+    email: { route: "/login/email", send: "Kodu e-postaya gönder", hint: "Kodu e-posta adresinize gönderin; gelen 6 haneli kodu yazın.", target: (j) => j.email + " adresine" },
+  };
+  let resendTimer = null;
+  // İki adım: 1) kullanıcı adı + şifre → "Devam" 2) doğrulama kodu → "Giriş yap". Sunucu hepsini son adımda tek seferde doğrular
+  // (ilk adımda sunucuya gidilmez: şifrenin doğruluğu koddan önce açığa çıkmaz, kodsuz deneme hatalı giriş sayılmaz).
+  let step = 1;
+  let needCode = true;       // sunucu 2FA istemiyorsa (/csrf → totp:false) kod adımı atlanır
 
   // Sunucu adresleri sayfadaki <meta> etiketlerinden (.NET "web/api", PHP "api.php?r=")
   const meta = (name, def) => document.querySelector(`meta[name="${name}"]`)?.content || def;
@@ -12,35 +24,135 @@
 
   async function token() {
     const r = await fetch(apiUrl("/csrf"), { credentials: "same-origin" });
-    csrf = (await r.json()).token;
+    const j = await r.json();
+    csrf = j.token;
+    // WhatsApp / e-posta ile kod yalnızca sunucu açık bildirirse (PHP: WHATSAPP_API_URL, MAIL_FROM); .NET'te hiç görünmez
+    const wa = j.whatsapp === true, mail = j.email === true;
+    document.querySelector('#code-method [data-m="whatsapp"]').hidden = !wa;
+    document.querySelector('#code-method [data-m="email"]').hidden = !mail;
+    $("code-method").hidden = !wa && !mail;
+    needCode = j.totp !== false;   // eski sunucu bildirmez → kod adımı gösterilir
+    if (!needCode) $("login-btn").textContent = "Giriş yap";
   }
 
+  function setStep(n) {
+    step = n;
+    const second = n === 2;
+    $("step-code").hidden = !second;
+    $("login-back").hidden = !second;
+    for (const id of ["username", "password"]) $(id).readOnly = second;
+    $("login-btn").textContent = second || !needCode ? "Giriş yap" : "Devam";
+    if (second) {
+      if (CHANNELS[method]) $("wa-send").focus(); else $("code").focus();
+    } else {
+      $("code").value = "";
+      $("wa-status").textContent = "";
+    }
+  }
+
+  $("login-back").addEventListener("click", () => { err.hidden = true; setStep(1); $("password").focus(); });
+
   function showError(msg) { err.textContent = msg; err.hidden = false; }
+
+  async function post(route, body) {
+    if (!csrf) await token();
+    const r = await fetch(apiUrl(route), {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-CSRF-TOKEN": csrf }, body: JSON.stringify(body),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (j.error_code === "CSRF") csrf = null;
+    return { r, j };
+  }
+
+  function setMethod(m) {
+    method = m;
+    for (const b of document.querySelectorAll("#code-method button")) b.classList.toggle("active", b.dataset.m === m);
+    const ch = CHANNELS[m];
+    $("wa-row").hidden = !ch;
+    $("code-hint").textContent = ch ? ch.hint : "Authenticator uygulamasındaki 6 haneli kod";
+    clearInterval(resendTimer);
+    if (ch) { $("wa-send").textContent = ch.send; $("wa-send").disabled = false; }
+    $("wa-status").textContent = "";
+    $("code").value = "";
+    err.hidden = true;
+  }
+
+  function cooldown(seconds) {
+    const b = $("wa-send");
+    clearInterval(resendTimer);
+    let left = seconds;
+    b.disabled = true;
+    const tick = () => {
+      if (left <= 0) { clearInterval(resendTimer); b.disabled = false; b.textContent = "Kodu yeniden gönder"; return; }
+      b.textContent = "Yeniden gönder (" + left-- + ")";
+    };
+    tick();
+    resendTimer = setInterval(tick, 1000);
+  }
+
+  $("wa-send").addEventListener("click", async () => {
+    err.hidden = true;
+    const username = $("username").value.trim(), password = $("password").value;
+    if (!username || !password) { showError("Önce kullanıcı adı ve şifreyi girin."); return; }
+    const ch = CHANNELS[method];
+    if (!ch) return;
+    const b = $("wa-send");
+    b.disabled = true;
+    $("wa-status").textContent = "Gönderiliyor…";
+    try {
+      const { r, j } = await post(ch.route, { username, password });
+      if (r.ok && j.sent) {
+        $("wa-status").textContent = "Kod " + ch.target(j) + " gönderildi (" + Math.round((j.expires_in || 300) / 60) + " dk geçerli).";
+        cooldown(j.resend_in || 60);
+        $("code").focus();
+        return;
+      }
+      $("wa-status").textContent = "";
+      showError((j.errors && j.errors[0]) || (r.status === 429 ? "Çok fazla deneme. Biraz sonra tekrar deneyin." : "Kod gönderilemedi."));
+      if (r.status === 401) $("password").value = "";
+      b.disabled = false;
+    } catch {
+      $("wa-status").textContent = "";
+      showError("Sunucuya ulaşılamadı.");
+      b.disabled = false;
+    }
+  });
+
+  for (const b of document.querySelectorAll("#code-method button")) b.addEventListener("click", () => setMethod(b.dataset.m));
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     err.hidden = true;
+    if (step === 1) {
+      if (!$("username").value.trim() || !$("password").value) {
+        showError("Kullanıcı adı ve şifreyi girin.");
+        ($("username").value.trim() ? $("password") : $("username")).focus();
+        return;
+      }
+      if (!csrf) await token().catch(() => {});
+      if (needCode) { setStep(2); return; }
+    } else if (method === "totp" && !/^\d{6}$/.test($("code").value.trim())) {
+      showError("Authenticator uygulamasındaki 6 haneli kodu girin.");
+      $("code").focus();
+      return;
+    }
     btn.disabled = true;
     try {
-      if (!csrf) await token();
-      const body = JSON.stringify({
-        username: document.getElementById("username").value.trim(),
-        password: document.getElementById("password").value,
-        code: document.getElementById("code").value.trim() || null,
-      });
-      const r = await fetch(apiUrl("/login"), {
-        method: "POST", credentials: "same-origin",
-        headers: { "Content-Type": "application/json", "X-CSRF-TOKEN": csrf }, body,
-      });
+      const body = {
+        username: $("username").value.trim(),
+        password: $("password").value,
+        code: $("code").value.trim() || null,
+      };
+      if (method !== "totp") body.method = method;   // .NET girişi yöntem alanını bilmez; yalnızca WhatsApp / e-postada gönderilir
+      const { r, j } = await post("/login", body);
       if (r.ok) { location.replace(HOME); return; }
       if (r.status === 429) showError("Çok fazla deneme. Birkaç dakika sonra tekrar deneyin.");
-      else {
-        const j = await r.json().catch(() => ({}));
-        showError((j.errors && j.errors[0]) || "Giriş başarısız.");
-        if (j.error_code === "CSRF") csrf = null;
-      }
-      document.getElementById("password").value = "";
-      document.getElementById("code").value = "";
+      else showError((j.errors && j.errors[0]) || "Giriş başarısız.");
+      // Hangi alanın hatalı olduğu söylenmez: şifre ve kod yeniden istenir
+      $("password").value = "";
+      setStep(1);
+      $("password").focus();
     } catch {
       showError("Sunucuya ulaşılamadı.");
     } finally {

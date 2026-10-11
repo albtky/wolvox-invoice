@@ -6,8 +6,11 @@ namespace KolayFatura;
 /**
  * Kullanıcılar, giriş kaydı ve deneme sınırı (SQLite, varsayılan data/users.db; web kökünün dışında).
  * Tablo yapısı .NET web arayüzünün data/web.db'siyle aynı (users, web_audit): .NET'in `web-user` komutuyla
- * oluşturulan bir dosya burada da kullanılabilir. Giriş: şifre (PBKDF2) + kod (TOTP); 5 hatada hesap 15 dk kilitlenir.
- * Hata nedeni dışarıya söylenmez (yalnızca kayıtta: NO_USER, INACTIVE, LOCKED, BAD_PASSWORD, BAD_CODE, NO_TOTP).
+ * oluşturulan bir dosya burada da kullanılabilir. Giriş: şifre (PBKDF2) + kod (TOTP ya da WhatsApp'a gönderilen tek
+ * kullanımlık kod); 5 hatada hesap 15 dk kilitlenir. Ek: users.whatsapp_phone, users.email, login_otps (kodun özeti, 5 dk,
+ * 5 deneme; WhatsApp ve e-posta kodu aynı tabloda, son istenen geçerli).
+ * Hata nedeni dışarıya söylenmez (yalnızca kayıtta: NO_USER, INACTIVE, LOCKED, BAD_PASSWORD, BAD_CODE, NO_TOTP,
+ * NO_WHATSAPP, NO_EMAIL, TOO_SOON, NO_OTP, OTP_EXPIRED, BAD_WA_CODE).
  */
 final class UserStore
 {
@@ -48,8 +51,29 @@ final class UserStore
                 window_start INTEGER NOT NULL,
                 hits         INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS login_otps (
+                user_id    INTEGER PRIMARY KEY,
+                code_hash  TEXT NOT NULL,
+                salt       TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                attempts   INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            );
             SQL);
+        // Geçiş: WhatsApp numarası (.NET web-user de aynı sütunu ekler; .NET sütunları adla okur)
+        $cols = array_column($db->query('PRAGMA table_info(users)')->fetchAll(), 'name');
+        if (!in_array('whatsapp_phone', $cols, true)) {
+            $db->exec('ALTER TABLE users ADD COLUMN whatsapp_phone TEXT');
+        }
+        // Geçiş: e-posta adresi (giriş kodu e-postayla; .NET web-user email de aynı sütunu ekler)
+        if (!in_array('email', $cols, true)) {
+            $db->exec('ALTER TABLE users ADD COLUMN email TEXT');
+        }
     }
+
+    /** WhatsApp kodu: en fazla bu kadar yanlış deneme (sonra kod geçersiz), yeniden gönderim için bekleme. */
+    public const OTP_MAX_ATTEMPTS = 5;
+    public const OTP_RESEND_SECONDS = 60;
 
     public static function open(string $path): self
     {
@@ -141,45 +165,147 @@ final class UserStore
         $this->update($username, 'failed_count = 0, locked_until = NULL', []);
     }
 
+    /** WhatsApp numarasını tanımlar (null: kaldırır). Numara yalnızca yönetici komutuyla değişir. */
+    public function setWhatsappPhone(string $username, ?string $phone): void
+    {
+        if ($phone !== null && ($phone = WhatsApp::normalizePhone($phone)) === null) {
+            throw new \InvalidArgumentException('Telefon numarası geçersiz (ör. 0532 123 45 67 ya da 905321234567).');
+        }
+        $this->update($username, 'whatsapp_phone = ?', [$phone]);
+        $user = $this->find($username);
+        $this->exec('DELETE FROM login_otps WHERE user_id = ?', [$user['id']]);
+    }
+
+    /** E-posta adresini tanımlar (null: kaldırır). Adres yalnızca yönetici komutuyla değişir. */
+    public function setEmail(string $username, ?string $email): void
+    {
+        if ($email !== null && ($email = Mailer::normalizeEmail($email)) === null) {
+            throw new \InvalidArgumentException('E-posta adresi geçersiz (ör. ad.soyad@firma.com).');
+        }
+        $this->update($username, 'email = ?', [$email]);
+        $user = $this->find($username);
+        $this->exec('DELETE FROM login_otps WHERE user_id = ?', [$user['id']]);
+    }
+
     /**
-     * Şifre + (gerekiyorsa) kod doğrulaması. Dönen kullanıcı yalnızca başarıda; neden $reason'da (yalnızca kayıt için).
-     * @return array<string, mixed>|null
+     * WhatsApp ile giriş, 1. adım (eski ad; startOtpLogin('whatsapp')). Dönüşte 'phone' anahtarı da var.
+     * @return array{user: array<string, mixed>, code: string, phone: string, target: string}|null
      */
-    public function login(string $username, string $password, ?string $code, bool $requireTotp, ?string &$reason, ?int $now = null): ?array
+    public function startWhatsappLogin(string $username, string $password, ?string &$reason, ?int $now = null): ?array
+    {
+        $r = $this->startOtpLogin($username, $password, 'whatsapp', $reason, $now);
+        return $r === null ? null : $r + ['phone' => $r['target']];
+    }
+
+    /**
+     * Tek kullanımlık kodla giriş, 1. adım: şifre doğrulanır, 6 haneli kod üretilip (özeti) saklanır. $channel: 'whatsapp'
+     * (users.whatsapp_phone) ya da 'email' (users.email). Başarıda ['user' => …, 'code' => …, 'target' => numara/adres]
+     * (kodu çağıran gönderir); değilse null ve $reason (NO_USER, INACTIVE, LOCKED, BAD_PASSWORD[+LOCKED], NO_WHATSAPP,
+     * NO_EMAIL, TOO_SOON). Yanlış şifre kilit sayacını artırır.
+     * @return array{user: array<string, mixed>, code: string, target: string}|null
+     */
+    public function startOtpLogin(string $username, string $password, string $channel, ?string &$reason, ?int $now = null): ?array
     {
         $now ??= time();
         $this->db->exec('BEGIN IMMEDIATE');
         try {
-            $user = self::usernameProblem($username) === null ? $this->find($username) : null;
+            $user = $this->checkAccount($username, $password, $now, $reason);
             if ($user === null) {
-                Password::verify($password, Password::dummy());
-                $reason = 'NO_USER';
                 $this->db->exec('COMMIT');
                 return null;
             }
-            $lockedUntil = self::parseTime($user['locked_until']);
-            if ((int)$user['active'] !== 1 || ($lockedUntil !== null && $lockedUntil > $now)) {
-                Password::verify($password, Password::dummy());
-                $reason = (int)$user['active'] !== 1 ? 'INACTIVE' : 'LOCKED';
+            if (!Password::verify($password, (string)$user['password_hash'])) {
+                $reason = 'BAD_PASSWORD';
+                $this->recordFailure($user, $now, $reason);
+                $this->db->exec('COMMIT');
+                return null;
+            }
+            $target = $channel === 'email' ? ($user['email'] ?? null) : ($user['whatsapp_phone'] ?? null);
+            if ($target === null || $target === '') {
+                $reason = $channel === 'email' ? 'NO_EMAIL' : 'NO_WHATSAPP';
+                $this->db->exec('COMMIT');
+                return null;
+            }
+            $previous = $this->one('SELECT created_at FROM login_otps WHERE user_id = ?', [$user['id']]);
+            if ($previous !== null && (int)$previous['created_at'] > $now - self::OTP_RESEND_SECONDS) {
+                $reason = 'TOO_SOON';
+                $this->db->exec('COMMIT');
+                return null;
+            }
+            $code = str_pad((string)random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+            $salt = bin2hex(random_bytes(16));
+            $this->exec('INSERT OR REPLACE INTO login_otps (user_id, code_hash, salt, expires_at, attempts, created_at) VALUES (?, ?, ?, ?, 0, ?)',
+                [$user['id'], hash_hmac('sha256', $code, $salt), $salt, $now + WhatsApp::CODE_TTL_SECONDS, $now]);
+            $this->db->exec('COMMIT');
+            $reason = 'SENT';
+            return ['user' => $user, 'code' => $code, 'target' => (string)$target];
+        } catch (\Throwable $e) {
+            $this->db->exec('ROLLBACK');
+            throw $e;
+        }
+    }
+
+    /** Gönderilemeyen ya da sınırı aşan kodu siler. */
+    public function clearOtp(int $userId): void
+    {
+        $this->exec('DELETE FROM login_otps WHERE user_id = ?', [$userId]);
+    }
+
+    /** WhatsApp kodu doğrulaması (giriş transaction'ı içinde). Doğruysa kod tüketilir. */
+    private function checkOtp(int $userId, ?string $code, int $now, ?string &$reason): bool
+    {
+        $row = $this->one('SELECT * FROM login_otps WHERE user_id = ?', [$userId]);
+        if ($row === null) {
+            $reason = 'NO_OTP';
+            return false;
+        }
+        if ((int)$row['expires_at'] < $now || (int)$row['attempts'] >= self::OTP_MAX_ATTEMPTS) {
+            $this->clearOtp($userId);
+            $reason = 'OTP_EXPIRED';
+            return false;
+        }
+        if ($code === null || !preg_match('/^\d{6}$/D', $code)
+            || !hash_equals((string)$row['code_hash'], hash_hmac('sha256', $code, (string)$row['salt']))) {
+            $this->exec('UPDATE login_otps SET attempts = attempts + 1 WHERE user_id = ?', [$userId]);
+            $reason = 'BAD_WA_CODE';
+            return false;
+        }
+        $this->clearOtp($userId);
+        return true;
+    }
+
+    /**
+     * Şifre + (gerekiyorsa) kod doğrulaması. Dönen kullanıcı yalnızca başarıda; neden $reason'da (yalnızca kayıt için).
+     * $method: 'totp' (Authenticator), 'whatsapp' ya da 'email' (startOtpLogin ile gönderilen tek kullanımlık kod).
+     * @return array<string, mixed>|null
+     */
+    public function login(string $username, string $password, ?string $code, bool $requireTotp, ?string &$reason, ?int $now = null,
+        string $method = 'totp'): ?array
+    {
+        $now ??= time();
+        $this->db->exec('BEGIN IMMEDIATE');
+        try {
+            $user = $this->checkAccount($username, $password, $now, $reason);
+            if ($user === null) {
                 $this->db->exec('COMMIT');
                 return null;
             }
 
             $passwordOk = Password::verify($password, (string)$user['password_hash']);
             $step = null;
-            $codeOk = !$requireTotp
-                || ($user['totp_secret'] !== null
-                    && ($step = Totp::verify((string)$user['totp_secret'], $code, $now, (int)$user['totp_last_step'])) !== null);
+            $codeReason = null;
+            if ($method === 'whatsapp' || $method === 'email') {
+                // Kod yalnızca şifre doğruysa tüketilir/sayılır
+                $codeOk = $passwordOk && $this->checkOtp((int)$user['id'], $code, $now, $codeReason);
+            } else {
+                $codeOk = !$requireTotp
+                    || ($user['totp_secret'] !== null
+                        && ($step = Totp::verify((string)$user['totp_secret'], $code, $now, (int)$user['totp_last_step'])) !== null);
+                $codeReason = $user['totp_secret'] === null ? 'NO_TOTP' : 'BAD_CODE';
+            }
             if (!$passwordOk || !$codeOk) {
-                $reason = !$passwordOk ? 'BAD_PASSWORD' : ($user['totp_secret'] === null ? 'NO_TOTP' : 'BAD_CODE');
-                $failures = (int)$user['failed_count'] + 1;
-                if ($failures >= self::MAX_FAILURES) {
-                    $this->exec('UPDATE users SET failed_count = 0, locked_until = ? WHERE id = ?',
-                        [self::formatTime($now + self::LOCK_SECONDS), $user['id']]);
-                    $reason .= '+LOCKED';
-                } else {
-                    $this->exec('UPDATE users SET failed_count = ? WHERE id = ?', [$failures, $user['id']]);
-                }
+                $reason = !$passwordOk ? 'BAD_PASSWORD' : (string)$codeReason;
+                $this->recordFailure($user, $now, $reason);
                 $this->db->exec('COMMIT');
                 return null;
             }
@@ -235,6 +361,14 @@ final class UserStore
         }
     }
 
+    /** hit() sayacını bir geri alır (ör. WhatsApp kodu gönderilemediyse kullanıcının hakkı yanmasın). */
+    public function refund(string $key, int $windowSeconds, ?int $now = null): void
+    {
+        $now ??= time();
+        $this->exec('UPDATE rate_limits SET hits = hits - 1 WHERE k = ? AND window_start = ? AND hits > 0',
+            [$key, $now - ($now % $windowSeconds)]);
+    }
+
     // ---- zaman: .NET "O" biçimiyle uyumlu (2026-10-03T14:22:11.1234567+03:00) ----
 
     public static function formatTime(int $unix): string
@@ -256,6 +390,37 @@ final class UserStore
     }
 
     // ---- iç ----
+
+    /** Kullanıcı var, aktif ve kilitli değil mi; değilse sahte şifre doğrulamasıyla (zamanlama eşit) null + neden. */
+    private function checkAccount(string $username, string $password, int $now, ?string &$reason): ?array
+    {
+        $user = self::usernameProblem($username) === null ? $this->find($username) : null;
+        if ($user === null) {
+            Password::verify($password, Password::dummy());
+            $reason = 'NO_USER';
+            return null;
+        }
+        $lockedUntil = self::parseTime($user['locked_until']);
+        if ((int)$user['active'] !== 1 || ($lockedUntil !== null && $lockedUntil > $now)) {
+            Password::verify($password, Password::dummy());
+            $reason = (int)$user['active'] !== 1 ? 'INACTIVE' : 'LOCKED';
+            return null;
+        }
+        return $user;
+    }
+
+    /** Başarısız deneme: MAX_FAILURES'ta hesap LOCK_SECONDS kilitlenir. */
+    private function recordFailure(array $user, int $now, ?string &$reason): void
+    {
+        $failures = (int)$user['failed_count'] + 1;
+        if ($failures >= self::MAX_FAILURES) {
+            $this->exec('UPDATE users SET failed_count = 0, locked_until = ? WHERE id = ?',
+                [self::formatTime($now + self::LOCK_SECONDS), $user['id']]);
+            $reason .= '+LOCKED';
+        } else {
+            $this->exec('UPDATE users SET failed_count = ? WHERE id = ?', [$failures, $user['id']]);
+        }
+    }
 
     /** Her güvenlik değişikliğinde damga yenilenir: açık oturumlar bir sonraki istekte düşer. */
     private function update(string $username, string $set, array $values): void

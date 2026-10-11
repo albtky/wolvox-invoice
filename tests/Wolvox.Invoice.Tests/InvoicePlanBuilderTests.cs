@@ -36,6 +36,46 @@ public class InvoicePlanBuilderTests
 
     private static object? Lit(PlanRow row, string col) => Assert.IsType<Literal>(row.Columns[col]).Value;
 
+    /// <summary>
+    /// Şirket ayarı (AYAR.SF_KDV_DURUMU, BONUS_KULLAN): 001'de 0/0 → plana yazılmaz (001 davranışı değişmez); 007'de 1/1 → FATURA.KDV_DURUMU ve
+    /// BONUS_ISLE 1 (007 referansları 14041/14038: 101 faturanın 100'ü 1/1).
+    /// </summary>
+    [Theory]
+    [InlineData(0, false, false)]
+    [InlineData(1, true, true)]
+    public void SirketAyari_KdvDurumuVeBonusIsle(int vatStatus, bool useBonus, bool expectColumns)
+    {
+        var settings = Settings with { VatStatus = vatStatus, UseBonus = useBonus };
+        var req = Request("T-007", Item(vat: 20));
+        var plan = InvoicePlanBuilder.Build(new InvoicePlanBuilder.Input(
+            req, InvoiceCalculator.Calculate(req), TestCari, Stocks, settings, SfCounter, Usd, At, "uzak"));
+        var f = plan.RowsOf("FATURA").Single();
+        Assert.Equal(expectColumns, f.Columns.ContainsKey("KDV_DURUMU"));
+        Assert.Equal(expectColumns, f.Columns.ContainsKey("BONUS_ISLE"));
+        if (expectColumns)
+        {
+            Assert.Equal(1, Lit(f, "KDV_DURUMU"));
+            Assert.Equal(1, Lit(f, "BONUS_ISLE"));
+        }
+    }
+
+    /// <summary>
+    /// Satır adı (items[].description): stok kartı adı yer tutucu (007: ".") iken faturada görünen ad FATURAHR.STOK_ADI ve otomatik fatura açıklamasına
+    /// girer; boşsa stok kartı adı (001 davranışı değişmez).
+    /// </summary>
+    [Fact]
+    public void SatirAdi_StokAdinaTercih_BosKalirsaStokAdi()
+    {
+        var req = Request("T-AD", Item(vat: 20), Item(vat: 20));
+        req.Items[0].Description = "  ASUS B900MF MASAÜSTÜ BİLGİSAYAR  ";
+        var plan = InvoicePlanBuilder.Build(new InvoicePlanBuilder.Input(
+            req, InvoiceCalculator.Calculate(req), TestCari, Stocks, Settings, SfCounter, Usd, At, "uzak"));
+        var rows = plan.RowsOf("FATURAHR").ToList();
+        Assert.Equal("ASUS B900MF MASAÜSTÜ BİLGİSAYAR", Lit(rows[0], "STOK_ADI"));
+        Assert.Equal("TEST-STOK", Lit(rows[1], "STOK_ADI"));
+        Assert.StartsWith("ASUS B900MF MASAÜSTÜ BİLGİSAYAR,TEST-STOK", (string)Lit(plan.RowsOf("FATURA").Single(), "ACIKLAMA")!);
+    }
+
     [Fact]
     public void GeneratorSirasiVeAdetleri()
     {

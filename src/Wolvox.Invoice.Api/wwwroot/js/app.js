@@ -37,44 +37,45 @@
   const usesUsd = () => state.priceCurrency === "USD" || docCur() === "USD";
   // Kesilen e-belge EDM'ye taslak yüklenecek mi: sunucu ayarı (WOLVOX_EBELGE + EDM_SEND_ENABLED) ve kullanıcının anahtarı
   const edmUpload = () => !!(state.me && state.me.edm_upload) && state.sendToEdm;
-  // Dolar takipli cari: kur girilmediyse WOLVOX kuru kullanılır. Sunucu kuru şüpheli bulursa (eski, ani düşüş, ileri tarihli kayıt)
-  // fatura ancak elle kur ya da "bu kurla devam et" onayıyla kesilir.
-  const rateWarnings = () => (state.rateInfo && Array.isArray(state.rateInfo.warnings)) ? state.rateInfo.warnings : [];
-  const manualRate = () => state.rate > 0 && !(state.rateInfo && state.rate === state.rateInfo.sell);
-  const rateBlocked = () => tracksUsd() && rateWarnings().length > 0 && !manualRate() && !state.rateAccepted;
+  // Dolar kuru yalnızca TCMB döviz satış ya da elle (kullanıcı kararı 2026-10-07): WOLVOX kuru (DOVIZ_HAREKET) arayüzde
+  // gösterilmez ve önerilmez (döviz kartındaki eski kuru yeniden yazıyor). Dolar takipli caride kur her zaman faturaya
+  // gider (alış = satış = kur); kur yoksa 3. adım geçilmez.
+  const tcmbSell = () => (state.rateInfo && state.rateInfo.tcmb && state.rateInfo.tcmb.sell > 0) ? state.rateInfo.tcmb.sell : null;
+  const needsRate = () => usesUsd() || tracksUsd();
 
   async function ensureRate() {
     if (!state.rateInfo) {
       try { state.rateInfo = await api("/rate"); } catch { state.rateInfo = null; }
     }
-    if (!(state.rate > 0) && state.rateInfo && state.rateInfo.sell > 0) state.rate = state.rateInfo.sell;
+    // Önerilen kur TCMB döviz satış; okunamazsa boş kalır, kullanıcı elle girer
+    if (!(state.rate > 0)) state.rate = tcmbSell();
     renderCurrency();
   }
 
+  /** İş Bankası banka satış satırı (bilgi; "İş Bankası kurunu kullan" ile seçilebilir). Okunamadıysa gösterilmez. */
+  function isbankLine(current, use) {
+    const ib = state.rateInfo && state.rateInfo.isbank && state.rateInfo.isbank.sell > 0 ? state.rateInfo.isbank : null;
+    if (!ib) return null;
+    const at = new Date(ib.at).toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" });
+    return el("span", {}, "İş Bankası satış: ", el("strong", { text: rate4.format(ib.sell) }), " (" + at + " itibarıyla)",
+      current === ib.sell ? " · kullanılıyor" : [" · ", el("button", { class: "btn-link", type: "button", text: "İş Bankası kurunu kullan",
+        onclick: () => use(ib.sell) })]);
+  }
+
   function rateBox() {
-    const info = state.rateInfo;
     const input = el("input", { inputmode: "decimal", value: state.rate > 0 ? rate4.format(state.rate) : "", "aria-label": "Kur",
-      onchange: (e) => { state.rate = parseTr(e.target.value); state.rateAccepted = false; state.preview = null; renderCurrency(); updateTotals(); } });
-    let meta = null;
-    if (info && info.sell > 0) {
-      const d = new Date(info.date);
-      const warn = rateWarnings();
-      const onWolvoxRate = state.rate === info.sell;
-      meta = el("div", { class: "rate-meta" },
-        el("span", {}, "WOLVOX son kuru: ", el("strong", { text: rate4.format(info.sell) }), " (" + d.toLocaleString("tr-TR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) + ")"),
-        warn.map((w) => el("span", { class: "stale", text: w })),
-        onWolvoxRate && warn.length ? (state.rateAccepted
-          ? el("span", { class: "muted", text: "WOLVOX kuruyla devam edilecek (onaylandı)." })
-          : el("span", {}, "Güncel kuru yukarıya girin ya da ",
-              el("button", { class: "btn-link", type: "button", text: "bu kurla devam et",
-                onclick: () => { state.rateAccepted = true; state.preview = null; renderCurrency(); } }))) : null,
-        !onWolvoxRate ? el("button", { class: "btn-link", type: "button", text: "WOLVOX kurunu kullan",
-          onclick: () => { state.rate = info.sell; state.rateAccepted = false; state.preview = null; renderCurrency(); updateTotals(); } }) : null);
-    }
+      onchange: (e) => { state.rate = parseTr(e.target.value); state.preview = null; renderCurrency(); updateTotals(); } });
+    const tc = state.rateInfo && state.rateInfo.tcmb && state.rateInfo.tcmb.sell > 0 ? state.rateInfo.tcmb : null;
+    const meta = el("div", { class: "rate-meta" }, tc
+      ? el("span", {}, "TCMB döviz satış: ", el("strong", { text: rate4.format(tc.sell) }), " (" + shortDate(tc.date) + ")",
+          state.rate === tc.sell ? " · kullanılıyor" : [" · ", el("button", { class: "btn-link", type: "button", text: "TCMB kurunu kullan",
+            onclick: () => { state.rate = tc.sell; state.preview = null; renderCurrency(); updateTotals(); } })])
+      : el("span", { class: "stale", text: state.rateInfo ? "TCMB kuru alınamadı; güncel kuru elle girin." : "Kur yükleniyor…" }),
+      isbankLine(state.rate, (v) => { state.rate = v; state.preview = null; renderCurrency(); updateTotals(); }));
     return el("div", { class: "rate-box" },
       el("label", {}, usesUsd() ? "Dolar kuru (1 $ = ₺)" : "Dolar kuru (carinin $ karşılığı için, 1 $ = ₺)",
         el("span", { class: "rate-input" }, input, el("span", { class: "muted", text: "₺" }))),
-      meta || el("div", { class: "rate-meta", text: "WOLVOX kuru okunamadı; kuru elle girin." }));
+      meta);
   }
 
   function renderCurrency() {
@@ -212,8 +213,15 @@
   }
   function docType(c) { return !c ? "—" : c.public_institution ? "e-Fatura (KAMU)" : c.e_invoice || "e-belge yok"; }
 
+  // ---------- şirket (çok şirketli çalışma) ----------
+  // Seçili şirket tarayıcıda saklanır ve her istekte X-Company olarak gider (PHP ve .NET aynı başlığı okur). Boş: sunucunun varsayılan şirketi.
+  const COMPANY_KEY = "kf-company";
+  let companyCode = "";
+  try { companyCode = localStorage.getItem(COMPANY_KEY) || ""; } catch { /* gizli pencere: varsayılan şirket */ }
+  const withCompany = (headers) => { if (companyCode) headers["X-Company"] = companyCode; return headers; };
+
   async function api(path, opts = {}, retried = false) {
-    const init = { method: opts.method || "GET", credentials: "same-origin", headers: {} };
+    const init = { method: opts.method || "GET", credentials: "same-origin", headers: withCompany({}) };
     if (opts.body !== undefined) { init.headers["Content-Type"] = "application/json"; init.body = JSON.stringify(opts.body); }
     if (init.method !== "GET") {
       if (!state.csrf) await refreshCsrf();
@@ -232,7 +240,9 @@
   let pdfCache = null;   // {externalId, blob}
   async function fetchPdf(externalId) {
     if (pdfCache && pdfCache.externalId === externalId) return pdfCache.blob;
-    const r = await fetch(apiUrl("/invoices/" + encodeURIComponent(externalId) + "/pdf"), { credentials: "same-origin" });
+    // Gelen faturada anahtar doğrudan yol: "/incoming/<UUID>/pdf"
+    const path = externalId.startsWith("/") ? externalId : "/invoices/" + encodeURIComponent(externalId) + "/pdf";
+    const r = await fetch(apiUrl(path), { credentials: "same-origin", headers: withCompany({}) });
     if (r.status === 401) { location.replace(CFG.login); throw new Error("Oturum kapandı."); }
     if (!r.ok || !(r.headers.get("content-type") || "").includes("pdf")) {
       const j = await r.json().catch(() => ({}));
@@ -315,13 +325,41 @@
   }
 
   // ---------- başlangıç ----------
+  /** Şirket seçici (sağ üst). Tek şirketli sunucuda (ya da eski sunucuda) görünmez. Seçim değişince sayfa yenilenir (durum sıfırlanır). */
+  async function loadCompanies() {
+    let list = null;
+    try { list = await api("/companies"); } catch { list = null; }
+    if (!list || !Array.isArray(list.companies) || !list.multi || list.companies.length < 2) { companyCode = ""; return; }
+    if (!list.companies.some((c) => c.code === companyCode)) companyCode = "";   // kayıtlı şirket artık yok → varsayılan
+    const current = companyCode || list.default_company;
+    const sel = $("company-select");
+    sel.replaceChildren(...list.companies.map((c) => el("option", {
+      value: c.code, text: c.code + " · " + c.name + (!c.available ? " (kullanılamıyor)" : c.read_only ? " (salt okunur)" : ""),
+    })));
+    sel.value = current;
+    $("company-box").hidden = false;
+    document.body.classList.add("multi-company");
+    document.body.classList.toggle("company-alt", current !== list.default_company);
+    sel.addEventListener("change", () => {
+      companyCode = sel.value === list.default_company ? "" : sel.value;
+      try { localStorage.setItem(COMPANY_KEY, companyCode); } catch { /* gizli pencere: yalnızca bu yüklemede */ }
+      location.reload();
+    });
+  }
+
   async function init() {
+    await loadCompanies();
     state.me = await api("/me");
     if (state.me.error_code) {
       // Oturum var ama fatura servisine ulaşılamıyor (PHP sürümü: geçit kapalı/erişilemez) → girişe döndürme, hatayı göster
       const e = new Error((state.me.errors && state.me.errors[0]) || "Fatura servisine ulaşılamadı.");
       e.backend = true;
+      e.company = state.me.error_code === "UNKNOWN_COMPANY" || state.me.error_code === "COMPANY_UNAVAILABLE";
       throw e;
+    }
+    if (state.me.company && state.me.company.name) {
+      $("sum-company-dt").hidden = $("sum-company").hidden = false;
+      $("sum-company").textContent = state.me.company.code + " · " + state.me.company.name;
     }
     await refreshCsrf();
     const name = state.me.display_name || state.me.username;
@@ -345,6 +383,7 @@
     $("inv-date").value = today;
     $("date-hint").textContent = "Bugün ya da en fazla " + state.me.max_backdate_days + " gün geriye.";
     $("app").hidden = false;
+    renderCardMode();
     renderAll();
     loadRecent();
     route();
@@ -363,8 +402,7 @@
       if (state.priceCurrency === "USD" && !(state.rate > 0)) return "Dolar kurunu girin.";
     }
     if (step >= 3 && !state.date) return "Fatura tarihi seçin.";
-    if (step >= 3 && usesUsd() && !(state.rate > 0)) return "Dolar kurunu girin.";
-    if (step >= 3 && rateBlocked()) return "WOLVOX dolar kuru şüpheli: 3. adımda güncel kuru girin ya da \"bu kurla devam et\" deyin.";
+    if (step >= 3 && needsRate() && !(state.rate > 0)) return "Dolar kurunu girin (3. adım).";
     return null;
   }
 
@@ -376,7 +414,9 @@
     state.step = step;
     renderSteps();
     if (step === 4) loadPreview();
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    // Telefonda en üstte başlık ve yapay zekâ kutusu ekranı dolduruyor: adımın kendisi görünsün diye adım çubuğuna kaydır
+    if (window.matchMedia("(max-width: 820px)").matches) $("stepper").scrollIntoView({ behavior: "smooth", block: "start" });
+    else window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   function renderSteps() {
@@ -456,7 +496,6 @@
   function pickCustomer(c) {
     state.customer = c; state.customerCandidates = []; state.preview = null; $("customer-q").value = "";
     state.docCurrency = null;   // cari kartındaki varsayılan
-    state.rateAccepted = false;
     if (tracksUsd()) ensureRate();
     renderAll();
   }
@@ -472,6 +511,7 @@
   function newLine(stock, extra = {}) {
     return {
       stock, query: null, candidates: [], flags: [],
+      description: null,   // faturada görünecek ürün adı (boşsa stok kartı adı)
       quantity: 1, price: null, includesVat: false,
       vatRate: stock && stock.vat_rate !== null && stock.vat_rate !== undefined ? Number(stock.vat_rate) : 20,
       ...extra,
@@ -516,7 +556,11 @@
         ? el("div", { class: "line-product" }, el("strong", { text: l.stock.name }),
             el("small", { text: [l.stock.code, l.stock.barcode, l.stock.unit].filter(Boolean).join(" · ") }),
             l.flags.length ? el("div", { class: "flags" }, l.flags.map((f) => badge(f, "badge-warn"))) : null,
-            el("button", { class: "btn-link", type: "button", text: "Ürünü değiştir", onclick: () => { l.candidates = []; l.stock = null; renderLines(); renderSteps(); } }))
+            // Faturada görünecek ad (isteğe bağlı): stok kartı adı yer tutucu ise ("." gibi) gerçek adı buraya yazın; boş = stok kartı adı
+            el("input", { class: "line-desc", type: "text", maxlength: "250", value: l.description || "", autocomplete: "off",
+              placeholder: "Faturada görünecek ad (boşsa stok adı)", "aria-label": "Faturada görünecek ürün adı",
+              oninput: (e) => { l.description = e.target.value.trim() || null; state.preview = null; } }),
+            el("button", { class: "btn-link", type: "button", text: "Ürünü değiştir", onclick: () => { l.candidates = []; l.stock = null; l.description = null; renderLines(); renderSteps(); } }))
         : lineChooser(l);
       const qty = el("input", { inputmode: "decimal", value: l.quantity === null ? "" : num.format(l.quantity), "aria-label": "Adet",
         onchange: (e) => { l.quantity = parseTr(e.target.value); e.target.value = l.quantity === null ? "" : num.format(l.quantity); changed(); } });
@@ -606,14 +650,14 @@
       note: state.note || null,
       closed: state.closed,
       lines: state.lines.map((l) => ({
-        stock_code: l.stock ? l.stock.code : "", quantity: l.quantity, price: l.price, price_includes_vat: l.includesVat, vat_rate: l.vatRate,
+        stock_code: l.stock ? l.stock.code : "", description: l.description || null,
+        quantity: l.quantity, price: l.price, price_includes_vat: l.includesVat, vat_rate: l.vatRate,
       })),
       expected_grand_total: withSubmit && state.preview ? state.preview.grand_total : null,
       price_currency: state.priceCurrency,
       document_currency: tracksUsd() ? docCur() : null,
       // Dolar fiyat / USD belge: kur zorunlu. Dolar takipli TL faturada: yalnızca WOLVOX kurundan farklı girildiyse (elle kur)
-      exchange_rate: usesUsd() ? state.rate : (tracksUsd() && manualRate() ? state.rate : null),
-      accept_rate: !!state.rateAccepted,
+      exchange_rate: needsRate() && state.rate > 0 ? state.rate : null,   // TCMB ya da elle; WOLVOX kuru kullanılmaz
       send_to_edm: state.sendToEdm,
     };
   }
@@ -643,7 +687,7 @@
     const chip = $("doc-chip");
     if (p.customer || p.lines) {
       const c = p.customer || state.customer;
-      const names = Object.fromEntries(state.lines.filter((l) => l.stock).map((l) => [l.stock.code, l.stock.name]));
+      const names = Object.fromEntries(state.lines.filter((l) => l.stock).map((l) => [l.stock.code, l.description || l.stock.name]));
       const usdDoc = p.document_currency === "USD" && p.usd;
       const showUsd = !!p.usd && (usdDoc || p.price_currency === "USD");   // satırlarda $ fiyat
       chip.querySelector("span").textContent = docType(c) + (usdDoc ? " · USD" : "");
@@ -657,7 +701,7 @@
             el("span", { text: "Para birimi" }), el("strong", { text: usdDoc ? "USD (dolar)" : "TL" }),
             p.usd ? el("span", { text: "Kur" }) : null, p.usd ? el("strong", { text: "1 $ = " + rate4.format(p.usd.rate) + " ₺" }) : null)));
       if (p.lines) {
-        doc.append(el("table", { class: "table" },
+        doc.append(el("table", { class: "table doc-lines" },   // telefonda kart satırlar (data-label)
           el("thead", {}, el("tr", {},
             el("th", { text: "Ürün" }), el("th", { class: "num", text: "Miktar" }), el("th", { class: "num", text: "Birim fiyat (KDV hariç)" }),
             el("th", { class: "num", text: "KDV" }), el("th", { class: "num", text: "Tutar" }))),
@@ -665,12 +709,12 @@
             const tl = round(l.quantity * l.unit_price_excl_vat, 2);
             const usdFirst = showUsd && l.usd_price !== null && l.usd_price !== undefined;
             return el("tr", {},
-              el("td", {}, el("strong", { text: names[l.stock_code] || l.stock_code }), el("small", { text: l.stock_code })),
-              el("td", { class: "num", text: num.format(l.quantity) + " " + (l.unit || "") }),
-              el("td", { class: "num" }, usdFirst ? price4.format(l.usd_price) + " $" : price4.format(l.unit_price_excl_vat) + " ₺",
+              el("td", { class: "prod" }, el("strong", { text: names[l.stock_code] || l.stock_code }), el("small", { text: l.stock_code })),
+              el("td", { class: "num qty", "data-label": "Miktar", text: num.format(l.quantity) + " " + (l.unit || "") }),
+              el("td", { class: "num price", "data-label": "Birim fiyat" }, usdFirst ? price4.format(l.usd_price) + " $" : price4.format(l.unit_price_excl_vat) + " ₺",
                 usdFirst ? el("span", { class: "sub-amount", text: price4.format(l.unit_price_excl_vat) + " ₺" }) : null),
-              el("td", { class: "num", text: "%" + l.vat_rate }),
-              el("td", { class: "num" }, usdFirst ? AMT(l.usd_total, "USD") : TL(tl), usdFirst ? el("span", { class: "sub-amount", text: TL(tl) }) : null));
+              el("td", { class: "num vat", "data-label": "KDV", text: "%" + l.vat_rate }),
+              el("td", { class: "num total", "data-label": "Tutar" }, usdFirst ? AMT(l.usd_total, "USD") : TL(tl), usdFirst ? el("span", { class: "sub-amount", text: TL(tl) }) : null));
           }))));
       }
       if (p.totals) {
@@ -702,8 +746,8 @@
 
   async function submit() {
     if (!state.preview || state.preview.error_code) return;
-    if (rateBlocked()) { $("step-error").textContent = stepError(3); return; }
-    const kur = tracksUsd() ? "\nDolar kuru: " + (state.rate > 0 ? rate4.format(state.rate) : "WOLVOX kuru") + (manualRate() ? " (elle girildi)" : "") : "";
+    if (stepError(3)) { $("step-error").textContent = stepError(3); return; }
+    const kur = needsRate() ? "\nDolar kuru: " + rate4.format(state.rate) + (state.rate === tcmbSell() ? " (TCMB)" : state.rateInfo && state.rateInfo.isbank && state.rate === state.rateInfo.isbank.sell ? " (İş Bankası satış)" : " (elle girildi)") : "";
     const edm = state.me.e_belge && typeof state.me.edm_upload === "boolean"
       ? "\nEDM: " + (edmUpload() ? "taslak olarak yüklenecek" : "YÜKLENMEYECEK (WOLVOX'tan göndereceksiniz)") : "";
     const tutar = docCur() === "USD" && state.preview.usd ? AMT(state.preview.usd.total, "USD") + " (≈ " + TL(state.preview.grand_total) + ")" : TL(state.preview.grand_total);
@@ -744,7 +788,7 @@
 
   function reset() {
     Object.assign(state, { step: 1, clientId: newClientId(), customer: null, customerCandidates: [], lines: [], note: "", closed: false, preview: null, submitted: false, date: state.me.today,
-      priceCurrency: "TRY", docCurrency: null, rate: null, rateInfo: null, rateAccepted: false,   // yeni faturada WOLVOX kuru yeniden okunur
+      priceCurrency: "TRY", docCurrency: null, rate: null, rateInfo: null,   // yeni faturada TCMB kuru yeniden okunur
       sendToEdm: true, lastInvoice: null });
     $("inv-date").value = state.date; $("inv-note").value = ""; $("inv-closed").checked = false; $("ai-message").value = "";
     $("customer-q").value = ""; $("stock-q").value = "";
@@ -784,8 +828,7 @@
       if (r.closed !== null && r.closed !== undefined) { state.closed = r.closed; $("inv-closed").checked = r.closed; }
       state.priceCurrency = r.price_currency === "USD" ? "USD" : "TRY";
       state.docCurrency = null;
-      state.rateAccepted = false;
-      if (tracksUsd() || usesUsd()) await ensureRate();
+        if (tracksUsd() || usesUsd()) await ensureRate();
       state.preview = null; state.submitted = false;
       alerts(warn, r.warnings, "alert-warn");
       status.textContent = "Dolduruldu. Adımları kontrol edin.";
@@ -805,6 +848,7 @@
   /** Faturanın durumu: WOLVOX'taki güncel hal (silinmiş / WOLVOX'tan gönderilmiş) entegrasyon durumundan önce gelir. */
   function invoiceStatus(x) {
     if (x.in_wolvox === false) return ["WOLVOX'ta silinmiş", "badge-danger"];
+    if (x.cancelled) return ["WOLVOX'ta iptal", "badge-danger"];
     switch (x.status) {
       case "COMPLETED": return ["EDM'ye yüklendi", "badge-ok"];
       case "E_INVOICE_PENDING": return ["e-Belge bekliyor", "badge-warn"];
@@ -852,6 +896,7 @@
       case "week": { const s = new Date(t); s.setDate(t.getDate() - ((t.getDay() + 6) % 7)); return [s, t]; }
       case "month": return [new Date(y, m, 1), t];
       case "last-month": return [new Date(y, m - 1, 1), new Date(y, m, 0)];
+      case "year": return [new Date(y, 0, 1), t];
       default: { const s = new Date(t); s.setDate(t.getDate() - 29); return [s, t]; }
     }
   }
@@ -870,6 +915,20 @@
     }
   }
 
+  // "WOLVOX'tan gönderilenler" düğmesi: seçim bu tarayıcıda hatırlanır (yalnızca görünüm tercihi)
+  const WOLVOX_PREF = "kf-inv-wolvox";
+  const includeWolvox = () => { try { return localStorage.getItem(WOLVOX_PREF) === "1"; } catch { return false; } };
+  function renderWolvoxToggle() {
+    const on = includeWolvox();
+    $("f-wolvox").classList.toggle("active", on);
+    $("f-wolvox").setAttribute("aria-pressed", on ? "true" : "false");
+  }
+  function toggleWolvox() {
+    try { localStorage.setItem(WOLVOX_PREF, includeWolvox() ? "0" : "1"); } catch { /* gizli pencere: yalnızca bu yüklemede */ }
+    renderWolvoxToggle();
+    loadInvoices();
+  }
+
   let listSeq = 0;
   async function loadInvoices() {
     const from = $("f-from").value, to = $("f-to").value;
@@ -880,7 +939,8 @@
     const list = clear($("inv-list")), head = clear($("inv-summary")), warn = clear($("inv-warnings"));
     list.append(el("div", { class: "row muted" }, el("span", { class: "spinner" }), "Faturalar yükleniyor…"));
     let r;
-    try { r = await api("/invoices?from=" + encodeURIComponent(from) + "&to=" + encodeURIComponent(to)); }
+    renderWolvoxToggle();
+    try { r = await api("/invoices?from=" + encodeURIComponent(from) + "&to=" + encodeURIComponent(to) + (includeWolvox() ? "&include=wolvox" : "")); }
     catch (e) { if (seq === listSeq) { clear(list); alerts(warn, [e.message], "alert-error"); } return; }
     if (seq !== listSeq) return;
     clear(list);
@@ -888,36 +948,799 @@
     alerts(warn, r.warnings, "alert-warn");
     head.append(
       el("div", {}, el("h2", { text: r.count + " fatura" }),
-        el("span", { class: "muted", text: shortDate(r.from) + " – " + shortDate(r.to) + " · fatura tarihine göre" })),
+        el("span", { class: "muted", text: shortDate(r.from) + " – " + shortDate(r.to) + " · fatura tarihine göre" +
+          (r.include_wolvox ? " · " + (r.wolvox_count || 0) + " tanesi WOLVOX'tan gönderildi" : "") })),
       el("div", { class: "list-total", title: "KDV dahil, TL (WOLVOX'ta silinenler hariç)", text: TL(r.total_tl || 0) }));
-    if (!r.items.length) { list.append(el("div", { class: "list-empty", text: "Bu aralıkta Kolay Fatura'dan kesilen fatura yok." })); return; }
+    if (!r.items.length) { list.append(el("div", { class: "list-empty", text: r.include_wolvox ? "Bu aralıkta kesilen ya da WOLVOX'tan gönderilen fatura yok." : "Bu aralıkta Kolay Fatura'dan kesilen fatura yok." })); return; }
     list.append(el("div", { class: "table-wrap" }, el("table", { class: "table inv-table" },
       el("thead", {}, el("tr", {},
         el("th", { text: "Tarih" }), el("th", { text: "Fatura no" }), el("th", { text: "Cari" }),
         el("th", { class: "num", text: "Tutar (KDV dahil)" }), el("th", { text: "Durum" }), el("th"))),
       el("tbody", {}, r.items.map((x) => {
         const [label, cls] = invoiceStatus(x);
-        return el("tr", { class: x.in_wolvox === false ? "deleted" : null },
+        const fromWolvox = x.source === "WOLVOX";
+        return el("tr", { class: x.in_wolvox === false || x.cancelled ? "deleted" : null },
           el("td", { class: "date" }, el("strong", { text: shortDate(x.invoice_date) }),
-            el("small", { text: "Kesim " + shortTime(x.cut_at), title: "Kesim zamanı" }),
-            el("small", { text: "Kesen " + (x.username || "-") })),
+            el("small", { text: (fromWolvox ? "Gönderim " : "Kesim ") + shortTime(x.cut_at), title: fromWolvox ? "WOLVOX'tan EDM'ye gönderim zamanı" : "Kesim zamanı" }),
+            el("small", { text: (fromWolvox ? "WOLVOX: " : "Kesen ") + (x.username || "-") })),
           el("td", { class: "no" }, el("strong", { text: x.invoice_no || "Numarasız" }),
+            fromWolvox ? el("span", { class: "src-tag", title: "WOLVOX'tan kesilip EDM'ye gönderildi", text: "WOLVOX" }) : null,
             x.edm_no && x.wolvox_no && x.wolvox_no !== x.edm_no ? el("small", { text: "WOLVOX " + x.wolvox_no }) : null),
           el("td", { class: "cust" }, el("strong", { text: x.customer_name || x.customer_code || "-" }),
             x.customer_name && x.customer_code ? el("small", { text: x.customer_code }) : null),
           el("td", { class: "num amount" }, el("strong", { text: x.total !== null && x.total !== undefined ? TL(x.total) : "-" }),
-            x.document_currency === "USD" ? el("small", { text: "USD belge" }) : null),
+            x.document_currency === "USD" ? el("small", { text: x.total_usd !== null && x.total_usd !== undefined ? AMT(x.total_usd, "USD") + " · USD belge" : "USD belge" }) : null),
           el("td", { class: "status" }, badge(label, cls)),
           el("td", { class: "actions" }, pdfButton(x)));
       })))));
   }
 
-  // ---------- görünüm: sihirbaz / Faturalar (#faturalar) ----------
+  // ---------- Gelen faturalar (#gelen-faturalar; EDM gelen kutusu, yalnızca okuma) ----------
+  const PROFILE = { TEMELFATURA: "Temel", TICARIFATURA: "Ticari", KAMU: "Kamu", IHRACAT: "İhracat", EARSIVFATURA: "e-Arşiv", YOLCUBERABERFATURA: "Yolcu beraber" };
+  const INV_TYPE = { SATIS: "Satış", IADE: "İade", TEVKIFAT: "Tevkifat", ISTISNA: "İstisna", OZELMATRAH: "Özel matrah", IHRACKAYITLI: "İhraç kayıtlı" };
+
+  function incomingStatus(x) {
+    if (x.response === "ACCEPT" || x.response === "KABUL") return ["Kabul edildi", "badge-ok"];
+    if (x.response === "REJECT" || x.response === "RED") return ["Reddedildi", "badge-danger"];
+    if (x.profile === "TICARIFATURA") return ["Yanıt bekliyor", "badge-warn"];
+    return ["Alındı", "badge-ok"];
+  }
+
+  function setIncomingRange(kind) {
+    const [f, t] = presetRange(kind);
+    $("g-from").value = isoDate(f); $("g-to").value = isoDate(t);
+    markIncomingPreset();
+    loadIncoming();
+  }
+
+  function markIncomingPreset() {
+    for (const b of document.querySelectorAll("#g-presets button")) {
+      const [f, t] = presetRange(b.dataset.range);
+      b.classList.toggle("active", $("g-from").value === isoDate(f) && $("g-to").value === isoDate(t));
+    }
+  }
+
+  let incomingSeq = 0;
+  async function loadIncoming() {
+    const from = $("g-from").value, to = $("g-to").value;
+    $("g-error").textContent = "";
+    if (!from || !to) { $("g-error").textContent = "Başlangıç ve bitiş tarihini seçin."; return; }
+    if (from > to) { $("g-error").textContent = "Başlangıç tarihi bitiş tarihinden sonra olamaz."; return; }
+    const seq = ++incomingSeq;
+    const list = clear($("g-list")), head = clear($("g-summary")), warn = clear($("g-warnings"));
+    list.append(el("div", { class: "row muted" }, el("span", { class: "spinner" }), "Gelen faturalar EDM'den okunuyor…"));
+    let r;
+    try { r = await api("/incoming?from=" + encodeURIComponent(from) + "&to=" + encodeURIComponent(to)); }
+    catch (e) { if (seq === incomingSeq) { clear(list); alerts(warn, [e.message], "alert-error"); } return; }
+    if (seq !== incomingSeq) return;
+    clear(list);
+    if (r.error_code) { alerts(warn, r.errors, "alert-error"); return; }
+    alerts(warn, r.warnings, "alert-warn");
+    head.append(
+      el("div", {}, el("h2", { text: r.count + " gelen fatura" }),
+        el("span", { class: "muted", text: shortDate(r.from) + " – " + shortDate(r.to) + " · fatura tarihine göre" +
+          (r.other_currencies ? " · " + r.other_currencies + " tanesi dövizli (toplama girmez)" : "") })),
+      el("div", { class: "list-total", title: "TL faturaların ödenecek tutar toplamı", text: TL(r.total_tl || 0) }));
+    if (!r.items.length) { list.append(el("div", { class: "list-empty", text: "Bu aralıkta gelen e-fatura yok." })); return; }
+    list.append(el("div", { class: "table-wrap" }, el("table", { class: "table inv-table" },
+      el("thead", {}, el("tr", {},
+        el("th", { text: "Tarih" }), el("th", { text: "Fatura no" }), el("th", { text: "Gönderen" }),
+        el("th", { class: "num", text: "Tutar" }), el("th", { text: "Durum" }), el("th"))),
+      el("tbody", {}, r.items.map((x) => {
+        const [label, cls] = incomingStatus(x);
+        const tags = [PROFILE[x.profile] || x.profile, INV_TYPE[x.invoice_type] || x.invoice_type].filter(Boolean).join(" · ");
+        return el("tr", {},
+          el("td", { class: "date" }, el("strong", { text: x.issue_date ? shortDate(x.issue_date) : "-" }),
+            x.received_at ? el("small", { text: "Alındı " + shortTime(x.received_at), title: "EDM'ye geliş zamanı" }) : null,
+            x.processed_wolvox_no
+              ? el("small", { class: "processed-tag", text: "✓ İşlendi" + (x.processed_at ? " " + shortTime(x.processed_at) : ""),
+                  title: "Kolay Fatura'dan WOLVOX'a alış faturası olarak işlendi (" + x.processed_wolvox_no + ")" })
+              : x.in_wolvox
+              ? el("small", { class: "processed-tag", text: "✓ WOLVOX'ta var", title: "WOLVOX'ta bu tedarikçinin aynı numaralı alış faturası var (elle girilmiş)" })
+              : null),
+          el("td", { class: "no" }, el("strong", { text: x.invoice_no || "-" }), tags ? el("small", { text: tags }) : null),
+          el("td", { class: "cust" }, el("strong", { text: x.sender_name || x.sender_tax_id || "-" }),
+            x.sender_name && x.sender_tax_id ? el("small", { text: x.sender_tax_id }) : null),
+          el("td", { class: "num amount" }, el("strong", { text: x.amount !== null && x.amount !== undefined
+            ? money.format(x.amount) + (x.currency && x.currency !== "TRY" ? " " + x.currency : " ₺") : "-" })),
+          el("td", { class: "status" }, badge(label, cls), x.status ? el("small", { class: "status-desc", text: x.status }) : null),
+          el("td", { class: "actions" }, x.has_pdf
+            ? el("button", { class: "btn btn-ghost btn-sm", type: "button", "aria-label": "PDF", title: "EDM'deki PDF görüntüsü (önizle / indir)",
+                onclick: (ev) => previewPdf("/incoming/" + encodeURIComponent(x.uuid) + "/pdf", x.invoice_no, ev.currentTarget) },
+                icon("eye"), el("span", { text: "PDF" }))
+            : null,
+            x.has_pdf
+            ? el("button", { class: "btn btn-success btn-sm", type: "button", "aria-label": "Alışa işle", title: "WOLVOX'ta alış faturası olarak işleme önizlemesi",
+                onclick: () => openPurchase(x) }, icon("check"), el("span", { text: "Alışa işle" }))
+            : null));
+      })))));
+  }
+
+  // ---------- Gelen e-fatura → alış faturası önizlemesi (yazım yok; "İşle" yazım kararına kadar kapalı) ----------
+  // Tedarikçi VKN/TCKN ile, satırlar hatırlanan eşlemeyle (ya da alıcı kodu / barkod) otomatik; ad önerileri asla otomatik seçilmez.
+  const purchase = { uuid: null, no: null, customerCode: null, rate: null, picks: {}, editing: {}, result: null, seq: 0,
+    confirming: false, acceptDup: false, busy: false, outcome: null };
+  const LINE_SOURCE = { HATIRLANAN: ["Hatırlanan", "badge-ok"], ALICI_KODU: ["Alıcı kodu", "badge-info"], BARKOD: ["Barkod", "badge-info"], KULLANICI: ["Seçiminiz", "badge-info"] };
+  const RATE_SOURCE = { EFATURA: "e-faturadaki kur", TCMB: "TCMB döviz satış", ELLE: "elle girilen kur" };
+
+  function openPurchase(x) {
+    Object.assign(purchase, { uuid: x.uuid, no: x.invoice_no, customerCode: null, rate: null, picks: {}, editing: {}, result: null,
+      confirming: false, acceptDup: false, busy: false, outcome: null });
+    $("g-purchase").hidden = false;
+    $("gp-title").textContent = "Alışa işle · " + (x.invoice_no || "");
+    clear($("gp-body"));
+    loadPurchase(false);
+    $("g-purchase").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  function closePurchase() {
+    purchase.uuid = null; purchase.seq++;
+    $("g-purchase").hidden = true;
+    clear($("gp-body")); clear($("gp-status"));
+  }
+
+  async function loadPurchase(remember) {
+    if (!purchase.uuid) return;
+    const seq = ++purchase.seq;
+    const status = clear($("gp-status"));
+    status.append(el("span", { class: "spinner" }), purchase.result ? "Güncelleniyor…" : "e-Fatura EDM'den okunuyor, WOLVOX'la eşleştiriliyor…");
+    let r;
+    try {
+      r = await api("/incoming/purchase-preview", { method: "POST", body: {
+        uuid: purchase.uuid, customer_code: purchase.customerCode, exchange_rate: purchase.rate, remember,
+        lines: Object.entries(purchase.picks).map(([no, code]) => ({ no: Number(no), stock_code: code })) } });
+    } catch (e) {
+      if (seq === purchase.seq) { clear(status); clear($("gp-body")); alerts($("gp-body"), [e.message], "alert-error"); }
+      return;
+    }
+    if (seq !== purchase.seq) return;
+    clear(status);
+    purchase.result = r;
+    purchase.confirming = false;
+    renderPurchase(remember);
+  }
+
+  function pickStock(no, code) {
+    purchase.picks[no] = code;
+    purchase.editing[no] = false;
+    loadPurchase(false);
+  }
+
+  /** Cari ekle / Stok ekle formunu e-faturadaki bilgiyle doldurup açar (kayıttan sonra Gelen Faturalar'a dönülünce önizleme yenilenir). */
+  function prefillCard(hash, fields) {
+    location.hash = hash;
+    setTimeout(() => {
+      for (const [id, v] of Object.entries(fields)) {
+        const f = $(id);
+        if (!f || v === null || v === undefined) continue;
+        if (f.tagName === "SELECT" && ![...f.options].some((o) => o.value === String(v))) continue;
+        f.value = String(v);
+        f.dispatchEvent(new Event(f.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
+      }
+    }, 0);
+  }
+
+  function renderPurchase(remembered) {
+    const r = purchase.result, body = clear($("gp-body"));
+    if (r.error_code) { alerts(body, r.errors, "alert-error"); return; }
+    const inv = r.invoice, cur = inv.currency;
+    const sign = cur === "TRY" ? " ₺" : cur === "USD" ? " $" : " " + cur;
+    const C = (n) => n === null || n === undefined ? "—" : money.format(n) + sign;
+    const tags = [PROFILE[inv.profile] || inv.profile, INV_TYPE[inv.type_code] || inv.type_code, cur].filter(Boolean).join(" · ");
+
+    // Özet: e-fatura, satıcı, WOLVOX tedarikçi carisi, kur
+    const sup = r.supplier;
+    let supBox;
+    if (sup.selected) {
+      supBox = el("div", { class: "gp-box" }, el("small", { text: "WOLVOX tedarikçi carisi" }),
+        el("strong", { text: sup.selected.name }),
+        el("span", { class: "muted" }, sup.selected.code, sup.selected.currency ? " · " + sup.selected.currency + " takipli" : " · TL"),
+        sup.candidates.length > 1 ? el("button", { class: "btn-link", type: "button", text: "Başka cari seç",
+          onclick: () => { purchase.customerCode = null; purchase.result.supplier.selected = null; renderPurchase(false); } }) : null);
+    } else if (sup.candidates.length) {
+      supBox = el("div", { class: "gp-box gp-box-warn" }, el("small", { text: "Tedarikçi carisini seçin" }),
+        el("div", { class: "results" }, sup.candidates.map((c) => el("button", { class: "result", type: "button",
+          onclick: () => { purchase.customerCode = c.code; loadPurchase(false); } },
+          el("div", { class: "result-main" }, el("strong", { text: c.name }), el("small", { text: [c.code, c.city, c.currency ? c.currency + " takipli" : null].filter(Boolean).join(" · ") }))))));
+    } else {
+      supBox = el("div", { class: "gp-box gp-box-warn" }, el("small", { text: "WOLVOX tedarikçi carisi" }),
+        el("strong", { class: "error-text", text: "Bu VKN/TCKN ile cari yok" }),
+        el("button", { class: "btn-link", type: "button", text: "Cari ekle ile aç",
+          onclick: () => prefillCard("#cari-ekle", { "cc-name": inv.supplier_name, "cc-tax": inv.supplier_tax_id }) }));
+    }
+    const dollarSupplier = !!(sup.selected && sup.selected.currency === "$");
+    let rateBoxEl = null;
+    if (cur !== "TRY" || dollarSupplier) {
+      const editable = cur === "TRY";
+      rateBoxEl = el("div", { class: "gp-box" }, el("small", { text: "Kur (1 $ = ₺)" }),
+        editable
+          ? el("span", { class: "rate-input" }, el("input", { inputmode: "decimal", "aria-label": "Kur",
+              value: r.rate ? rate4.format(r.rate.value) : "",
+              onchange: (e) => { const v = parseTr(e.target.value); purchase.rate = v > 0 ? v : null; loadPurchase(false); } }),
+              el("span", { class: "muted", text: "₺" }))
+          : el("strong", { text: r.rate ? rate4.format(r.rate.value) : "—" }),
+        el("span", { class: "muted" }, r.rate ? (RATE_SOURCE[r.rate.source] || r.rate.source) + (r.rate.date ? " (" + shortDate(r.rate.date) + ")" : "") : "Kur yok; elle girin",
+          editable && purchase.rate ? [" · ", el("button", { class: "btn-link", type: "button", text: "TCMB kurunu kullan",
+            onclick: () => { purchase.rate = null; loadPurchase(false); } })] : null));
+    }
+    body.append(el("div", { class: "gp-grid" },
+      el("div", { class: "gp-box" }, el("small", { text: "e-Fatura" }), el("strong", { text: inv.invoice_no || "-" }),
+        el("span", { class: "muted", text: (inv.issue_date ? shortDate(inv.issue_date) : "-") + (tags ? " · " + tags : "") })),
+      el("div", { class: "gp-box" }, el("small", { text: "Satıcı (e-faturada)" }), el("strong", { text: inv.supplier_name || "-" }),
+        el("span", { class: "muted", text: [inv.supplier_scheme, inv.supplier_tax_id].filter(Boolean).join(" ") })),
+      supBox, rateBoxEl));
+
+    // Uyarılar: hatalar (engel), onay gerektirenler, bilgi
+    if (r.already) body.append(el("div", { class: "alert alert-ok" }, el("div", {}, "Bu e-fatura WOLVOX'a alış faturası olarak işlendi: " + (r.already.wolvox_invoice_no || ""))));
+    alerts(body, r.errors.filter((e) => !(r.already && /işlendi/.test(e))), "alert-error");
+    alerts(body, r.duplicates.confirm.map((m) => "Onay gerekir: " + m), "alert-warn");
+    const warns = [...r.warnings, ...((r.preview && r.preview.warnings) || [])].filter((w, i, a) => a.indexOf(w) === i);
+    alerts(body, warns, "alert-warn");
+    alerts(body, r.duplicates.info, "alert-info");
+    if (remembered && r.remembered_saved > 0)
+      body.append(el("div", { class: "alert alert-ok" }, el("div", {}, r.remembered_saved + " ürün eşlemesi hatırlandı; bu tedarikçinin sonraki faturalarında otomatik seçilir.")));
+
+    // Satırlar
+    body.append(el("div", { class: "table-wrap gp-lines" }, el("table", { class: "table gp-table" },
+      el("thead", {}, el("tr", {}, el("th", { text: "#" }), el("th", { text: "e-Fatura satırı" }), el("th", { class: "num", text: "Miktar" }),
+        el("th", { class: "num", text: "Birim fiyat" }), el("th", { class: "num", text: "KDV" }), el("th", { class: "num", text: "Tutar" }),
+        el("th", { text: "WOLVOX stok" }))),
+      el("tbody", {}, r.lines.map((l) => el("tr", {},
+        el("td", { class: "muted gp-no", text: String(l.no) }),
+        el("td", { class: "gp-item" }, el("strong", { text: l.name || "-" }),
+          el("small", { text: [l.seller_code ? "Satıcı kodu " + l.seller_code : null, l.buyer_code ? "Alıcı kodu " + l.buyer_code : null].filter(Boolean).join(" · ") || "Ürün kodu yok" }),
+          // dar ekranda miktar/fiyat/KDV sütunları gizlenir, burada tek satır görünür
+          el("small", { class: "gp-meta", text: num.format(l.quantity) + " " + (l.unit_name || "") + " × " + price4.format(l.price) + sign + " · KDV %" + num.format(l.vat_percent) })),
+        el("td", { class: "num gp-qty", text: num.format(l.quantity) + " " + (l.unit_name || "") }),
+        el("td", { class: "num gp-price", text: price4.format(l.price) + sign }),
+        el("td", { class: "num gp-vat", text: "%" + num.format(l.vat_percent) }),
+        el("td", { class: "num gp-amt" }, el("strong", { text: C(l.line_amount) })),
+        el("td", { class: "gp-stock" }, stockCell(l))))))));
+
+    // Toplam karşılaştırması
+    if (r.totals) {
+      const t = r.totals, w = t.wolvox;
+      const row = (label, a, b) => el("tr", {}, el("td", { text: label }), el("td", { class: "num", text: C(a) }), el("td", { class: "num", text: w ? C(b) : "—" }));
+      body.append(el("div", { class: "gp-totals" },
+        el("table", { class: "table" },
+          el("thead", {}, el("tr", {}, el("th"), el("th", { class: "num", text: "e-Fatura" }), el("th", { class: "num", text: "WOLVOX hesabı" }))),
+          el("tbody", {}, row("Ara toplam", t.e_invoice.net, w && w.net), row("KDV", t.e_invoice.vat, w && w.vat),
+            row("Genel toplam", t.e_invoice.total, w && w.total))),
+        el("div", { class: "gp-totals-side" },
+          t.difference === 0 ? badge("Toplamlar tutuyor", "badge-ok", "check")
+            : t.difference !== null && t.difference !== undefined ? badge("Fark " + C(t.difference), Math.abs(t.difference) >= 1 ? "badge-danger" : "badge-warn") : null,
+          cur !== "TRY" && t.wolvox_tl ? el("small", { class: "muted", text: "WOLVOX TL karşılığı: " + TL(t.wolvox_tl.total) }) : null,
+          r.preview && r.preview.plan ? el("small", { class: "muted", text: "Sayaç " + r.preview.plan.counter.type + " (" + r.preview.plan.counter.id + ")" +
+            " · fatura no = tedarikçinin numarası · WOLVOX'a yazılmaz (önizleme)" }) : null)));
+    }
+
+    // Sonuç (İşle'den sonra)
+    if (purchase.outcome) body.append(purchaseOutcome(purchase.outcome));
+
+    // Alt çubuk: eşlemeleri hatırla + İşle
+    const userPicked = r.lines.some((l) => l.source === "KULLANICI");
+    const ready = !!r.preview && r.errors.length === 0;
+    const needDup = r.duplicates.confirm.length > 0;
+    const dupBox = r.can_process && needDup
+      ? el("label", { class: "gp-dup" }, el("input", { type: "checkbox", checked: purchase.acceptDup,
+          onchange: (e) => { purchase.acceptDup = e.target.checked; purchase.confirming = false; renderPurchase(false); } }),
+          "WOLVOX'taki aynı gün ve tutardaki alış faturası bu e-fatura değil; yine de işle")
+      : null;
+    body.append(el("div", { class: "gp-foot" },
+      el("span", { class: "muted small", text: r.process_note }),
+      dupBox,
+      el("button", { class: "btn btn-soft", type: "button", disabled: !(ready && userPicked) || purchase.busy,
+        title: ready ? (userPicked ? "Seçtiğiniz stokları bu tedarikçi için hatırla" : "Değiştirilen eşleme yok") : "Önce tüm satırları eşleyin, hataları giderin",
+        onclick: () => loadPurchase(true) }, icon("check"), el("span", { text: "Eşlemeleri hatırla" })),
+      el("button", { class: "btn btn-success", type: "button", disabled: !r.can_process || (needDup && !purchase.acceptDup) || purchase.busy || purchase.confirming,
+        title: r.process_note, onclick: () => { purchase.confirming = true; renderPurchase(false); } }, icon("check"), el("span", { text: "İşle" }))));
+
+    // Sayfa içi onay (gömülü tarayıcıda confirm() görünmez)
+    if (purchase.confirming && r.can_process) {
+      const total = r.totals ? r.totals.wolvox_tl.total : null;
+      body.append(el("div", { class: "gp-confirm", role: "alertdialog", "aria-label": "Alış faturası onayı" },
+        el("div", {},
+          el("strong", { text: r.writes_for_real ? "WOLVOX'a alış faturası yazılacak" : "Prova: plan kurulacak, WOLVOX'a yazılmayacak" }),
+          el("span", { text: [sup.selected && sup.selected.name, inv.invoice_no, inv.issue_date ? shortDate(inv.issue_date) : null,
+            total !== null ? TL(total) + " (KDV dahil)" : null].filter(Boolean).join(" · ") }),
+          el("small", { class: "muted", text: "Fatura no tedarikçinin numarası olur; stok girişi ve cari alacak kaydı oluşur. EDM'ye bir şey gönderilmez." })),
+        el("div", { class: "gp-confirm-actions" },
+          el("button", { class: "btn btn-ghost", type: "button", disabled: purchase.busy, text: "Vazgeç",
+            onclick: () => { purchase.confirming = false; renderPurchase(false); } }),
+          el("button", { class: "btn btn-success", type: "button", disabled: purchase.busy, onclick: processPurchase },
+            purchase.busy ? el("span", { class: "spinner" }) : icon("check"),
+            el("span", { text: purchase.busy ? "İşleniyor…" : r.writes_for_real ? "Evet, WOLVOX'a yaz" : "Provayı çalıştır" })))));
+    }
+  }
+
+  async function processPurchase() {
+    const r = purchase.result;
+    if (!r || purchase.busy) return;
+    purchase.busy = true; renderPurchase(false);
+    const body = {
+      uuid: purchase.uuid,
+      customer_code: r.supplier.selected ? r.supplier.selected.code : null,
+      // TL e-faturada dolar takipli tedarikçi: önizlemede görülen kur kilitlenir (TCMB arada değişmesin)
+      exchange_rate: r.invoice.currency === "TRY" && r.rate ? r.rate.value : null,
+      lines: r.lines.filter((l) => l.selected).map((l) => ({ no: l.no, stock_code: l.selected.code })),
+      accept_duplicate: purchase.acceptDup,
+      expected_total: r.expected_total,
+    };
+    let res;
+    try { res = await api("/incoming/purchase", { method: "POST", body }); }
+    catch (e) { res = { error_code: "NETWORK", errors: [e.message + " — işlenip işlenmediğini görmek için önizlemeyi yenileyin."] }; }
+    purchase.busy = false; purchase.confirming = false;
+    purchase.outcome = res;
+    if (res.wolvox && !res.error_code) loadIncoming();   // listede "Alışa işlendi" görünsün
+    await loadPurchase(false);
+  }
+
+  function purchaseOutcome(res) {
+    const box = el("div", { class: "gp-outcome" });
+    if (res.error_code) {
+      alerts(box, res.errors && res.errors.length ? res.errors : ["İşlenemedi (" + res.error_code + ")."], "alert-error");
+      return box;
+    }
+    if (res.dry_run) { alerts(box, ["DRY_RUN: WOLVOX'a yazılmadı (sunucu prova modunda)."], "alert-warn"); return box; }
+    const w = res.wolvox || {};
+    const v = res.verification;
+    box.append(el("div", { class: "alert alert-ok" }, el("div", {},
+      el("strong", { text: (res.replayed ? "Bu e-fatura daha önce işlendi: " : "WOLVOX'a yazıldı: ") + "alış faturası " + (w.invoice_no || "") }),
+      w.invoice_id ? el("span", { text: "WOLVOX kayıt no " + w.invoice_id + (v ? (v.clean ? " · yazılanlar planla birebir" : " · doğrulama farkı var, kontrol edin") : "") }) : null)));
+    alerts(box, (res.warnings || []).filter((x) => !/zaten alış/.test(x)), "alert-warn");
+    if (v && v.error) alerts(box, ["Yazım sonrası doğrulama okunamadı: " + v.error], "alert-warn");
+    return box;
+  }
+
+  function stockCell(l) {
+    const flags = l.flags.filter((f) => f !== "Stok seçilmedi");
+    const flagBox = flags.length ? el("div", { class: "flags" }, flags.map((f) => badge(f, "badge-warn"))) : null;
+    if (l.selected && !purchase.editing[l.no]) {
+      const [label, cls] = LINE_SOURCE[l.source] || [l.source, "badge-info"];
+      return [el("strong", { text: l.selected.name }), el("small", { text: [l.selected.code, l.selected.unit].filter(Boolean).join(" · ") }),
+        el("div", { class: "flags" }, badge(label, cls), el("button", { class: "btn-link", type: "button", text: "Değiştir",
+          onclick: () => { purchase.editing[l.no] = true; renderPurchase(false); } })),
+        flagBox];
+    }
+    const results = el("div", { class: "results" });
+    const show = (list) => {
+      clear(results);
+      if (!list.length) { results.append(empty("Sonuç yok.")); return; }
+      const hint = suggestHint(list);
+      if (hint) results.append(hint);
+      results.append(...list.map((s) => stockResult(s, () => pickStock(l.no, s.code))));
+    };
+    if (l.candidates.length) show(l.candidates);
+    const input = el("input", { type: "search", placeholder: "WOLVOX'ta ürün ara", autocomplete: "off", "aria-label": "Ürün ara",
+      oninput: debounce(async (e) => {
+        if (e.target.value.trim().length < 2) return;
+        show(await api("/stocks?q=" + encodeURIComponent(e.target.value)).catch(() => []));
+      }, 250) });
+    return el("div", { class: "chooser" },
+      el("strong", { class: "error-text", text: l.selected ? "Başka stok seçin" : "Stok seçin" }), flagBox, input, results,
+      el("div", { class: "flags" },
+        el("button", { class: "btn-link", type: "button", text: "Yeni stok kartı aç",
+          onclick: () => prefillCard("#stok-ekle", { "sc-name": l.name, "sc-vat": l.vat_percent }) }),
+        l.selected ? el("button", { class: "btn-link", type: "button", text: "Vazgeç",
+          onclick: () => { purchase.editing[l.no] = false; renderPurchase(false); } }) : null));
+  }
+
+  // ---------- Rapor (#rapor): satış/alış faturaları + Zirve Excel dökümü (salt okunur) ----------
+  const reportKind = () => { const b = document.querySelector("#r-kind button.active"); return b ? b.dataset.v : ""; };
+  const reportQuery = () => "from=" + encodeURIComponent($("r-from").value) + "&to=" + encodeURIComponent($("r-to").value) +
+    (reportKind() ? "&kind=" + reportKind() : "");
+
+  function setReportRange(kind) {
+    const [f, t] = presetRange(kind);
+    $("r-from").value = isoDate(f); $("r-to").value = isoDate(t);
+    markReportPreset();
+    loadReport();
+  }
+
+  function markReportPreset() {
+    for (const b of document.querySelectorAll("#r-presets button")) {
+      const [f, t] = presetRange(b.dataset.range);
+      b.classList.toggle("active", $("r-from").value === isoDate(f) && $("r-to").value === isoDate(t));
+    }
+  }
+
+  function reportRangeError() {
+    const from = $("r-from").value, to = $("r-to").value;
+    if (!from || !to) return "Başlangıç ve bitiş tarihini seçin.";
+    if (from > to) return "Başlangıç tarihi bitiş tarihinden sonra olamaz.";
+    return null;
+  }
+
+  let reportSeq = 0;
+  async function loadReport() {
+    $("r-error").textContent = "";
+    const err = reportRangeError();
+    if (err) { $("r-error").textContent = err; return; }
+    const seq = ++reportSeq;
+    const list = clear($("r-list")), head = clear($("r-summary")), warn = clear($("r-warnings")), cards = clear($("r-cards")), vat = clear($("r-vat"));
+    list.append(el("div", { class: "row muted" }, el("span", { class: "spinner" }), "Faturalar WOLVOX'tan okunuyor…"));
+    let r;
+    try { r = await api("/reports/invoices?" + reportQuery()); }
+    catch (e) { if (seq === reportSeq) { clear(list); alerts(warn, [e.message], "alert-error"); } return; }
+    if (seq !== reportSeq) return;
+    clear(list);
+    if (r.error_code) { alerts(warn, r.errors, "alert-error"); return; }
+    alerts(warn, r.warnings, "alert-warn");
+    head.append(el("div", {},
+      el("h2", { text: r.count + " fatura" }),
+      el("span", { class: "muted", text: shortDate(r.from) + " – " + shortDate(r.to) + " · fatura tarihine göre · tutarlar TL" +
+        (r.cancelled ? " · " + r.cancelled + " iptal (toplama ve Excel'e girmez)" : "") })));
+
+    // Özet kartları: giden (satış, alıştan iade) / gelen (alış, satıştan iade)
+    for (const s of r.summary) cards.append(el("div", { class: "r-card " + (s.direction === "GIDEN" ? "out" : "in") },
+      el("small", { text: (s.direction === "GIDEN" ? "Giden · " : "Gelen · ") + s.label }),
+      el("strong", { text: TL(s.total) }),
+      el("span", { class: "muted", text: s.count + " fatura · Matrah " + TL(s.net) + " · KDV " + TL(s.vat) +
+        (s.withholding ? " · Tevkifat " + TL(s.withholding) : "") })));
+    if (!r.summary.length) cards.append(el("div", { class: "list-empty", text: "Bu aralıkta fatura yok." }));
+
+    // KDV oranı dökümü (beyanname kontrolü)
+    if (r.summary.length) {
+      const cols = [["%0 matrah", "base0"], ["%1 matrah", "base1"], ["%1 KDV", "vat1"], ["%10 matrah", "base10"], ["%10 KDV", "vat10"],
+        ["%20 matrah", "base20"], ["%20 KDV", "vat20"], ["Diğer matrah", "base_other"], ["Diğer KDV", "vat_other"]]
+        .filter(([, k]) => r.summary.some((s) => s.vat_by_rate[k]));
+      vat.append(el("div", { class: "table-wrap r-vat" }, el("table", { class: "table" },
+        el("thead", {}, el("tr", {}, el("th", { text: "KDV dökümü" }), cols.map(([t]) => el("th", { class: "num", text: t })))),
+        el("tbody", {}, r.summary.map((s) => el("tr", {},
+          el("td", { text: (s.direction === "GIDEN" ? "Giden · " : "Gelen · ") + s.label }),
+          cols.map(([, k]) => el("td", { class: "num", text: money.format(s.vat_by_rate[k]) }))))))));
+    }
+
+    if (!r.rows.length) return;
+    list.append(el("div", { class: "table-wrap" }, el("table", { class: "table inv-table r-table" },
+      el("thead", {}, el("tr", {},
+        el("th", { text: "Tarih" }), el("th", { text: "Fatura no" }), el("th", { text: "Cari" }),
+        el("th", { class: "num", text: "Tutar" }), el("th", { text: "Kaynak" }))),
+      el("tbody", {}, r.rows.map((x) => el("tr", { class: x.cancelled ? "deleted" : null },
+        el("td", { class: "date" }, el("strong", { text: shortDate(x.date) }), el("small", { text: x.type_label })),
+        el("td", { class: "no" }, el("strong", { text: x.invoice_no || "-" }),
+          el("small", { text: [x.document_kind, x.e_invoice_state].filter(Boolean).join(" · ") })),
+        el("td", { class: "cust" }, el("strong", { text: x.customer_name || x.customer_code || "-" }),
+          el("small", { text: [x.tax_id, x.customer_code].filter(Boolean).join(" · ") }),
+          x.note ? el("small", { class: "r-note", text: x.note }) : null),
+        el("td", { class: "num amount" }, el("strong", { text: TL(x.total) }),
+          el("small", { text: "Matrah " + money.format(x.net) + " · KDV " + money.format(x.vat) }),
+          x.total_fx ? el("small", { text: money.format(x.total_fx) + " " + x.currency + (x.rate ? " · kur " + rate4.format(x.rate) : "") }) : null),
+        el("td", { class: "status" },
+          badge(x.source, x.source === "WOLVOX" ? "" : "badge-info"),
+          x.cancelled ? el("div", { class: "processed" }, badge("İptal", "badge-danger")) : null)))))));
+  }
+
+  async function downloadZirve(btn) {
+    $("r-error").textContent = "";
+    const err = reportRangeError();
+    if (err) { $("r-error").textContent = err; return; }
+    const text = btn.querySelector("span"), old = text.textContent;
+    btn.disabled = true; text.textContent = "Hazırlanıyor…";
+    try {
+      const r = await fetch(apiUrl("/reports/invoices/zirve?" + reportQuery()), { credentials: "same-origin", headers: withCompany({}) });
+      if (r.status === 401) { location.replace(CFG.login); return; }
+      if (!r.ok || !(r.headers.get("content-type") || "").includes("spreadsheet")) {
+        const j = await r.json().catch(() => ({}));
+        throw new Error((j.errors && j.errors[0]) || "Excel alınamadı (" + r.status + ").");
+      }
+      const m = /filename="?([^";]+)"?/i.exec(r.headers.get("content-disposition") || "");
+      saveBlob(new Blob([await r.arrayBuffer()], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }),
+        m ? m[1] : "zirve-fatura.xlsx");
+    } catch (e) { $("r-error").textContent = e.message; }
+    finally { btn.disabled = false; text.textContent = old; }
+  }
+
+  // ---------- Cari ekle / Stok ekle (#cari-ekle, #stok-ekle) ----------
+  // Önce "Kontrol et" (salt okunur: doğrulama, mükerrer VKN/barkod/ad, e-belge türü, sıradaki kod), sonra "Kaydet".
+  // Kaydet yalnızca kontrol edilen form değişmeden durduğunda açıktır.
+  const cardState = { cc: { key: null, ok: false, busy: false }, sc: { key: null, ok: false, busy: false } };
+  const segValue = (id) => { const b = document.querySelector("#" + id + " button.active"); return b ? b.dataset.v : null; };
+  function segSet(id, v) { for (const b of document.querySelectorAll("#" + id + " button")) b.classList.toggle("active", b.dataset.v === v); }
+  const priceDigits = (cur) => cur === "USD" ? 3 : 4;   // WOLVOX fiyat hassasiyeti ($ 3, TL 4)
+  const curSign = (cur) => cur === "USD" ? " $" : " ₺";
+
+  function customerCardBody() {
+    const v = (id) => $(id).value.trim();
+    return {
+      name: v("cc-name"), tax_number: v("cc-tax"), tax_office: v("cc-office"), address: v("cc-address"),
+      city: v("cc-city"), district: v("cc-district"), phone: v("cc-phone") || null, email: v("cc-email") || null,
+      e_invoice: segValue("cc-einv") || null,
+    };
+  }
+
+  function stockCardBody() {
+    const raw = $("sc-price").value.trim();
+    return {
+      name: $("sc-name").value.trim(), barcode: $("sc-barcode").value.trim() || null, vat_rate: Number($("sc-vat").value),
+      price: raw === "" ? null : parseTr(raw), price_currency: segValue("sc-cur"), price_includes_vat: segValue("sc-vatmode") === "incl",
+      allow_duplicate_name: !!($("sc-dup") && $("sc-dup").checked),
+    };
+  }
+
+  const cardBody = (kind) => kind === "cc" ? customerCardBody() : stockCardBody();
+  /** Kontrol edilen içerik (onay kutusu hariç): değişince Kaydet kapanır. */
+  const cardKey = (kind) => { const b = cardBody(kind); delete b.allow_duplicate_name; return JSON.stringify(b); };
+
+  function renderCardMode() {
+    const me = state.me || {};
+    const text = me.card_write ? null
+      : me.dry_run || !me.write_allowed ? "Prova modu: kontroller çalışır, kart WOLVOX'a yazılmaz."
+      : "WOLVOX'a kart yazımı sunucuda kapalı (WOLVOX_ALLOW_CARD_WRITE). Kontrol edebilirsiniz; kayıt için sunucu yöneticisine başvurun.";
+    for (const id of ["cc-mode", "sc-mode"]) {
+      clear($(id));
+      if (text) $(id).append(el("div", { class: "alert alert-info" }, el("div", {}, text)));
+    }
+    $("cc-save").querySelector("span").textContent = me.card_write ? "Cariyi kaydet" : "Kaydet (prova)";
+    $("sc-save").querySelector("span").textContent = me.card_write ? "Stoku kaydet" : "Kaydet (prova)";
+    const sel = clear($("sc-vat"));
+    for (const r of me.vat_rates || [0, 1, 10, 20]) sel.append(el("option", { value: String(r), text: "%" + r }));
+    sel.value = (me.vat_rates || []).includes(20) ? "20" : sel.options[0] && sel.options[0].value;
+    updatePriceHint();
+    renderScRate();
+  }
+
+  function updateSave(kind) {
+    const s = cardState[kind];
+    const fresh = s.ok && s.key === cardKey(kind);
+    const dupOk = kind !== "sc" || !$("sc-dup") || $("sc-dup").checked;
+    $(kind + "-save").disabled = s.busy || !fresh || !dupOk;
+  }
+
+  /** Form değişti: önceki kontrol geçersiz. */
+  function cardChanged(kind) {
+    const s = cardState[kind];
+    if (s.key !== null && s.key !== cardKey(kind)) {
+      s.ok = false; s.key = null;
+      const box = clear($(kind + "-check"));
+      box.append(el("div", { class: "muted small-note", text: "Form değişti; kaydetmeden önce yeniden kontrol edin." }));
+    }
+    if (kind === "sc") updatePriceHint();
+    updateSave(kind);
+  }
+
+  // ---- stok fiyatı TL ↔ $ (TCMB döviz satış; kullanıcı kararı 2026-10-06) ----
+  const scConv = { rate: null, info: null, last: null };   // last: {tl, usd} son çevirme (kur değişince yeniden hesaplanır)
+
+  async function scLoadRate() {
+    if (scConv.rate > 0) return scConv.rate;
+    try {
+      const r = await api("/rate");
+      scConv.info = r;
+      scConv.rate = (r.tcmb && r.tcmb.sell > 0) ? r.tcmb.sell : null;   // WOLVOX kuru önerilmez (2026-10-07)
+    } catch { scConv.rate = null; }
+    renderScRate();
+    return scConv.rate;
+  }
+
+  function renderScRate() {
+    const usd = segValue("sc-cur") === "USD";
+    $("sc-rate-box").hidden = !usd;
+    if (!usd) return;
+    const input = $("sc-rate");
+    if (document.activeElement !== input) input.value = scConv.rate > 0 ? rate4.format(scConv.rate) : "";
+    const r = scConv.info, tc = r && r.tcmb && r.tcmb.sell > 0 ? r.tcmb : null, ib = r && r.isbank && r.isbank.sell > 0 ? r.isbank : null;
+    $("sc-rate-meta").textContent = tc
+      ? (scConv.rate === tc.sell ? "TCMB döviz satış, " + shortDate(tc.date) + "."
+        : (ib && scConv.rate === ib.sell ? "İş Bankası satış kuru" : "Elle girildi") + " · TCMB döviz satış " + rate4.format(tc.sell) + " (" + shortDate(tc.date) + ").")
+        + " TL fiyatı $'a çevirirken kullanılır; karta $ fiyat yazılır."
+      : !r ? "Kur yükleniyor…"
+      : "TCMB kuru alınamadı; güncel kuru elle girin.";
+    const box = clear($("sc-rate-ib"));
+    if (ib) box.append("İş Bankası satış: ", el("strong", { text: rate4.format(ib.sell) }),
+      " (" + new Date(ib.at).toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" }) + " itibarıyla)",
+      ...(scConv.rate === ib.sell ? [" · kullanılıyor"] : [" · ", el("button", { class: "btn-link", type: "button", text: "İş Bankası kurunu kullan",
+        onclick: () => { $("sc-rate").value = rate4.format(ib.sell); scRateChanged(); } })]));
+    if (tc && scConv.rate !== tc.sell) box.append(" · ", el("button", { class: "btn-link", type: "button", text: "TCMB kurunu kullan",
+      onclick: () => { $("sc-rate").value = rate4.format(tc.sell); scRateChanged(); } }));
+  }
+
+  /** Para birimi değişti: kutudaki fiyat kurla çevrilir (TL → $ 3 hane, $ → TL 2 hane). */
+  async function scSetCurrency(cur) {
+    const prev = segValue("sc-cur");
+    segSet("sc-cur", cur);
+    renderScRate();
+    if (prev === cur) return;
+    const p = parseTr($("sc-price").value);
+    if (cur === "USD") {
+      const rate = await scLoadRate();
+      if (p !== null && p > 0 && rate > 0) {
+        const usd = round(p / rate, 3);
+        scConv.last = { tl: p, usd };
+        $("sc-price").value = num.format(usd);
+      }
+    } else if (p !== null && p > 0 && scConv.rate > 0) {
+      // $'dan TL'ye: az önce TL'den çevrildiyse asıl TL tutara dön
+      $("sc-price").value = num.format(scConv.last && scConv.last.usd === p ? scConv.last.tl : round(p * scConv.rate, 2));
+      scConv.last = null;
+    }
+    cardChanged("sc");
+  }
+
+  function scRateChanged() {
+    const v = parseTr($("sc-rate").value);
+    scConv.rate = v > 0 ? v : null;
+    // Son çevirmeden sonra fiyat elle değişmediyse yeni kurla yeniden çevir
+    const p = parseTr($("sc-price").value);
+    if (scConv.last && scConv.rate > 0 && p === scConv.last.usd) {
+      scConv.last.usd = round(scConv.last.tl / scConv.rate, 3);
+      $("sc-price").value = num.format(scConv.last.usd);
+    }
+    renderScRate();
+    cardChanged("sc");
+  }
+
+  function updatePriceHint() {
+    const raw = $("sc-price").value.trim();
+    const cur = segValue("sc-cur"), incl = segValue("sc-vatmode") === "incl";
+    const hint = $("sc-price-hint");
+    hint.classList.remove("error-text");
+    if (raw === "") { hint.textContent = "Boş bırakılırsa fiyat yazılmaz (fiyat faturada girilir)."; return; }
+    const p = parseTr(raw);
+    if (p === null || p < 0) { hint.textContent = "Fiyat sayı olmalı (ör. 1.250,50)."; hint.classList.add("error-text"); return; }
+    const vat = Number($("sc-vat").value) || 0;
+    const excl = incl ? round(p / (1 + vat / 100), priceDigits(cur)) : p;
+    hint.textContent = (incl ? "WOLVOX'a KDV hariç " : "WOLVOX'a ") + num.format(excl) + curSign(cur) + " yazılır" +
+      (incl ? "" : " · KDV dahil " + num.format(round(p * (1 + vat / 100), 2)) + curSign(cur)) +
+      (cur === "USD" && scConv.rate > 0 ? " · ≈ " + TL(round(p * scConv.rate, 2)) + (incl ? " (KDV dahil)" : " (KDV hariç)") : "") + ".";
+  }
+
+  function cardSummary(kind, r) {
+    const rows = [];
+    const c = r.card || {};
+    if (r.code) rows.push(["Kod", r.written ? r.code : r.code + " (sıradaki; kesin kodu kayıtta WOLVOX verir)"]);
+    if (kind === "cc") {
+      if (r.e_invoice) rows.push(["e-Belge", r.e_invoice + (r.gib_listed ? " · GİB e-Fatura listesinde" : "")]);
+      if (c.tax_office) rows.push(["Vergi dairesi", c.tax_office]);
+      if (c.city) rows.push(["İl / ilçe", c.city + " / " + (c.district || "")]);
+      if (c.phone) rows.push(["Telefon", c.phone]);
+      rows.push(["Döviz takibi", c.currency === "$" ? "Dolar ($)" : "TL"]);
+    } else {
+      rows.push(["Birim", c.unit || "ADET"]);
+      rows.push(["KDV", "%" + c.vat_rate]);
+      rows.push(["Satış fiyatı 1", c.price_excl_vat === null || c.price_excl_vat === undefined ? "Yazılmaz"
+        : num.format(c.price_excl_vat) + curSign(c.price_currency) + " (KDV hariç)"]);
+      if (c.barcode) rows.push(["Barkod", c.barcode]);
+    }
+    return el("dl", { class: "card-summary" }, rows.flatMap(([k, v]) => [el("dt", { text: k }), el("dd", { text: v })]));
+  }
+
+  function renderCardCheck(kind, r) {
+    const box = clear($(kind + "-check"));
+    if (r.error_code) alerts(box, r.errors, "alert-error");
+    else box.append(el("div", { class: "alert alert-ok" }, el("div", {},
+      state.me.card_write ? "Kontrol tamam. Bilgileri gözden geçirip kaydedin." : "Kontrol tamam (prova: kayıt WOLVOX'a yazılmaz).")));
+    box.append(cardSummary(kind, r));
+    alerts(box, r.warnings, "alert-warn");
+    // Aynı adda stok: kullanıcı görüp onaylamadan kaydedilmez
+    const dup = kind === "sc" && ((r.warnings || []).some((w) => w.startsWith("Aynı adda stok")) || r.error_code === "DUPLICATE_NAME");
+    if (dup) {
+      const cb = el("input", { id: "sc-dup", type: "checkbox" });
+      cb.addEventListener("change", () => updateSave("sc"));
+      box.append(el("label", { class: "switch dup-confirm" }, cb, el("span", { text: "Aynı adda stok olduğunu gördüm, yine de ekle" })));
+    }
+  }
+
+  async function checkCard(kind) {
+    const s = cardState[kind];
+    if (kind === "sc" && $("sc-price").value.trim() !== "" && parseTr($("sc-price").value) === null) {
+      renderCardCheck(kind, { error_code: "VALIDATION_ERROR", errors: ["Fiyat sayı olmalı (ör. 1.250,50)."] });
+      return;
+    }
+    const key = cardKey(kind);
+    s.busy = true; updateSave(kind);
+    const box = clear($(kind + "-check"));
+    box.append(el("div", { class: "row muted" }, el("span", { class: "spinner" }), "WOLVOX'ta kontrol ediliyor…"));
+    clear($(kind + "-result"));
+    try {
+      const r = await api(kind === "cc" ? "/cards/customers/preview" : "/cards/stocks/preview", { method: "POST", body: cardBody(kind) });
+      renderCardCheck(kind, r);
+      s.ok = !r.error_code; s.key = key;
+    } catch (e) {
+      clear(box); alerts(box, [e.message], "alert-error");
+      s.ok = false;
+    } finally { s.busy = false; updateSave(kind); }
+  }
+
+  /** Kayıt onayı sayfa içinde (tarayıcının confirm() penceresi gömülü tarayıcılarda görünmeyebilir ve "hayır" sayılır). */
+  function saveCard(kind) {
+    if ($(kind + "-save").disabled) return;
+    if (!state.me.card_write) { doSaveCard(kind); return; }
+    const b = cardBody(kind);
+    const box = clear($(kind + "-result"));
+    const yes = el("button", { class: "btn btn-success", type: "button" }, icon("check"), el("span", { text: "Evet, kaydet" }));
+    const no = el("button", { class: "btn btn-ghost", type: "button", text: "Vazgeç" });
+    yes.addEventListener("click", () => doSaveCard(kind));
+    no.addEventListener("click", () => clear(box));
+    box.append(el("section", { class: "card card-done confirm-card" },
+      el("div", { class: "alert alert-warn" }, el("div", {},
+        el("strong", { text: "\"" + b.name + "\" " + (kind === "cc" ? "cari" : "stok") + " kartı WOLVOX'a kaydedilsin mi?" }),
+        "Kart WOLVOX'ta açılır; kodu WOLVOX verir.")),
+      el("div", { class: "form-actions" }, no, yes)));
+    box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    yes.focus();
+  }
+
+  async function doSaveCard(kind) {
+    const s = cardState[kind];
+    updateSave(kind);
+    if ($(kind + "-save").disabled) { clear($(kind + "-result")); return; }   // onay beklerken form değiştiyse kaydetme
+    const b = cardBody(kind);
+    s.busy = true; updateSave(kind);
+    const out = clear($(kind + "-result"));
+    try {
+      const r = await api(kind === "cc" ? "/cards/customers" : "/cards/stocks", { method: "POST", body: b });
+      if (r.error_code) { renderCardCheck(kind, r); s.ok = false; return; }
+      clear($(kind + "-check"));
+      const title = r.written ? (kind === "cc" ? "Cari kaydedildi: " : "Stok kaydedildi: ") + r.code
+        : "Prova tamam: kart WOLVOX'a yazılmadı";
+      const actions = el("div", { class: "form-actions" });
+      if (r.written) {
+        actions.append(el("button", { class: "btn btn-primary", type: "button", onclick: () => useCard(kind, r.code) },
+          icon("doc"), el("span", { text: kind === "cc" ? "Bu cariye fatura kes" : "Faturaya ekle" })));
+      }
+      actions.append(el("button", { class: "btn btn-ghost", type: "button", onclick: () => resetCard(kind) },
+        icon("plus"), el("span", { text: kind === "cc" ? "Yeni cari" : "Yeni stok" })));
+      out.append(el("section", { class: "card card-done" },
+        el("div", { class: "alert " + (r.written ? "alert-ok" : "alert-info") }, el("div", {}, el("strong", { text: title }), b.name)),
+        cardSummary(kind, r), el("div", { id: kind + "-done-warn" }), actions));
+      alerts($(kind + "-done-warn"), r.warnings, "alert-warn");
+      if (r.verification && r.verification.issues && r.verification.issues.length)
+        alerts($(kind + "-done-warn"), r.verification.issues.map((x) => "Geri okuma farkı: " + x), "alert-warn");
+      if (r.written) { $(kind + "-form").hidden = true; s.ok = false; s.key = null; }
+      out.scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (e) {
+      alerts(out, [e.message], "alert-error");
+    } finally { s.busy = false; updateSave(kind); }
+  }
+
+  /** Yeni açılan kartı sihirbazda kullan: cari seçilir / ürün satırı eklenir. */
+  async function useCard(kind, code) {
+    try {
+      const list = await api((kind === "cc" ? "/customers?q=" : "/stocks?q=") + encodeURIComponent(code));
+      const hit = (list || []).find((x) => x.code === code);
+      if (!hit) throw new Error("Yeni kart aramada henüz görünmüyor; birazdan tekrar deneyin.");
+      if (kind === "cc") pickCustomer(hit);
+      else { state.lines.push(newLine(hit)); state.preview = null; renderAll(); }
+      resetCard(kind);
+      location.hash = "";
+      if (kind === "cc" || state.customer) goto(2);   // stok eklendi ama cari seçilmemişse 1. adımda kalır
+    } catch (e) { alerts($(kind + "-result"), [e.message], "alert-error"); }
+  }
+
+  function resetCard(kind) {
+    const form = $(kind + "-form");
+    form.reset();
+    form.hidden = false;
+    if (kind === "cc") segSet("cc-einv", "");
+    else { segSet("sc-cur", "USD"); segSet("sc-vatmode", "excl"); scConv.last = null; renderCardMode(); }
+    Object.assign(cardState[kind], { key: null, ok: false, busy: false });
+    clear($(kind + "-check")); clear($(kind + "-result"));
+    updateSave(kind);
+    $(kind === "cc" ? "cc-name" : "sc-name").focus();
+  }
+
+  // ---------- görünüm: sihirbaz / Faturalar / Cari ekle / Stok ekle ----------
+  const VIEWS = { "#faturalar": "invoices-view", "#gelen-faturalar": "incoming-view", "#rapor": "report-view", "#cari-ekle": "customer-card-view", "#stok-ekle": "stock-card-view" };
   function route() {
-    const invoices = location.hash === "#faturalar";
-    $("wizard-view").hidden = invoices;
-    $("invoices-view").hidden = !invoices;
-    $("nav-invoices").classList.toggle("active", invoices);
+    const view = VIEWS[location.hash] || "wizard-view";
+    for (const id of ["wizard-view", ...Object.values(VIEWS)]) $(id).hidden = id !== view;
+    $("nav-invoices").classList.toggle("active", view === "invoices-view");
+    $("nav-incoming").classList.toggle("active", view === "incoming-view");
+    $("nav-report").classList.toggle("active", view === "report-view");
+    if (view === "report-view") {
+      if (!$("r-from").value || !$("r-to").value) setReportRange("month");
+      else loadReport();
+    }
+    if (view === "incoming-view") {
+      if (!$("g-from").value || !$("g-to").value) setIncomingRange("30");
+      else loadIncoming();   // her gelişte güncel liste
+      if (purchase.uuid) loadPurchase(false);   // Cari ekle / Stok ekle'den dönünce yeni kart eşlemeye girsin
+    }
+    $("nav-customer").classList.toggle("active", view === "customer-card-view");
+    $("nav-stock").classList.toggle("active", view === "stock-card-view");
+    if (view === "stock-card-view") scLoadRate();   // $ seçili açılır: TL'den çevirme kuru hazır olsun
+    const invoices = view === "invoices-view";
     if (invoices) {
       if (!$("f-from").value || !$("f-to").value) { setRange("30"); }
       else loadInvoices();   // sayfaya her gelişte güncel liste (yeni kesilen fatura görünsün)
@@ -947,21 +1770,47 @@
   $("pdf-dialog-close").addEventListener("click", closePdf);
   window.addEventListener("hashchange", () => { if (state.me) route(); });
   $("inv-filter").addEventListener("submit", (e) => { e.preventDefault(); markPreset(); loadInvoices(); });
+  $("f-wolvox").addEventListener("click", toggleWolvox);
+  $("g-filter").addEventListener("submit", (e) => { e.preventDefault(); markIncomingPreset(); loadIncoming(); });
+  for (const b of document.querySelectorAll("#g-presets button")) b.addEventListener("click", () => setIncomingRange(b.dataset.range));
+  for (const id of ["g-from", "g-to"]) $(id).addEventListener("change", markIncomingPreset);
+  $("gp-close").addEventListener("click", closePurchase);
+  $("r-filter").addEventListener("submit", (e) => { e.preventDefault(); markReportPreset(); loadReport(); });
+  for (const b of document.querySelectorAll("#r-presets button")) b.addEventListener("click", () => setReportRange(b.dataset.range));
+  for (const id of ["r-from", "r-to"]) $(id).addEventListener("change", markReportPreset);
+  for (const b of document.querySelectorAll("#r-kind button")) b.addEventListener("click", () => {
+    for (const o of document.querySelectorAll("#r-kind button")) o.classList.toggle("active", o === b);
+    loadReport();
+  });
+  $("r-zirve").addEventListener("click", (e) => downloadZirve(e.currentTarget));
   for (const b of document.querySelectorAll("#f-presets button")) b.addEventListener("click", () => setRange(b.dataset.range));
   for (const id of ["f-from", "f-to"]) $(id).addEventListener("change", markPreset);
   $("pdf-dialog").addEventListener("close", () => {
     $("pdf-frame").removeAttribute("src");
     if (pdfUrl) { URL.revokeObjectURL(pdfUrl); pdfUrl = null; }
   });
+  for (const kind of ["cc", "sc"]) {
+    $(kind + "-form").addEventListener("input", () => cardChanged(kind));
+    $(kind + "-form").addEventListener("change", () => cardChanged(kind));
+    $(kind + "-form").addEventListener("submit", (e) => { e.preventDefault(); saveCard(kind); });
+    $(kind + "-preview").addEventListener("click", () => checkCard(kind));
+  }
+  for (const id of ["cc-einv", "sc-vatmode"])
+    for (const b of document.querySelectorAll("#" + id + " button"))
+      b.addEventListener("click", () => { segSet(id, b.dataset.v); cardChanged(id.slice(0, 2)); });
+  for (const b of document.querySelectorAll("#sc-cur button")) b.addEventListener("click", () => scSetCurrency(b.dataset.v));
+  $("sc-rate").addEventListener("change", scRateChanged);
   $("logout-btn").addEventListener("click", async () => {
     try { await api("/logout", { method: "POST" }); } finally { location.replace(CFG.login); }
   });
 
   init().catch((e) => {
     if (!e || !e.backend) { location.replace(CFG.login); return; }
+    const backToDefault = () => { try { localStorage.removeItem(COMPANY_KEY); } catch { /* yoksay */ } location.reload(); };
     document.body.append(el("div", { class: "login-card fatal" },
-      el("h1", { text: "Fatura servisine ulaşılamadı" }),
+      el("h1", { text: e.company ? "Şirket kullanılamıyor" : "Fatura servisine ulaşılamadı" }),
       el("p", { class: "alert alert-error", text: e.message }),
-      el("button", { class: "btn btn-primary", type: "button", text: "Tekrar dene", onclick: () => location.reload() })));
+      e.company && companyCode ? el("button", { class: "btn btn-primary", type: "button", text: "Varsayılan şirkete dön", onclick: backToDefault }) : null,
+      el("button", { class: "btn btn-ghost", type: "button", text: "Tekrar dene", onclick: () => location.reload() })));
   });
 })();

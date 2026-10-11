@@ -21,6 +21,13 @@ public static class InvoicePlanBuilder
     /// <summary>FATURA/STOKHR/CARIHR.ACIKLAMA VARCHAR(100) (production şeması); uzun stok adlarında yazım reddedilmesin.</summary>
     public const int DescriptionMaxLength = 100;
 
+    /// <summary>Alış faturası otomatik açıklamasında stok adı başına karakter (AF_OTO_ACIKLAMA_BSL=1; 001 referansları 15513/15510).</summary>
+    public const int PurchaseDescriptionNameLength = 10;
+
+    /// <summary>Satırda görünen ad: istekte <c>items[].description</c> varsa o (fatura satırına elle yazılan ad), yoksa stok kartı adı (FATURAHR.STOK_ADI).</summary>
+    public static string LineName(InvoiceItem item, StockDetails stock) =>
+        string.IsNullOrWhiteSpace(item.Description) ? stock.Name : item.Description.Trim();
+
     public sealed record Input(
         InvoiceRequest Request,
         CalculatedInvoice Calc,
@@ -55,7 +62,8 @@ public static class InvoicePlanBuilder
         var dueDay = rec.Date;
         if (day > rec.Date)
             throw new InvalidOperationException($"Fatura tarihi ({day:yyyy-MM-dd}) kayıt gününden ({rec:yyyy-MM-dd}) sonra olamaz.");
-        if (day < rec.Date)
+        var isPurchase = req.Invoice.Type == "PURCHASE";   // alış faturası (gelen e-faturadan), 001 referansları 15513 / 15660
+        if (day < rec.Date && !isPurchase)
             plan.Warnings.Add($"Fatura {(rec.Date - day).Days} gün geriye tarihli ({day:dd.MM.yyyy}). EDM'de gönderirken son fatura tarihi " +
                 $"en geç {day:dd.MM.yyyy} olan bir seri seçilmeli (ana seride daha ileri tarihli fatura varsa yan seri).");
 
@@ -76,14 +84,33 @@ public static class InvoicePlanBuilder
 
         // ---- generator değerleri ----
         var faturaId = plan.Generator("FATURA_GEN", InvoiceAlias);
-        plan.Generator(counter.GeneratorName, CounterAlias);
-        var faturaNo = new DerivedValue($"'{counter.Prefix}' || LPAD({CounterAlias}, {counter.Digits}, '0'){(counter.Suffix is null ? "" : $" || '{counter.Suffix}'")}",
-            CounterAlias, v => counter.Format(v));
+        PlanValue faturaNo;
+        if (isPurchase)
+        {
+            // Alış: FATURA_NO = tedarikçinin e-fatura numarası (kullanıcı kararı 2026-10-08; 001'de 15371 'KBE…', sayaç 25 değil 3);
+            // AF sayacı (25) tüketilmez, BLSAYACKODU sayacın kimliği.
+            faturaNo = new Literal(req.Invoice.SupplierInvoiceNo?.Trim()
+                ?? throw new InvalidOperationException("Alış faturasında tedarikçinin fatura numarası gerekli."));
+        }
+        else
+        {
+            plan.Generator(counter.GeneratorName, CounterAlias);
+            faturaNo = new DerivedValue($"'{counter.Prefix}' || LPAD({CounterAlias}, {counter.Digits}, '0'){(counter.Suffix is null ? "" : $" || '{counter.Suffix}'")}",
+                CounterAlias, v => counter.Format(v));
+        }
+        if (isPurchase && settings.Purchase is null)
+            throw new InvalidOperationException("Alış faturası ayarları (AYAR.AF_*) okunamadı.");
         var refFatura = new DerivedValue(InvoiceAlias, InvoiceAlias, v => v);
 
         // ACIKLAMA: AYAR.SF_OTO_ACIKLAMA ile stok adlarından; fatura notu ayrı alanda (ACIKLAMA_2, 16030)
-        var description = settings.AutoDescription
-            ? Fit(string.Join(",", req.Items.Take(settings.AutoDescriptionMaxLines).Select(i => stocks[i.StockCode.Trim()].Name)), DescriptionMaxLength)
+        var (autoDesc, autoDescLines) = isPurchase
+            ? (settings.Purchase!.AutoDescription, settings.Purchase.AutoDescriptionMaxLines)   // AYAR.AF_OTO_ACIKLAMA(_ADET)
+            : (settings.AutoDescription, settings.AutoDescriptionMaxLines);
+        // Alışta (AF_OTO_ACIKLAMA_BSL=1) her stok adının ilk 10 karakteri (15513: 2 × 10, 15510: 7 × 10; boşluklar korunur)
+        var shortNames = isPurchase && settings.Purchase!.AutoDescriptionShort;
+        var description = autoDesc
+            ? Fit(string.Join(",", req.Items.Take(autoDescLines).Select(i => LineName(i, stocks[i.StockCode.Trim()]))
+                .Select(n => shortNames && n.Length > PurchaseDescriptionNameLength ? n[..PurchaseDescriptionNameLength] : n)), DescriptionMaxLength)
             : null;
         var note = string.IsNullOrWhiteSpace(req.Invoice.Description) ? null : req.Invoice.Description!.Trim();
 
@@ -94,7 +121,9 @@ public static class InvoicePlanBuilder
         var isReturn = req.Invoice.Type == "PURCHASE_RETURN";
         if (isReturn && req.Invoice.ReturnOf is not { InvoiceNo: not null, InvoiceDate: not null })
             throw new InvalidOperationException("İade faturasında iadeye konu fatura no ve tarihi gerekli.");
-        var faturaDurumu = isReturn ? 6 : 1;
+        var faturaDurumu = isReturn ? 6 : isPurchase ? 5 : 1;
+        if (isPurchase && (eBelge || req.Invoice.Closed))
+            throw new InvalidOperationException("Alış faturası e-belge işaretli ya da kapalı yazılamaz (doğrulanmadı).");
         if (eBelge && calc.Lines.Any(l => l.LineDiscount != Round(l.LineDiscount, calc.Precision) || l.InvoiceDiscount != Round(l.InvoiceDiscount, calc.Precision)))
             throw new InvalidOperationException("e-belge faturada iskonto tutarları hassasiyete yuvarlanmış olmalı (InvoiceCalculator eBelgeRounding).");
         if (eBelge && counter.Type is not ("ESF" or "EASF"))
@@ -128,7 +157,9 @@ public static class InvoicePlanBuilder
             altDvz = eRound ? dv.Sum(d => d!.Gross) : calc.Lines.Sum(l => Dvz4(l.Gross)!.Value);
             iskDvz = eRound ? dv.Sum(d => d!.LineDisc + d.InvDisc) : calc.DiscountTotal / rate.Sell;
             araDvz = altDvz - iskDvz;
-            kdvDvz = eRound ? dv.Sum(d => Round(d!.Vat, settings.CurrencyPrecision)) : calc.Lines.Sum(l => Dvz4(l.Vat)!.Value);
+            kdvDvz = eRound ? dv.Sum(d => Round(d!.Vat, settings.CurrencyPrecision))
+                : isPurchase ? Round(calc.Lines.Sum(l => l.Vat / rate.Sell), settings.CurrencyPrecision)   // alış: Σ sonra yuvarla (15513)
+                : calc.Lines.Sum(l => Dvz4(l.Vat)!.Value);
         }
         var genelDvz = araDvz + kdvDvz;
         var lineDiscountDvz = rate is null ? (decimal?)null : dv.Sum(d => d!.LineDisc);
@@ -137,7 +168,7 @@ public static class InvoicePlanBuilder
         // ---- FATURA ----
         var f = plan.Add("FATURA", InvoiceAlias)
             .Set("BLKODU", faturaId)
-            .Set("FATURA_DURUMU", faturaDurumu)            // 1 satış, 6 alıştan iade
+            .Set("FATURA_DURUMU", faturaDurumu)            // 1 satış, 5 alış, 6 alıştan iade
             .Set("FATURA_TIPI", 1)
             .Set("BLCRKODU", cust.Id)
             .Set("CARIKODU", cust.Code)
@@ -161,12 +192,12 @@ public static class InvoicePlanBuilder
             .Set("KAYDEDEN", user)
             .Set("ACIKLAMA", description)
             .Set("ACIKLAMA_2", note)
-            .Set("KDV_ORANI", settings.DefaultVatRate)
+            .Set("KDV_ORANI", isPurchase ? settings.Purchase!.DefaultVatRate : settings.DefaultVatRate)
             .Set("CARIHRK_ISLE", settings.PostCustomerMovement ? 1 : 0)
             .Set("STOKHRK_ISLE", settings.PostStockMovement ? 1 : 0)
             .Set("DOVIZ_KULLAN", tracking ? 1 : 0)
             .Set("DOVIZ_BIRIMI", tracking ? cust.CurrencySymbol : null)
-            .Set("KPBDVZ_CARI", settings.CustomerCurrencyMode)
+            .Set("KPBDVZ_CARI", isPurchase ? settings.Purchase!.CustomerCurrencyMode : settings.CustomerCurrencyMode)
             .Set("TOPLAM_ALT_KPB", calc.Subtotal)
             .Set("TOPLAM_ISK_KPB", calc.DiscountTotal)
             .Set("TOPLAM_ARA_KPB", calc.NetTotal)
@@ -183,15 +214,20 @@ public static class InvoicePlanBuilder
             .Set("TOPLAM_GENEL_DVZ", genelDvz ?? 0m)
             // e-belge: gönderimi WOLVOX yapar; biz "gönderilecek" durumunda bırakırız
             .Set("EFATURA_DURUM", 1)
-            .Set("EFATURA_TURU", cust.EInvoiceUsage)
-            .Set("EFATURA_TIPI", isReturn ? "IADE" : "SATIS")
-            .Set("EFATURA_SENARYO", Scenario(req, cust))
+            .Set("EFATURA_TURU", isPurchase ? 1 : cust.EInvoiceUsage)
+            .Set("EFATURA_TIPI", isReturn || isPurchase ? "IADE" : "SATIS")   // alışta WOLVOX varsayılanı 'IADE' (2025+ alışların tamamı)
+            .Set("EFATURA_SENARYO", isPurchase ? null : Scenario(req, cust))
             .Set("EFATURA_HBIRIMI_VERGINO", string.IsNullOrWhiteSpace(req.Invoice.SpendingUnitTaxNumber) ? null : req.Invoice.SpendingUnitTaxNumber.Trim())
-            .Set("EFATURA_GONDTIPI", cust.EInvoiceSendType)
+            .Set("EFATURA_GONDTIPI", isPurchase ? null : cust.EInvoiceSendType)
             // EFATURA_HESAP: e-belge para birimi, 1 = TL, 2 = USD (EDM'de USD olan tüm belgelerde 2; 2025+ 337 belge)
             .Set("EFATURA_HESAP", documentCurrency == "USD" ? 2 : 1);
-        if (cust.EInvoiceAccount == 2 && documentCurrency != "USD")
+        if (cust.EInvoiceAccount == 2 && documentCurrency != "USD" && !isPurchase)
             plan.Warnings.Add("Cari kartında e-belge para birimi USD; bu fatura TL belge olarak kesiliyor.");
+        // Şirket ayarları (AYAR.SF/AF_KDV_DURUMU, BONUS_KULLAN): WOLVOX yeni faturaya aynı değeri yazar. 001: 0/0 (yazılmaz; yazım
+        // profili 0 doldurur, 001 davranışı değişmez); 007: 1/1 (2026'da 007 satış faturalarının 100/101'i, referans 14041/14038).
+        var vatStatus = isPurchase ? settings.Purchase!.VatStatus : settings.VatStatus;
+        if (vatStatus != 0) f.Set("KDV_DURUMU", vatStatus);
+        if (settings.UseBonus) f.Set("BONUS_ISLE", 1);
         if (eBelge) f.Set("EFATURA_KULLAN", 1);         // ekrandaki e-Arşiv/e-Fatura kutusu (16039/16040)
         if (eRound) f.Set("YUVARLAMA_KULLAN", 1);
 
@@ -227,7 +263,7 @@ public static class InvoicePlanBuilder
                 .Set("SIRA_NO", l.LineNo)
                 .Set("BLSTKODU", st.Id)
                 .Set("STOKKODU", st.Code)
-                .Set("STOK_ADI", st.Name)
+                .Set("STOK_ADI", LineName(item, st))
                 .Set("BIRIMI", unit)
                 .Set("BIRIMI_2", unit)
                 .Set("BIRIM_CARPANI", 1m)
@@ -246,7 +282,7 @@ public static class InvoicePlanBuilder
                 .Set("KPB_TOPLAM_TUTAR", l.Net)
                 .Set("KPB_KDVLI_TUTAR", l.Total)
                 .Set("ISK_SNTUTAR_PRM", l.Net)
-                .Set("KPBDVZ", 1);
+                .Set("KPBDVZ", item.UnitPriceFx is null ? 1 : (int?)null);   // alışta fiyat dövizden girildiyse 0 (15660)
 
             // Hareket iskontosu 1: faturada herhangi bir satırda varsa tüm satırlara ISK_SNTUTAR_1 yazılıyor (16029)
             if (lineDiscountTotal != 0)
@@ -338,10 +374,11 @@ public static class InvoicePlanBuilder
                     .Set("BIRIM_2", st.Unit ?? item.Unit)
                     .Set("KPB_FIYATI", netUnit)
                     .Set("KPB_TUTARI", l.Net)
-                    .Set("KPB_CMIK", l.Quantity)       // çıkış miktarı (TUTAR_TURU boş = çıkış)
-                    .Set("KPB_CTUT", l.Net)
+                    .Set(isPurchase ? "KPB_GMIK" : "KPB_CMIK", l.Quantity)   // alış: giriş (TUTAR_TURU 1); satış: çıkış (boş)
+                    .Set(isPurchase ? "KPB_GTUT" : "KPB_CTUT", l.Net)
+                    .Set("TUTAR_TURU", isPurchase ? 1 : (int?)null)
                     .Set("MALIYETE_EKLE", 1)
-                    .Set("KPBDVZ", 1);
+                    .Set("KPBDVZ", item.UnitPriceFx is null ? 1 : (int?)null);
                 if (isReturn) sh.Set("IADE", 1);
                 if (rate is not null)
                 {
@@ -370,15 +407,16 @@ public static class InvoicePlanBuilder
                 .Set("ACIKLAMA", description)
                 .Set("ISLEM_TURU", 9)
                 .Set("FATURA_DURUMU", faturaDurumu)
-                .Set("KPB_BTUT", calc.GrandTotal)
-                .Set("KPBDVZ", 1);
+                .Set(isPurchase ? "KPB_ATUT" : "KPB_BTUT", calc.GrandTotal)   // alış: tedarikçiye alacak (15513)
+                .Set("KPBDVZ", isPurchase ? (int?)null : 1)                    // alışta yazılmıyor (15513)
+                .Set("MUH_DURUM", isPurchase ? 1 : (int?)null);                // alışta 1 (15513)
             if (rate is not null)
             {
                 ch.Set("DOVIZ_KULLAN", 1)
                   .Set("DOVIZ_BIRIMI", rate.Symbol)
                   .Set("DOVIZ_ALIS", rate.Buy)
                   .Set("DOVIZ_SATIS", rate.Sell)
-                  .Set("DVZ_BTUT", genelDvz);
+                  .Set(isPurchase ? "DVZ_ATUT" : "DVZ_BTUT", genelDvz);
             }
         }
 

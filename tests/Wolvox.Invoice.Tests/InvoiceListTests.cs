@@ -55,6 +55,32 @@ public class InvoiceListTests
         Assert.Equal((expId, expUuid), Wolvox.Invoice.Api.Web.WebInvoiceService.PdfKey(Rec(), st));
     }
 
+    [Theory]
+    [InlineData("0532 123 45 67", "905321234567")]
+    [InlineData("532-123-4567", "905321234567")]
+    [InlineData("+90 (532) 123 45 67", "905321234567")]
+    [InlineData("0090 532 123 45 67", "905321234567")]
+    [InlineData("+49 151 23456789", "4915123456789")]
+    [InlineData("0532 123 45", null)]
+    [InlineData("90532123456", null)]
+    public void WhatsappNumarasi_PhpIleAyniBicim(string raw, string? expected) =>
+        Assert.Equal(expected, WebUserStore.NormalizePhone(raw));
+
+    [Fact]
+    public void WhatsappNumarasi_SaklanirMaskelenirKaldirilir()
+    {
+        using var users = WebUserStore.OpenInMemory();
+        users.Create("kasa", null, "Uzun-ve-guclu-sifre-42", null);
+        var stamp = users.Find("kasa")!.SecurityStamp;
+        users.SetWhatsappPhone("kasa", "0532 123 45 67");
+        Assert.Equal("905321234567", users.WhatsappPhone("kasa"));
+        Assert.NotEqual(stamp, users.Find("kasa")!.SecurityStamp);   // açık oturumlar düşer
+        Assert.Equal("+90 *** *** ** 67", WebUserStore.MaskPhone("905321234567"));
+        Assert.Throws<ArgumentException>(() => users.SetWhatsappPhone("kasa", "123"));
+        users.SetWhatsappPhone("kasa", null);
+        Assert.Null(users.WhatsappPhone("kasa"));
+    }
+
     [Fact]
     public void KesenKullanici_SonBasariliDenetimSatiri()
     {
@@ -69,5 +95,100 @@ public class InvoiceListTests
         Assert.Single(map);
         Assert.Equal("ali", map["WEB-a"].Username);
         Assert.Equal(nameof(InvoiceStatus.Completed), map["WEB-a"].Result);
+    }
+}
+
+/// <summary>Faturalar sayfası "WOLVOX'tan gönderilenler": WOLVOX kaydı → liste satırı, kimlik ve PDF anahtarı.</summary>
+public class WolvoxSentInvoiceListTests
+{
+    private static Wolvox.Invoice.Adapters.Wolvox.Write.WolvoxWriteContextReader.SentInvoice Sent(
+        string? guid = "{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}", string? eNo = "PBE2026000000440", int? account = 1, bool cancelled = false) =>
+        new(16050, "PBE2026000000440", new DateTime(2026, 10, 6, 14, 5, 0), "CR00413", "ÖRNEK A.Ş.", 1180.50m, 24.0m, account,
+            guid, eNo, new DateTime(2026, 10, 6, 14, 7, 30), "emrullahyz", 1, cancelled);
+
+    [Fact]
+    public void FromWolvox_SatirAlanlari()
+    {
+        var x = Wolvox.Invoice.Api.Web.WebInvoiceService.FromWolvox(Sent());
+        Assert.Equal("WX-16050", x.ExternalId);
+        Assert.Equal(new DateOnly(2026, 10, 6), x.InvoiceDate);
+        Assert.Equal(new DateTime(2026, 10, 6, 14, 7, 30), x.CutAt.DateTime);   // gönderim anı
+        Assert.Equal("emrullahyz", x.Username);
+        Assert.Equal(("CR00413", "ÖRNEK A.Ş."), (x.CustomerCode, x.CustomerName));
+        Assert.Equal(1180.50m, x.Total);
+        Assert.Equal("TRY", x.DocumentCurrency);
+        Assert.Null(x.TotalUsd);
+        Assert.Equal("PBE2026000000440", x.InvoiceNo);
+        Assert.True(x.HasPdf);
+        Assert.Equal(2, x.WolvoxEInvoiceStatus);
+        Assert.Equal("WOLVOX", x.Source);
+        Assert.False(x.Cancelled);
+    }
+
+    [Fact]
+    public void FromWolvox_UsdBelge_DolarToplami()
+    {
+        var x = Wolvox.Invoice.Api.Web.WebInvoiceService.FromWolvox(Sent(account: 2));
+        Assert.Equal("USD", x.DocumentCurrency);
+        Assert.Equal(24.0m, x.TotalUsd);
+    }
+
+    [Fact]
+    public void FromWolvox_GuidVeGibNoYoksaPdfYok()
+    {
+        // FATURA_NO da GİB biçiminde değilse (iç no) EDM'de aranacak anahtar kalmaz
+        var w = Sent(guid: null, eNo: null) with { InvoiceNo = "008712" };
+        Assert.False(Wolvox.Invoice.Api.Web.WebInvoiceService.FromWolvox(w).HasPdf);
+    }
+
+    [Theory]
+    [InlineData("WX-16050", 16050L)]
+    [InlineData("WX-0", null)]
+    [InlineData("WX-", null)]
+    [InlineData("WX-12a", null)]
+    [InlineData("WX--5", null)]
+    [InlineData("WX-1234567890123", null)]   // 13 hane: sınır dışı
+    [InlineData("WEB-16050", null)]
+    public void WolvoxListId(string id, long? expected) =>
+        Assert.Equal(expected, Wolvox.Invoice.Api.Web.WebInvoiceService.WolvoxListId(id));
+}
+
+/// <summary>Gelen Faturalar: EDM başlığı → liste satırı (yalnızca başlık okunur).</summary>
+public class IncomingInvoiceTests
+{
+    private static Wolvox.Invoice.Edm.Generated.INVOICE Inv(string? uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", string? response = null) => new()
+    {
+        ID = "ABC2026000000123",
+        UUID = uuid,
+        HEADER = new Wolvox.Invoice.Edm.Generated.INVOICEHEADER
+        {
+            SENDER = "1234567890", SUPPLIER = "TEDARİKÇİ A.Ş.",
+            ISSUE_DATE = new DateTime(2026, 10, 7), CDATE = new DateTime(2026, 10, 7, 16, 20, 0),
+            PAYABLE_AMOUNT = new Wolvox.Invoice.Edm.Generated.AmountType { Value = 2400.50m, currencyID = Wolvox.Invoice.Edm.Generated.CurrencyCodeContentType.TRY },
+            PROFILEID = "TICARIFATURA", INVOICE_TYPE = "SATIS", RESPONSE_CODE = response,
+            STATUS = "RECEIVE - SUCCEED", STATUS_DESCRIPTION = "",
+        },
+    };
+
+    [Fact]
+    public void Baslik_Alanlari()
+    {
+        var x = Wolvox.Invoice.Api.Web.WebInvoiceService.IncomingDto(Inv());
+        Assert.Equal("ABC2026000000123", x.InvoiceNo);
+        Assert.Equal(new DateOnly(2026, 10, 7), x.IssueDate);
+        Assert.Equal(("1234567890", "TEDARİKÇİ A.Ş."), (x.SenderTaxId, x.SenderName));
+        Assert.Equal((2400.50m, "TRY"), (x.Amount, x.Currency));
+        Assert.Equal(("TICARIFATURA", "SATIS"), (x.Profile, x.InvoiceType));
+        Assert.Null(x.Response);                        // ticari: yanıt bekliyor
+        Assert.Equal("RECEIVE - SUCCEED", x.Status);    // açıklama boşsa durum kodu
+        Assert.True(x.HasPdf);
+    }
+
+    [Fact]
+    public void UuidYoksaPdfYok_YanitVarsaTasinir()
+    {
+        var x = Wolvox.Invoice.Api.Web.WebInvoiceService.IncomingDto(Inv(uuid: null, response: "ACCEPT"));
+        Assert.False(x.HasPdf);
+        Assert.Equal("ACCEPT", x.Response);
     }
 }

@@ -35,11 +35,111 @@ public sealed class WolvoxWriteContextReader(WolvoxReadOnlyDb db)
         return map;
     }
 
+    /// <summary>WOLVOX'ta numarası verilen alış faturası (Gelen Faturalar listesinde "WOLVOX'ta var"): BLKODU, numara, cari VKN/TCKN.</summary>
+    public sealed record PurchaseByNumber(long Id, string InvoiceNo, string? TaxNumber, string? TcNumber);
+
+    /// <summary>
+    /// Silinmemiş alış faturaları (FATURA_DURUMU 5) içinde FATURA_NO'su verilen numaralardan biri olanlar. Elle yapıştırılan numaranın
+    /// başındaki/sonundaki sekme ve boşluk yok sayılır (15475: numara sekmeyle başlıyor). Cari VKN/TCKN eşleşmesi çağıranda.
+    /// </summary>
+    public async Task<List<PurchaseByNumber>> ReadPurchasesByNumbersAsync(IReadOnlyCollection<string> numbers, CancellationToken ct = default)
+    {
+        var list = new List<PurchaseByNumber>();
+        foreach (var chunk in numbers.Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n.Trim()).Distinct().Chunk(200))
+        {
+            var names = chunk.Select((_, i) => "@n" + i).ToArray();
+            await db.QueryAsync($"""
+                SELECT F.BLKODU, TRIM(REPLACE(F.FATURA_NO, ASCII_CHAR(9), '')), C.VERGI_NO, C.TC_KIMLIK_NO
+                FROM FATURA F LEFT JOIN CARI C ON C.BLKODU = F.BLCRKODU
+                WHERE F.FATURA_DURUMU = 5 AND COALESCE(F.SILINDI, 0) = 0
+                  AND TRIM(REPLACE(F.FATURA_NO, ASCII_CHAR(9), '')) IN ({string.Join(", ", names)})
+                """, p => { for (var i = 0; i < chunk.Length; i++) p.Add(names[i], chunk[i]); }, async r =>
+            {
+                while (await r.ReadAsync(ct))
+                    list.Add(new PurchaseByNumber(r.GetInt64(0), GetString(r, 1)?.Trim() ?? "", NullIfEmpty(GetString(r, 2)?.Trim()), NullIfEmpty(GetString(r, 3)?.Trim())));
+                return 0;
+            }, ct);
+        }
+        return list;
+    }
+
+    /// <summary>WOLVOX'taki bir alış faturası (FATURA_DURUMU 5), gelen e-faturanın mükerrer kontrolü için.</summary>
+    public sealed record PurchaseInvoice(long Id, string? InvoiceNo, DateTime Date, long? CustomerId, decimal TotalTl, decimal? TotalFx,
+        string? EInvoiceGuid, bool Cancelled);
+
+    /// <summary>
+    /// Gelen e-faturanın WOLVOX'ta zaten girilmiş olabileceği alış faturaları (silinmemiş, FATURA_DURUMU 5): aynı numara
+    /// (FATURA_NO = tedarikçinin e-fatura no'su), aynı ETTN (EFATURA_GUID; WOLVOX'un kendi gelen fatura aktarımı) ya da aynı cari +
+    /// aynı gün (16013: KBE…1056 WOLVOX'a AF numarasıyla tek özet satır girilmiş). Karar çağıranda (engel / uyarı).
+    /// </summary>
+    public Task<List<PurchaseInvoice>> ReadPurchaseCandidatesAsync(string supplierInvoiceNo, Guid? uuid, long supplierId, DateOnly date,
+        CancellationToken ct = default) =>
+        db.QueryAsync("""
+            SELECT FIRST 50 BLKODU, FATURA_NO, TARIHI, BLCRKODU, TOPLAM_GENEL_KPB, TOPLAM_GENEL_DVZ, EFATURA_GUID, IPTAL
+            FROM FATURA
+            WHERE FATURA_DURUMU = 5 AND COALESCE(SILINDI, 0) = 0
+              AND (FATURA_NO = @no OR EFATURA_GUID IN (@u1, @u2, @u3)
+                   OR (BLCRKODU = @c AND TARIHI >= @d0 AND TARIHI < @d1))
+            ORDER BY BLKODU DESC
+            """, p =>
+        {
+            var u = uuid?.ToString().ToUpperInvariant() ?? "-";
+            p.Add("@no", supplierInvoiceNo.Trim());
+            p.Add("@u1", u);
+            p.Add("@u2", u.ToLowerInvariant());
+            p.Add("@u3", "{" + u + "}");
+            p.Add("@c", supplierId);
+            p.Add("@d0", date.ToDateTime(TimeOnly.MinValue));
+            p.Add("@d1", date.AddDays(1).ToDateTime(TimeOnly.MinValue));
+        }, async r =>
+        {
+            var list = new List<PurchaseInvoice>();
+            while (await r.ReadAsync(ct))
+                list.Add(new PurchaseInvoice(
+                    r.GetInt64(0), GetString(r, 1)?.Trim(), r.GetDateTime(2), r.IsDBNull(3) ? null : Convert.ToInt64(r.GetValue(3)),
+                    Math.Round(GetDecimalFromDouble(r, 4) ?? 0, 2, MidpointRounding.AwayFromZero),
+                    GetDecimalFromDouble(r, 5) is { } fx ? Math.Round(fx, 2, MidpointRounding.AwayFromZero) : null,
+                    NullIfEmpty(GetString(r, 6)?.Trim()), (GetInt(r, 7) ?? 0) == 1));
+            return list;
+        }, ct);
+
+    /// <summary>WOLVOX'tan EDM'ye gönderilmiş (EFATURA_DURUM 2) bir fatura: Faturalar sayfasında "WOLVOX'tan gönderilenler".</summary>
+    public sealed record SentInvoice(
+        long Id, string? InvoiceNo, DateTime Date, string? CustomerCode, string? CustomerName,
+        decimal TotalTl, decimal? TotalUsd, int? EInvoiceAccount, string? EInvoiceGuid, string? EInvoiceNo,
+        DateTime? SentAt, string? RecordedBy, int? InvoiceKind, bool Cancelled);
+
+    /// <summary>
+    /// Fatura tarihi [from, to] aralığında WOLVOX'tan e-belgesi gönderilmiş, silinmemiş faturalar (yeniden eskiye, en fazla
+    /// <paramref name="max"/>). FATURA.TARIHI indeksli (FT_TARIHI). Tutar TOPLAM_GENEL_KPB (TL, KDV dahil).
+    /// </summary>
+    public Task<List<SentInvoice>> ReadSentEInvoicesAsync(DateOnly from, DateOnly to, int max, CancellationToken ct = default) =>
+        db.QueryAsync($"""
+            SELECT FIRST {Math.Clamp(max, 1, 5000)} BLKODU, FATURA_NO, TARIHI, CARIKODU,
+                   COALESCE(NULLIF(TRIM(TICARI_UNVANI), ''), TRIM(ADI_SOYADI)), TOPLAM_GENEL_KPB, TOPLAM_GENEL_DVZ, EFATURA_HESAP,
+                   EFATURA_GUID, EFATURA_FATURANO, EFATURA_GOND_TARIHI, KAYDEDEN, FATURA_DURUMU, IPTAL
+            FROM FATURA
+            WHERE TARIHI >= @f AND TARIHI < @t AND EFATURA_DURUM = 2 AND COALESCE(SILINDI, 0) = 0
+            ORDER BY TARIHI DESC, BLKODU DESC
+            """, p => { p.Add("@f", from.ToDateTime(TimeOnly.MinValue)); p.Add("@t", to.AddDays(1).ToDateTime(TimeOnly.MinValue)); }, async r =>
+        {
+            var list = new List<SentInvoice>();
+            while (await r.ReadAsync(ct))
+                list.Add(new SentInvoice(
+                    r.GetInt64(0), GetString(r, 1)?.Trim(), r.GetDateTime(2), GetString(r, 3)?.Trim(), NullIfEmpty(GetString(r, 4)?.Trim()),
+                    Math.Round(GetDecimalFromDouble(r, 5) ?? 0, 2, MidpointRounding.AwayFromZero),
+                    GetDecimalFromDouble(r, 6) is { } u ? Math.Round(u, 2, MidpointRounding.AwayFromZero) : null,
+                    GetInt(r, 7), NullIfEmpty(GetString(r, 8)?.Trim()), NullIfEmpty(GetString(r, 9)?.Trim()),
+                    r.IsDBNull(10) ? null : r.GetDateTime(10), NullIfEmpty(GetString(r, 11)?.Trim()), GetInt(r, 12), (GetInt(r, 13) ?? 0) == 1));
+            return list;
+        }, ct);
+
     public async Task<WolvoxSettings> ReadSettingsAsync(CancellationToken ct = default)
     {
         var s = await db.QueryAsync("""
             SELECT FIRST 1 SF_KDV_ORANI, DEPO_ADI, FT_CARIHRK_ISLE, FT_STOKHRK_ISLE, SF_KPBDVZ_CR,
-                   SF_OTO_ACIKLAMA, SF_OTO_ACIKLAMA_ADET, PARA_HASSASIYETI, DOVIZ_HASSASIYET, STOK_FIYAT_HASSASIYETI
+                   SF_OTO_ACIKLAMA, SF_OTO_ACIKLAMA_ADET, PARA_HASSASIYETI, DOVIZ_HASSASIYET, STOK_FIYAT_HASSASIYETI,
+                   SF_KDV_DURUMU, BONUS_KULLAN
             FROM AYAR
             """, null, async r =>
         {
@@ -54,11 +154,18 @@ public sealed class WolvoxWriteContextReader(WolvoxReadOnlyDb db)
                 GetInt(r, 6) ?? 10,
                 GetInt(r, 7) ?? 2,
                 GetInt(r, 8) ?? 4,
-                GetInt(r, 9) ?? 3);
+                GetInt(r, 9) ?? 3,
+                VatStatus: GetInt(r, 10) ?? 0,
+                UseBonus: (GetInt(r, 11) ?? 0) == 1);
         }, ct);
         var rounding = await db.QueryAsync("SELECT FIRST 1 FATURA_HAREKET_FIYAT_YUVARLA FROM EFATURA_AYAR", null,
             async r => await r.ReadAsync(ct) && (GetInt(r, 0) ?? 0) == 1, ct);
-        return s with { EBelgePriceRounding = rounding };
+        var purchase = await db.QueryAsync("SELECT FIRST 1 AF_KDV_ORANI, AF_OTO_ACIKLAMA, AF_OTO_ACIKLAMA_ADET, AF_KPBDVZ_CR, AF_OTO_ACIKLAMA_BSL, AF_KDV_DURUMU FROM AYAR", null,
+            async r => await r.ReadAsync(ct)
+                ? new PurchaseSettings(GetDecimalFromDouble(r, 0) ?? 20m, (GetInt(r, 1) ?? 0) == 1, GetInt(r, 2) ?? 10, GetInt(r, 3) ?? 0, (GetInt(r, 4) ?? 0) == 1,
+                    GetInt(r, 5) ?? 0)
+                : null, ct);
+        return s with { EBelgePriceRounding = rounding, Purchase = purchase };
     }
 
     public Task<InvoiceCounter> ReadCounterAsync(long counterId, CancellationToken ct = default) =>

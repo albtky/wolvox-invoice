@@ -3,10 +3,15 @@ declare(strict_types=1);
 
 /*
  * Tarayıcının çağırdığı uçlar (api.php?r=/...). Sözleşme .NET web arayüzünün /web/api uçlarıyla aynı; aynı app.js kullanır.
- *   Yerel (PHP):  GET /csrf · POST /login · POST /logout · GET /me (kullanıcı + geçidin çalışma ayarları)
+ *   Yerel (PHP):  GET /csrf · POST /login/whatsapp · POST /login/email (kod gönder) · POST /login · POST /logout · GET /me (kullanıcı + geçidin çalışma ayarları)
  *   Geçide aktarılan: GET /customers · GET /stocks · GET /rate · POST /parse · POST /preview · POST /invoices · GET /invoices/recent
- *                     · GET /invoices?from=&to= (faturalar sayfası)
- *                     · GET /invoices/WEB-<id>/pdf (EDM'deki PDF, ikili içerik)
+ *                     · GET /invoices?from=&to=[&include=wolvox] (faturalar sayfası; include=wolvox WOLVOX'tan gönderilenler)
+ *                     · GET /invoices/WEB-<id>/pdf ya da WX-<BLKODU>/pdf (EDM'deki PDF, ikili içerik)
+ *                     · GET /incoming?from=&to= (gelen faturalar, EDM) · GET /incoming/<UUID>/pdf
+ *                     · POST /incoming/purchase-preview (gelen e-fatura → alış önizlemesi) · POST /incoming/purchase (alışa işle)
+ *                     · GET /reports/invoices?from=&to=&kind= (rapor) · GET /reports/invoices/zirve?… (Zirve Excel, ikili içerik)
+ *                     · POST /cards/customers[/preview] · POST /cards/stocks[/preview] (Cari ekle / Stok ekle: önizleme salt okunur,
+ *                       kayıt WOLVOX'a .NET servisinde yazılır; PHP WOLVOX'a bağlanmaz)
  */
 require __DIR__ . '/_bootstrap.php';
 
@@ -14,6 +19,9 @@ use KolayFatura\Gateway;
 use KolayFatura\GatewayUnavailable;
 use KolayFatura\Http;
 use KolayFatura\Session;
+use KolayFatura\UserStore;
+use KolayFatura\Mailer;
+use KolayFatura\WhatsApp;
 
 const MAX_BODY_BYTES = 256 * 1024;
 
@@ -61,24 +69,121 @@ function limit(string $key, int $max, int $window): void
 
 // ---------- oturumsuz uçlar ----------
 if ($method === 'GET' && $route === '/csrf') {
-    Http::json(['token' => Session::csrfToken()]);
+    // whatsapp: giriş ekranında "WhatsApp ile kod" seçeneği gösterilsin mi (yapılandırıldıysa)
+    // totp: doğrulama kodu adımı gösterilsin mi (2FA zorunluysa)
+    Http::json(['token' => Session::csrfToken(), 'whatsapp' => $config->whatsappEnabled(), 'email' => $config->emailEnabled(),
+        'totp' => $config->requireTotp]);
+}
+
+/** Giriş gövdesi: kullanıcı adı + şifre metin ve sınırlı uzunlukta. @return array{0: string, 1: string, 2: array<string, mixed>} */
+function credentials(): array
+{
+    [$b] = body();
+    $username = $b['username'] ?? null;
+    $password = $b['password'] ?? null;
+    if (!is_string($username) || !is_string($password) || strlen($username) > 64 || strlen($password) > 256) {
+        Http::error('VALIDATION_ERROR', 'Kullanıcı adı ve şifre metin olmalı.', 400);
+    }
+    return [trim($username), $password, $b];
+}
+
+// WhatsApp ile giriş, 1. adım: şifre doğruysa kayıtlı numaraya 6 haneli kod gönderilir (numara yönetici komutuyla tanımlanır)
+if ($method === 'POST' && $route === '/login/whatsapp') {
+    limit('login:' . $ip, 10, 300);
+    limit('wa-ip:' . $ip, 10, 3600);
+    requireCsrf();
+    if (!$config->whatsappEnabled()) {
+        Http::error('NOT_FOUND', 'WhatsApp doğrulaması açık değil.', 404);
+    }
+    [$username, $password] = credentials();
+    $reason = null;
+    $start = $users->startWhatsappLogin($username, $password, $reason);
+    $auditUser = mb_substr($username, 0, 64);
+    if ($start === null) {
+        $users->audit($auditUser, 'login_whatsapp', (string)$reason, null, $ip);
+        match ($reason) {
+            // Şifre doğrulandıktan sonraki durumlar açıkça söylenebilir
+            'NO_WHATSAPP' => Http::error('NO_WHATSAPP', 'Bu hesap için WhatsApp numarası tanımlı değil; Authenticator kodunu kullanın.', 400),
+            'TOO_SOON' => Http::error('RATE_LIMITED', 'Yeni kod istemek için ' . UserStore::OTP_RESEND_SECONDS . ' saniye bekleyin.', 429),
+            default => Http::error('LOGIN_FAILED', 'Giriş başarısız: kullanıcı adı veya şifre hatalı ya da hesap geçici olarak kilitli.', 401),
+        };
+    }
+    $userId = (int)$start['user']['id'];
+    if (!$users->hit('wa-user:' . $userId, 5, 3600)) {
+        $users->clearOtp($userId);
+        $users->audit($auditUser, 'login_whatsapp', 'USER_LIMIT', null, $ip);
+        Http::error('RATE_LIMITED', 'Bu hesap için bir saatte en fazla 5 kod gönderilebilir; Authenticator kodunu kullanın.', 429);
+    }
+    $sendError = (new WhatsApp($config))->send($start['phone'], WhatsApp::codeMessage($start['code']));
+    if ($sendError !== null) {
+        $users->clearOtp($userId);
+        $users->refund('wa-user:' . $userId, 3600);   // gitmeyen mesaj saatlik hakkı yemesin
+        $users->audit($auditUser, 'login_whatsapp', 'SEND_FAILED', null, $ip, $sendError);
+        Http::error('WHATSAPP_UNAVAILABLE', "WhatsApp mesajı gönderilemedi (sağlayıcı: $sendError). Authenticator kodunu kullanabilirsiniz.", 502);
+    }
+    $users->audit($auditUser, 'login_whatsapp', 'SENT', null, $ip);
+    Http::json(['sent' => true, 'phone' => WhatsApp::mask($start['phone']), 'expires_in' => WhatsApp::CODE_TTL_SECONDS,
+        'resend_in' => UserStore::OTP_RESEND_SECONDS]);
+}
+
+// E-posta ile giriş kodu (gönderen MAIL_FROM, ör. fatura@prodos.com.tr): WhatsApp ile aynı kurallar
+if ($method === 'POST' && $route === '/login/email') {
+    limit('login:' . $ip, 10, 300);
+    limit('mail-ip:' . $ip, 10, 3600);
+    requireCsrf();
+    if (!$config->emailEnabled()) {
+        Http::error('NOT_FOUND', 'E-posta doğrulaması açık değil.', 404);
+    }
+    [$username, $password] = credentials();
+    $reason = null;
+    $start = $users->startOtpLogin($username, $password, 'email', $reason);
+    $auditUser = mb_substr($username, 0, 64);
+    if ($start === null) {
+        $users->audit($auditUser, 'login_email', (string)$reason, null, $ip);
+        match ($reason) {
+            'NO_EMAIL' => Http::error('NO_EMAIL', 'Bu hesap için e-posta adresi tanımlı değil; Authenticator kodunu kullanın.', 400),
+            'TOO_SOON' => Http::error('RATE_LIMITED', 'Yeni kod istemek için ' . UserStore::OTP_RESEND_SECONDS . ' saniye bekleyin.', 429),
+            default => Http::error('LOGIN_FAILED', 'Giriş başarısız: kullanıcı adı veya şifre hatalı ya da hesap geçici olarak kilitli.', 401),
+        };
+    }
+    $userId = (int)$start['user']['id'];
+    if (!$users->hit('mail-user:' . $userId, 5, 3600)) {
+        $users->clearOtp($userId);
+        $users->audit($auditUser, 'login_email', 'USER_LIMIT', null, $ip);
+        Http::error('RATE_LIMITED', 'Bu hesap için bir saatte en fazla 5 kod gönderilebilir; Authenticator kodunu kullanın.', 429);
+    }
+    [$subject, $text] = Mailer::codeMessage($start['code']);
+    $sendError = (new Mailer($config))->send($start['target'], $subject, $text);
+    if ($sendError !== null) {
+        $users->clearOtp($userId);
+        $users->refund('mail-user:' . $userId, 3600);   // gitmeyen e-posta saatlik hakkı yemesin
+        $users->audit($auditUser, 'login_email', 'SEND_FAILED', null, $ip, $sendError);
+        Http::error('EMAIL_UNAVAILABLE', "E-posta gönderilemedi ($sendError). Authenticator kodunu kullanabilirsiniz.", 502);
+    }
+    $users->audit($auditUser, 'login_email', 'SENT', null, $ip);
+    Http::json(['sent' => true, 'email' => Mailer::mask($start['target']), 'expires_in' => Mailer::CODE_TTL_SECONDS,
+        'resend_in' => UserStore::OTP_RESEND_SECONDS]);
 }
 
 if ($method === 'POST' && $route === '/login') {
     limit('login:' . $ip, 10, 300);
     requireCsrf();
-    [$b] = body();
-    $username = $b['username'] ?? null;
-    $password = $b['password'] ?? null;
+    [$username, $password, $b] = credentials();
     $code = $b['code'] ?? null;
-    if (!is_string($username) || !is_string($password) || !($code === null || is_string($code))
-        || strlen($username) > 64 || strlen($password) > 256 || ($code !== null && strlen($code) > 16)) {
-        Http::error('VALIDATION_ERROR', 'Kullanıcı adı, şifre ve doğrulama kodu metin olmalı.', 400);
+    $loginMethod = $b['method'] ?? 'totp';
+    if (!($code === null || is_string($code)) || ($code !== null && strlen($code) > 16)
+        || !in_array($loginMethod, ['totp', 'whatsapp', 'email'], true)) {
+        Http::error('VALIDATION_ERROR', 'Doğrulama kodu ve yöntemi geçersiz.', 400);
     }
-    $username = trim($username);
+    if ($loginMethod === 'whatsapp' && !$config->whatsappEnabled()) {
+        Http::error('VALIDATION_ERROR', 'WhatsApp doğrulaması açık değil.', 400);
+    }
+    if ($loginMethod === 'email' && !$config->emailEnabled()) {
+        Http::error('VALIDATION_ERROR', 'E-posta doğrulaması açık değil.', 400);
+    }
     $reason = null;
-    $user = $users->login($username, $password, $code, $config->requireTotp, $reason);
-    $users->audit(mb_substr($username, 0, 64), 'login', (string)$reason, null, $ip);
+    $user = $users->login($username, $password, $code === null ? null : trim($code), $config->requireTotp, $reason, null, $loginMethod);
+    $users->audit(mb_substr($username, 0, 64), 'login', (string)$reason . ($loginMethod !== 'totp' ? " ($loginMethod)" : ''), null, $ip);
     if ($user === null) {
         Http::error('LOGIN_FAILED', 'Giriş başarısız: kullanıcı adı, şifre veya doğrulama kodu hatalı ya da hesap geçici olarak kilitli.', 401);
     }
@@ -103,7 +208,12 @@ if ($method === 'POST' && $route === '/logout') {
     Http::json(['ok' => true]);
 }
 
-$gateway = new Gateway($config);
+// Şirket seçimi: tarayıcı X-Company gönderir (001, 007 …); yalnızca biçimi doğrulanır, geçerli şirketleri geçit bilir (bilinmeyen → 400)
+$company = trim((string)($_SERVER['HTTP_X_COMPANY'] ?? ''));
+if ($company !== '' && !preg_match(Gateway::COMPANY_PATTERN, $company)) {
+    Http::error('UNKNOWN_COMPANY', 'Bilinmeyen şirket.', 400);
+}
+$gateway = new Gateway($config, $company === '' ? null : $company);
 
 /** Geçide aktar; geçidin 401/403'ü (anahtar/IP yapılandırması) tarayıcıya oturum hatası gibi görünmesin. */
 function forward(Gateway $gateway, string $method, string $path, string $user, string $ip, ?array $query = null, ?string $body = null): never
@@ -126,15 +236,16 @@ function forward(Gateway $gateway, string $method, string $path, string $user, s
 }
 
 // EDM'deki fatura PDF'i (taslak dahil): geçitten PDF olarak aktarılır. Yalnızca siteden kesilen faturalar (WEB-<32 hex>).
-if ($method === 'GET' && preg_match('#^/invoices/(WEB-[0-9a-f]{32})/pdf$#D', $route, $m)) {
+// PDF: kesilen (WEB-…), WOLVOX'tan gönderilen (WX-<BLKODU>) ya da gelen fatura (incoming/<UUID>)
+if ($method === 'GET' && preg_match('#^/((?:invoices/(?:WEB-[0-9a-f]{32}|WX-[1-9][0-9]{0,11}))|(?:incoming/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}))/pdf$#D', $route, $m)) {
     limit('ai:' . strtolower($username), 20, 60);
     try {
-        [$status, $raw, $h] = $gateway->request('GET', '/invoices/' . $m[1] . '/pdf', $username, $ip);
+        [$status, $raw, $h] = $gateway->request('GET', '/' . $m[1] . '/pdf', $username, $ip);
     } catch (GatewayUnavailable $e) {
         Http::error('BACKEND_UNAVAILABLE', $e->getMessage(), 503);
     }
     if ($status === 200 && str_starts_with($raw, '%PDF')) {
-        $name = preg_match('/filename\*?=(?:UTF-8\'\')?"?([^";]+)"?/i', $h['content-disposition'] ?? '', $f) ? rawurldecode($f[1]) : $m[1] . '.pdf';
+        $name = preg_match('/filename\*?=(?:UTF-8\'\')?"?([^";]+)"?/i', $h['content-disposition'] ?? '', $f) ? rawurldecode($f[1]) : basename($m[1]) . '.pdf';
         $name = preg_replace('/[^A-Za-z0-9._-]/', '_', $name) ?: 'fatura.pdf';
         header('Content-Type: application/pdf');
         header('Content-Disposition: attachment; filename="' . $name . '"');
@@ -151,6 +262,53 @@ if ($method === 'GET' && preg_match('#^/invoices/(WEB-[0-9a-f]{32})/pdf$#D', $ro
     Http::error('BACKEND_ERROR', 'PDF alınamadı (' . $status . ').', 502);
 }
 
+// Rapor: Zirve uyumlu Excel (.xlsx) geçitten ikili olarak aktarılır
+if ($method === 'GET' && $route === '/reports/invoices/zirve') {
+    limit('ai:' . strtolower($username), 20, 60);
+    $q = reportQuery();
+    try {
+        [$status, $raw, $h] = $gateway->request('GET', '/reports/invoices/zirve', $username, $ip, $q ?: null);
+    } catch (GatewayUnavailable $e) {
+        Http::error('BACKEND_UNAVAILABLE', $e->getMessage(), 503);
+    }
+    if ($status === 200 && str_starts_with($raw, "PK")) {
+        $name = preg_match('/filename\*?=(?:UTF-8\'\')?"?([^";]+)"?/i', $h['content-disposition'] ?? '', $f) ? rawurldecode($f[1]) : 'zirve-fatura.xlsx';
+        $name = preg_replace('/[^A-Za-z0-9._-]/', '_', $name) ?: 'zirve-fatura.xlsx';
+        header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        header('Content-Disposition: attachment; filename="' . $name . '"');
+        header('Content-Length: ' . strlen($raw));
+        echo $raw;
+        exit;
+    }
+    if ($status === 401 || $status === 403 || ($status >= 300 && $status < 400)) {
+        Http::error('BACKEND_CONFIG', 'Fatura servisi bu sunucuyu tanımadı (geçit anahtarı / IP izni). Yöneticinize bildirin.', 502);
+    }
+    if (json_decode($raw) !== null) {
+        Http::rawJson($raw, $status >= 400 ? $status : 502);
+    }
+    Http::error('BACKEND_ERROR', 'Excel alınamadı (' . $status . ').', 502);
+}
+
+/** Rapor sorgusu: from/to yyyy-mm-dd (boşsa servis bu ayı alır), kind giden|gelen. */
+function reportQuery(): array
+{
+    $q = [];
+    foreach (['from', 'to'] as $k) {
+        $v = (string)($_GET[$k] ?? '');
+        if ($v !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}$/D', $v)) {
+            Http::error('VALIDATION_ERROR', 'Tarih yyyy-aa-gg biçiminde olmalı.', 400);
+        }
+        if ($v !== '') {
+            $q[$k] = $v;
+        }
+    }
+    $kind = (string)($_GET['kind'] ?? '');
+    if (in_array($kind, ['giden', 'gelen'], true)) {
+        $q['kind'] = $kind;
+    }
+    return $q;
+}
+
 switch ("$method $route") {
     case 'GET /me':
         try {
@@ -164,6 +322,10 @@ switch ("$method $route") {
             Http::error('BACKEND_CONFIG', 'Fatura servisi bu sunucuyu tanımadı ya da yanıt vermedi (' . $status . ').', 502);
         }
         Http::json(['username' => $username, 'display_name' => $user['display_name']] + $cfg);
+
+    case 'GET /companies':
+        // Şirket listesi (şirket seçici); geçit şirketten bağımsız yanıtlar
+        forward($gateway, 'GET', '/companies', $username, $ip);
 
     case 'GET /customers':
     case 'GET /stocks':
@@ -185,15 +347,63 @@ switch ("$method $route") {
                 $q[$k] = $v;
             }
         }
+        if (($_GET['include'] ?? '') === 'wolvox') {
+            $q['include'] = 'wolvox';   // WOLVOX'tan EDM'ye gönderilen faturalar da
+        }
         forward($gateway, 'GET', '/invoices', $username, $ip, $q ?: null);
+
+    case 'GET /incoming':
+        // Gelen faturalar (EDM gelen kutusu): her istek EDM oturumu açar → yapay zekâ ile aynı kullanıcı sınırı
+        limit('ai:' . strtolower($username), 20, 60);
+        $q = [];
+        foreach (['from', 'to'] as $k) {
+            $v = (string)($_GET[$k] ?? '');
+            if ($v !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}$/D', $v)) {
+                Http::error('VALIDATION_ERROR', 'Tarih yyyy-aa-gg biçiminde olmalı.', 400);
+            }
+            if ($v !== '') {
+                $q[$k] = $v;
+            }
+        }
+        forward($gateway, 'GET', '/incoming', $username, $ip, $q ?: null);
+
+    case 'GET /reports/invoices':
+        // Rapor ekranı (WOLVOX satış/alış faturaları, salt okunur)
+        limit('ai:' . strtolower($username), 20, 60);
+        $q = reportQuery();
+        forward($gateway, 'GET', '/reports/invoices', $username, $ip, $q ?: null);
 
     case 'POST /parse':
         limit('ai:' . strtolower($username), 20, 60);
         [, $raw] = body();
         forward($gateway, 'POST', $route, $username, $ip, null, $raw);
 
+    case 'POST /incoming/purchase-preview':
+        // Gelen e-fatura → alış faturası önizlemesi (EDM'den okur; yazım yok)
+        limit('ai:' . strtolower($username), 20, 60);
+        [, $raw] = body();
+        forward($gateway, 'POST', $route, $username, $ip, null, $raw);
+
+    case 'POST /incoming/purchase':
+        // "İşle": WOLVOX'a alış faturası (.NET servisinde yazılır; PHP WOLVOX'a bağlanmaz)
+        limit('ai:' . strtolower($username), 20, 60);
+        limit('purchase:' . strtolower($username), 60, 3600);   // kullanıcı başına saatte 60 alış
+        [, $raw] = body();
+        forward($gateway, 'POST', $route, $username, $ip, null, $raw);
+
     case 'POST /preview':
     case 'POST /invoices':
+        [, $raw] = body();
+        forward($gateway, 'POST', $route, $username, $ip, null, $raw);
+
+    case 'POST /cards/customers/preview':
+    case 'POST /cards/stocks/preview':
+        [, $raw] = body();
+        forward($gateway, 'POST', $route, $username, $ip, null, $raw);
+
+    case 'POST /cards/customers':
+    case 'POST /cards/stocks':
+        limit('card:' . strtolower($username), 30, 3600);   // kart açma: kullanıcı başına saatte 30
         [, $raw] = body();
         forward($gateway, 'POST', $route, $username, $ip, null, $raw);
 

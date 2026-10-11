@@ -43,6 +43,9 @@ if ((Get-Service -Name $ServiceName).Status -ne 'Stopped') {
     Start-Sleep -Seconds 3
 }
 if ((Get-Service -Name $ServiceName).Status -ne 'Stopped') { throw "Servis durdurulamadi; dosyalara dokunulmadi." }
+# Servis disinda kurulum klasorunden calisan surec (elle acilmis exe, kapanmakta olan eski surec) exe'yi kilitler (2026-10-10)
+$stray = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($InstallDir + '\', [StringComparison]::OrdinalIgnoreCase) }
+foreach ($p in $stray) { Write-Warning "Kurulum klasorunden calisan surec kapatiliyor: $($p.ProcessName) (PID $($p.Id))"; Stop-Process -Id $p.Id -Force }
 Start-Sleep -Seconds 2
 
 Write-Host "== Yedek: $backup"
@@ -53,13 +56,20 @@ $db = Join-Path $InstallDir 'data\submissions.db'
 if (Test-Path $db) { Copy-Item $db (Join-Path $backup 'submissions.db') }
 
 Write-Host "== Yeni surum kopyalaniyor"
-Get-ChildItem -LiteralPath $pkg -Force | Where-Object { $_.Name -notin $keep } |
-    ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $InstallDir -Recurse -Force }
+# Kopyalama hatasi (kilitli dosya vb.) betigi durdurursa servis kapali ve surumler karisik kalir → yakala, geri don (2026-10-10)
+$copied = $true
+try {
+    Get-ChildItem -LiteralPath $pkg -Force | Where-Object { $_.Name -notin $keep } |
+        ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $InstallDir -Recurse -Force }
+} catch { Write-Warning "Kopyalama: $($_.Exception.Message)"; $copied = $false }
 
-Write-Host "== Baslatiliyor"
-# Baslamazsa Start-Service hata firlatir: yakalanmazsa asagidaki geri donus hic calismaz
-try { Start-Service -Name $ServiceName -ErrorAction Stop; $h = Health (Join-Path $InstallDir '.env') }
-catch { Write-Warning "Start-Service: $($_.Exception.Message)"; $h = $null }
+$h = $null
+if ($copied) {
+    Write-Host "== Baslatiliyor"
+    # Baslamazsa Start-Service hata firlatir: yakalanmazsa asagidaki geri donus hic calismaz
+    try { Start-Service -Name $ServiceName -ErrorAction Stop; $h = Health (Join-Path $InstallDir '.env') }
+    catch { Write-Warning "Start-Service: $($_.Exception.Message)"; $h = $null }
+}
 if ($h) { Write-Host "health: $h"; Write-Host "Guncelleme tamam. Yedek: $backup"; exit 0 }
 
 Write-Warning "Servis yanit vermedi -> ESKI SURUME DONULUYOR"

@@ -119,6 +119,49 @@ public sealed class EdmReadClient : IAsyncDisposable
         return resp.GetInvoiceResponse ?? Array.Empty<INVOICE>();
     }
 
+    /// <summary>
+    /// Tarih aralığındaki GELEN faturaların başlıkları (Kolay Fatura "Gelen Faturalar"). Okunmuş/okunmamış hepsi (READ_INCLUDED);
+    /// okundu bilgisi değiştirilmez: EDM'de okundu işareti yalnızca MarkInvoice ile değişir, bu sınıfta MarkInvoice yok
+    /// (WOLVOX'un kendi gelen fatura alımı etkilenmesin). Sayfalı: <paramref name="offset"/>.
+    /// </summary>
+    public async Task<INVOICE[]> ListIncomingAsync(DateTime from, DateTime to, int limit, int offset = 0)
+    {
+        var resp = await _client.GetInvoiceAsync(new GetInvoiceRequest
+        {
+            REQUEST_HEADER = Header(_session!),
+            INVOICE_SEARCH_KEY = new GetInvoiceRequestINVOICE_SEARCH_KEY
+            {
+                DIRECTION = "IN",
+                START_DATE = from.Date, START_DATESpecified = true,
+                END_DATE = to.Date, END_DATESpecified = true,
+                READ_INCLUDED = true, READ_INCLUDEDSpecified = true,
+                LIMIT = limit, LIMITSpecified = true,
+                OFFSET = offset, OFFSETSpecified = offset > 0,
+            },
+            HEADER_ONLY = "Y",
+            INVOICE_CONTENT_TYPE = INVOICE_CONTENT_TYPE.XML,
+        });
+        return resp.GetInvoiceResponse ?? Array.Empty<INVOICE>();
+    }
+
+    /// <summary>Gelen faturayı UUID (ya da GİB no) ile okur (ör. PDF görüntüsü). Okundu bilgisi değiştirilmez.</summary>
+    public async Task<INVOICE[]> GetIncomingInvoiceAsync(string? id, string? uuid, INVOICE_CONTENT_TYPE content)
+    {
+        var resp = await _client.GetInvoiceAsync(new GetInvoiceRequest
+        {
+            REQUEST_HEADER = Header(_session!),
+            INVOICE_SEARCH_KEY = new GetInvoiceRequestINVOICE_SEARCH_KEY
+            {
+                ID = id, UUID = uuid, DIRECTION = "IN",
+                READ_INCLUDED = true, READ_INCLUDEDSpecified = true,
+                LIMIT = 10, LIMITSpecified = true,
+            },
+            HEADER_ONLY = "N",
+            INVOICE_CONTENT_TYPE = content,
+        });
+        return resp.GetInvoiceResponse ?? Array.Empty<INVOICE>();
+    }
+
     public async ValueTask DisposeAsync()
     {
         try

@@ -14,6 +14,8 @@ use KolayFatura\Page;
 use KolayFatura\Password;
 use KolayFatura\Totp;
 use KolayFatura\UserStore;
+use KolayFatura\Mailer;
+use KolayFatura\WhatsApp;
 
 $passed = 0;
 $failed = 0;
@@ -102,6 +104,113 @@ check('Pasif kullanıcı giremez', $store->login('muhasebe', 'Baska-guclu-sifre-
 $store->audit('muhasebe', 'login', 'OK', null, '127.0.0.1');
 check('İşlem kaydı', $store->recent('login', 5)[0]['result'] === 'OK');
 
+// ---- WhatsApp ile giriş kodu ----
+check('WA numara: 0532…', WhatsApp::normalizePhone('0532 123 45 67') === '905321234567');
+check('WA numara: 532…', WhatsApp::normalizePhone('532-123-4567') === '905321234567');
+check('WA numara: +90 / 0090', WhatsApp::normalizePhone('+90 (532) 123 45 67') === '905321234567' && WhatsApp::normalizePhone('0090 532 123 45 67') === '905321234567');
+check('WA numara: eksik hane reddedilir', WhatsApp::normalizePhone('0532 123 45') === null && WhatsApp::normalizePhone('90532123456') === null);
+check('WA numara: başka ülke', WhatsApp::normalizePhone('+49 151 23456789') === '4915123456789');
+check('WA maske', WhatsApp::mask('905321234567') === '+90 *** *** ** 67');
+check('WA mesajı kodu içerir', str_contains(WhatsApp::codeMessage('012345'), '012345'));
+$wa = UserStore::openInMemory();
+$wa->create('kasa', null, 'Uzun-ve-guclu-sifre-42', Totp::newSecret());
+$t = 1_900_000_000;
+check('WA: numara yoksa kod yok', $wa->startWhatsappLogin('kasa', 'Uzun-ve-guclu-sifre-42', $reason, $t) === null && $reason === 'NO_WHATSAPP');
+check('WA: geçersiz numara tanımlanamaz', throws(fn() => $wa->setWhatsappPhone('kasa', '123')));
+$wa->setWhatsappPhone('kasa', '0532 123 45 67');
+check('WA: numara normalize saklanır', $wa->find('kasa')['whatsapp_phone'] === '905321234567');
+check('WA: yanlış şifreyle kod gönderilmez', $wa->startWhatsappLogin('kasa', 'yanlis-sifre-1234', $reason, $t) === null && $reason === 'BAD_PASSWORD'
+    && (int)$wa->find('kasa')['failed_count'] === 1);
+check('WA: kullanıcı yoksa', $wa->startWhatsappLogin('yok', 'x', $reason, $t) === null && $reason === 'NO_USER');
+$s = $wa->startWhatsappLogin('kasa', 'Uzun-ve-guclu-sifre-42', $reason, $t);
+check('WA: kod üretildi (6 hane)', $s !== null && $reason === 'SENT' && preg_match('/^\d{6}$/', $s['code']) === 1 && $s['phone'] === '905321234567');
+check('WA: 60 sn dolmadan yeni kod yok', $wa->startWhatsappLogin('kasa', 'Uzun-ve-guclu-sifre-42', $reason, $t + 30) === null && $reason === 'TOO_SOON');
+$wrong = $s['code'] === '000000' ? '111111' : '000000';
+check('WA: yanlış kod', $wa->login('kasa', 'Uzun-ve-guclu-sifre-42', $wrong, true, $reason, $t + 10, 'whatsapp') === null && $reason === 'BAD_WA_CODE');
+check('WA: Authenticator kodu yerine WA kodu geçmez', $wa->login('kasa', 'Uzun-ve-guclu-sifre-42', $s['code'], true, $reason, $t + 10, 'totp') === null && $reason === 'BAD_CODE');
+check('WA: yanlış şifre + doğru kod: kod tüketilmez', $wa->login('kasa', 'yanlis-sifre-1234', $s['code'], true, $reason, $t + 10, 'whatsapp') === null
+    && $reason === 'BAD_PASSWORD');
+$wa->unlock('kasa');
+check('WA: doğru kodla giriş', $wa->login('kasa', 'Uzun-ve-guclu-sifre-42', $s['code'], true, $reason, $t + 20, 'whatsapp') !== null && $reason === 'OK');
+check('WA: kod ikinci kez kullanılamaz', $wa->login('kasa', 'Uzun-ve-guclu-sifre-42', $s['code'], true, $reason, $t + 25, 'whatsapp') === null && $reason === 'NO_OTP');
+$wa->unlock('kasa');
+$s2 = $wa->startWhatsappLogin('kasa', 'Uzun-ve-guclu-sifre-42', $reason, $t + 100);
+check('WA: 5 dk sonra süresi dolar', $wa->login('kasa', 'Uzun-ve-guclu-sifre-42', $s2['code'], true, $reason, $t + 100 + 301, 'whatsapp') === null && $reason === 'OTP_EXPIRED');
+$wa->unlock('kasa');
+$s3 = $wa->startWhatsappLogin('kasa', 'Uzun-ve-guclu-sifre-42', $reason, $t + 1000);
+$bad = $s3['code'] === '000000' ? '111111' : '000000';
+for ($i = 0; $i < UserStore::OTP_MAX_ATTEMPTS; $i++) {
+    $wa->login('kasa', 'Uzun-ve-guclu-sifre-42', $bad, true, $reason, $t + 1001, 'whatsapp');
+    $wa->unlock('kasa');   // hesap kilidinden bağımsız: kodun kendi deneme sınırı
+}
+check('WA: 5 yanlış denemeden sonra doğru kod da geçmez', $wa->login('kasa', 'Uzun-ve-guclu-sifre-42', $s3['code'], true, $reason, $t + 1002, 'whatsapp') === null
+    && $reason === 'OTP_EXPIRED');
+check('WA: yanlış kodlar hesap kilidini sayar', (function () use ($wa, $t) {
+    $wa->unlock('kasa');
+    $s = $wa->startWhatsappLogin('kasa', 'Uzun-ve-guclu-sifre-42', $r, $t + 2000);
+    for ($i = 0; $i < UserStore::MAX_FAILURES; $i++) {
+        $wa->login('kasa', 'Uzun-ve-guclu-sifre-42', '999999' === $s['code'] ? '888888' : '999999', true, $r, $t + 2001, 'whatsapp');
+    }
+    return str_ends_with((string)$r, '+LOCKED');
+})());
+$wa->setWhatsappPhone('kasa', null);
+check('WA: numara kaldırılır', $wa->find('kasa')['whatsapp_phone'] === null);
+check('Ayar: WhatsApp kapalı (varsayılan)', !Config::fromEnv(['GATEWAY_URL' => 'https://s.ornek.test', 'GATEWAY_API_KEY' => str_repeat('k', 40)], '/app')->whatsappEnabled());
+$waEnv = ['GATEWAY_URL' => 'https://s.ornek.test', 'GATEWAY_API_KEY' => str_repeat('k', 40), 'WHATSAPP_API_URL' => 'https://wp.ornek.test/api/external/send',
+    'WHATSAPP_API_TOKEN' => str_repeat('t', 20), 'WHATSAPP_DEVICE_ID' => '1'];
+check('Ayar: WhatsApp açık', Config::fromEnv($waEnv, '/app')->whatsappEnabled() && Config::fromEnv($waEnv, '/app')->whatsappDeviceId === 1);
+check('Ayar: WhatsApp http reddedilir', throws(fn() => Config::fromEnv(['WHATSAPP_API_URL' => 'http://wp.ornek.test/x'] + $waEnv, '/app')));
+check('Ayar: WhatsApp token zorunlu', throws(fn() => Config::fromEnv(['WHATSAPP_API_TOKEN' => ''] + $waEnv, '/app')));
+check('Ayar: WhatsApp cihaz zorunlu', throws(fn() => Config::fromEnv(['WHATSAPP_DEVICE_ID' => ''] + $waEnv, '/app')));
+
+// ---- E-posta ile giriş kodu ----
+check('E-posta: normalize', Mailer::normalizeEmail('  Ad.Soyad@Firma.COM ') === 'ad.soyad@firma.com');
+check('E-posta: geçersiz reddedilir', Mailer::normalizeEmail('yok') === null && Mailer::normalizeEmail("a@b.com\r\nBcc: x@y.z") === null
+    && Mailer::normalizeEmail('a b@c.com') === null);
+check('E-posta: maske', Mailer::mask('emrullah@prodos.com.tr') === 'e***h@p***s.com.tr' && Mailer::mask('ab@x.io') === 'a*@x*.io');
+[$subj, $txt] = Mailer::codeMessage('012345');
+check('E-posta: mesaj kodu içerir', str_contains($subj, '012345') && str_contains($txt, '012345'));
+check('E-posta: Türkçe konu kodlanır', Mailer::encodeHeader('Kolay Fatura giriş') === '=?UTF-8?B?' . base64_encode('Kolay Fatura giriş') . '?=' && Mailer::encodeHeader('ASCII') === 'ASCII');
+$em = UserStore::openInMemory();
+$em->create('kasa', null, 'Uzun-ve-guclu-sifre-42', Totp::newSecret());
+check('E-posta: adres yoksa kod yok', $em->startOtpLogin('kasa', 'Uzun-ve-guclu-sifre-42', 'email', $reason, $t) === null && $reason === 'NO_EMAIL');
+check('E-posta: geçersiz adres tanımlanamaz', throws(fn() => $em->setEmail('kasa', 'yok')));
+$em->setEmail('kasa', 'Kasa@Firma.com');
+check('E-posta: adres küçük harfle saklanır', $em->find('kasa')['email'] === 'kasa@firma.com');
+check('E-posta: yanlış şifreyle kod gönderilmez', $em->startOtpLogin('kasa', 'yanlis-sifre-1234', 'email', $reason, $t) === null && $reason === 'BAD_PASSWORD');
+$em->unlock('kasa');
+$es = $em->startOtpLogin('kasa', 'Uzun-ve-guclu-sifre-42', 'email', $reason, $t);
+check('E-posta: kod üretildi, hedef adres', $es !== null && $reason === 'SENT' && preg_match('/^\d{6}$/', $es['code']) === 1 && $es['target'] === 'kasa@firma.com');
+check('E-posta: WhatsApp numarası yokken WA kodu istenemez', $em->startOtpLogin('kasa', 'Uzun-ve-guclu-sifre-42', 'whatsapp', $reason, $t + 100) === null && $reason === 'NO_WHATSAPP');
+check('E-posta: Authenticator yerine e-posta kodu geçmez', $em->login('kasa', 'Uzun-ve-guclu-sifre-42', $es['code'], true, $reason, $t + 10, 'totp') === null);
+$em->unlock('kasa');
+check('E-posta: doğru kodla giriş', $em->login('kasa', 'Uzun-ve-guclu-sifre-42', $es['code'], true, $reason, $t + 20, 'email') !== null && $reason === 'OK');
+check('E-posta: kod ikinci kez kullanılamaz', $em->login('kasa', 'Uzun-ve-guclu-sifre-42', $es['code'], true, $reason, $t + 25, 'email') === null && $reason === 'NO_OTP');
+$em->setEmail('kasa', null);
+check('E-posta: adres kaldırılır', $em->find('kasa')['email'] === null);
+$mailEnv = ['GATEWAY_URL' => 'https://s.ornek.test', 'GATEWAY_API_KEY' => str_repeat('k', 40), 'MAIL_FROM' => 'fatura@prodos.com.tr',
+    'MAIL_SMTP_HOST' => 'cp29.hostagen.com', 'MAIL_SMTP_USER' => 'fatura@prodos.com.tr', 'MAIL_SMTP_PASSWORD' => 'gizli-deneme'];
+check('Ayar: e-posta kapalı (varsayılan)', !Config::fromEnv(['GATEWAY_URL' => 'https://s.ornek.test', 'GATEWAY_API_KEY' => str_repeat('k', 40)], '/app')->emailEnabled());
+$mc = Config::fromEnv($mailEnv, '/app');
+check('Ayar: e-posta açık, 465 → ssl', $mc->emailEnabled() && $mc->mailSmtpPort === 465 && $mc->mailSmtpSecure === 'ssl' && $mc->mailFromName === 'Kolay Fatura');
+check('Ayar: 587 → tls', Config::fromEnv(['MAIL_SMTP_PORT' => '587'] + $mailEnv, '/app')->mailSmtpSecure === 'tls');
+check('Ayar: SMTP şifresi zorunlu', throws(fn() => Config::fromEnv(['MAIL_SMTP_PASSWORD' => ''] + $mailEnv, '/app')));
+check('Ayar: SMTP sunucusu zorunlu', throws(fn() => Config::fromEnv(['MAIL_SMTP_HOST' => ''] + $mailEnv, '/app')));
+check('Ayar: mail() şifresiz', Config::fromEnv(['MAIL_TRANSPORT' => 'mail', 'MAIL_SMTP_HOST' => '', 'MAIL_SMTP_PASSWORD' => ''] + $mailEnv, '/app')->mailTransport === 'mail');
+check('Ayar: geçersiz gönderen', throws(fn() => Config::fromEnv(['MAIL_FROM' => 'fatura'] + $mailEnv, '/app')));
+check('Ayar: şifresiz SMTP yalnızca localhost', throws(fn() => Config::fromEnv(['MAIL_SMTP_SECURE' => 'none'] + $mailEnv, '/app'))
+    && Config::fromEnv(['MAIL_SMTP_SECURE' => 'none', 'MAIL_SMTP_HOST' => 'localhost'] + $mailEnv, '/app')->mailSmtpSecure === 'none');
+$msg = (new Mailer($mc))->buildMessage('kasa@firma.com', 'Kolay Fatura giriş kodu: 012345', "Kod: 012345\r\n");
+check('E-posta: ileti başlıkları', str_contains($msg, "From: Kolay Fatura <fatura@prodos.com.tr>\r\n") && str_contains($msg, "To: <kasa@firma.com>\r\n")
+    && str_contains($msg, "Content-Transfer-Encoding: base64\r\n") && str_contains($msg, base64_encode("Kod: 012345\r\n")));
+// Yerel sahte SMTP sunucusuyla uçtan uca (KF_SMTP_TEST_PORT verildiyse; tests/fake_smtp.py)
+if (($port = (int)(getenv('KF_SMTP_TEST_PORT') ?: 0)) > 0) {
+    $lc = Config::fromEnv(['MAIL_SMTP_HOST' => '127.0.0.1', 'MAIL_SMTP_PORT' => (string)$port, 'MAIL_SMTP_SECURE' => 'none'] + $mailEnv, '/app');
+    $err = (new Mailer($lc))->send('kasa@firma.com', 'Kolay Fatura giriş kodu: 654321', "Kolay Fatura giriş kodunuz: 654321\r\n");
+    check('E-posta: sahte SMTP sunucusuna gönderildi', $err === null);
+    check('E-posta: yanlış alıcı reddedilir', (new Mailer($lc))->send('kotu@reddet.test', 'x', 'y') === 'SMTP 550 (RCPT TO)');
+}
+
 // ---- .NET zaman biçimi ----
 check('Zaman: .NET 7 hane kesir okunur', UserStore::parseTime('2026-10-03T14:22:11.1234567+03:00') === 1791026531);
 check('Zaman: yazılan biçim geri okunur', UserStore::parseTime(UserStore::formatTime(1791026531)) === 1791026531);
@@ -114,6 +223,12 @@ for ($i = 0; $i < 12; $i++) {
 check('Deneme sınırı: pencerede 10', $ok === 10);
 check('Deneme sınırı: yeni pencere', $store->hit('login:1.2.3.4', 10, 300, 1_800_000_100 + 300));
 check('Deneme sınırı: anahtar ayrı', $store->hit('login:5.6.7.8', 10, 300, 1_800_000_100));
+for ($i = 0; $i < 5; $i++) {
+    $store->hit('wa-user:9', 5, 3600, 1_800_000_100);
+}
+$store->refund('wa-user:9', 3600, 1_800_000_100);
+check('Deneme sınırı: geri alınan hak yeniden kullanılır', $store->hit('wa-user:9', 5, 3600, 1_800_000_100)
+    && !$store->hit('wa-user:9', 5, 3600, 1_800_000_100));
 
 // ---- .env ve ayar denetimi ----
 $env = Env::parse("\xEF\xBB\xBF# yorum\nGATEWAY_URL=\"https://servis.ornek.test:9443/\"\nGATEWAY_API_KEY=" . str_repeat('k', 40) . "\nlower=1\nBOS=\n");
@@ -140,6 +255,36 @@ if (is_file($tpl)) {
     $page = Page::withAddresses((string)file_get_contents($tpl));
     check('Şablon: PHP adresleri', str_contains($page, 'content="api.php?r="') && str_contains($page, 'content="login.php"'));
     check('Şablon: mutlak yol yok', !preg_match('/(href|src)="\//', $page));
+}
+
+// ---- Çok şirketli çalışma: X-Company başlığı geçide aktarılır ----
+check('Şirket kodu biçimi', preg_match(\KolayFatura\Gateway::COMPANY_PATTERN, '007') === 1 && preg_match(\KolayFatura\Gateway::COMPANY_PATTERN, '001') === 1
+    && preg_match(\KolayFatura\Gateway::COMPANY_PATTERN, 'A1b2') === 1);
+check('Şirket kodu: kural dışı reddedilir', preg_match(\KolayFatura\Gateway::COMPANY_PATTERN, '../x') === 0
+    && preg_match(\KolayFatura\Gateway::COMPANY_PATTERN, 'abcdefghi') === 0 && preg_match(\KolayFatura\Gateway::COMPANY_PATTERN, "00\n7") === 0
+    && preg_match(\KolayFatura\Gateway::COMPANY_PATTERN, '') === 0);
+$port = random_int(20000, 29000);
+$proc = proc_open([PHP_BINARY, '-S', "127.0.0.1:$port", __DIR__ . '/gateway_echo.php'], [['pipe', 'r'], ['pipe', 'w'], ['pipe', 'w']], $pipes);
+if (is_resource($proc)) {
+    for ($i = 0; $i < 30; $i++) {
+        $s = @fsockopen('127.0.0.1', $port, $en, $es, 0.2);
+        if ($s) { fclose($s); break; }
+        usleep(100000);
+    }
+    $gwEnv = ['GATEWAY_URL' => "http://127.0.0.1:$port", 'GATEWAY_API_KEY' => str_repeat('k', 40)];
+    $gcfg = Config::fromEnv($gwEnv, '/app');
+    [$st007, $raw007] = (new \KolayFatura\Gateway($gcfg, '007'))->request('GET', '/companies', 'emrullahyz', '203.0.113.7');
+    [$stDef, $rawDef] = (new \KolayFatura\Gateway($gcfg))->request('GET', '/config', 'emrullahyz', '203.0.113.7');
+    $j007 = json_decode($raw007, true);
+    $jDef = json_decode($rawDef, true);
+    check('Geçit: X-Company aktarılır', $st007 === 200 && ($j007['company'] ?? null) === '007' && ($j007['gateway_key'] ?? false) === true
+        && ($j007['path'] ?? '') === '/gateway/v1/companies');
+    check('Geçit: şirket yoksa başlık gitmez (varsayılan şirket)', $stDef === 200 && array_key_exists('company', $jDef ?? []) && $jDef['company'] === null);
+    proc_terminate($proc);
+    foreach ($pipes as $p) { @fclose($p); }
+    proc_close($proc);
+} else {
+    check('Geçit sınama sunucusu başlatılamadı', false);
 }
 
 echo "Başarılı: $passed, Başarısız: $failed", PHP_EOL;

@@ -67,6 +67,15 @@ public sealed partial class WolvoxPlanExecutor(WolvoxConnectionOptions target)
 
     public async Task<ExecutionResult> ExecuteAsync(WritePlan plan, CancellationToken ct = default)
     {
+        var (ids, inserted) = await ExecuteRowsAsync(plan, ct);
+        var invoiceRow = plan.RowsOf("FATURA").Single();
+        var invoiceNo = (string)Resolve(invoiceRow.Columns["FATURA_NO"], ids)!;
+        return new ExecutionResult(ids, ids[InvoicePlanBuilder.InvoiceAlias], invoiceNo, inserted);
+    }
+
+    /// <summary>Planı uygular (fatura ya da kart); generator değerleri (takma ad → değer) ve eklenen satır sayısı.</summary>
+    public async Task<(Dictionary<string, long> Ids, int Inserted)> ExecuteRowsAsync(WritePlan plan, CancellationToken ct = default)
+    {
         foreach (var name in plan.Generators.Select(g => g.Generator).Concat(plan.Rows.Select(r => r.Table))
                      .Concat(plan.Rows.SelectMany(r => r.Columns.Keys)))
             if (!Identifier().IsMatch(name)) throw new InvalidOperationException($"Geçersiz tanımlayıcı: {name}");
@@ -111,10 +120,7 @@ public sealed partial class WolvoxPlanExecutor(WolvoxConnectionOptions target)
             }
 
             await tx.CommitAsync(ct);
-
-            var invoiceRow = plan.RowsOf("FATURA").Single();
-            var invoiceNo = (string)Resolve(invoiceRow.Columns["FATURA_NO"], ids)!;
-            return new ExecutionResult(ids, ids[InvoicePlanBuilder.InvoiceAlias], invoiceNo, inserted);
+            return (ids, inserted);
         }
         catch
         {
@@ -123,7 +129,7 @@ public sealed partial class WolvoxPlanExecutor(WolvoxConnectionOptions target)
         }
     }
 
-    private static object? Resolve(PlanValue v, IReadOnlyDictionary<string, long> ids) => v switch
+    public static object? Resolve(PlanValue v, IReadOnlyDictionary<string, long> ids) => v switch
     {
         Literal l => l.Value,
         GeneratorValue g => ids[g.Alias],

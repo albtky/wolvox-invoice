@@ -12,7 +12,19 @@ public sealed record WolvoxSettings(
     int MoneyPrecision,           // AYAR.PARA_HASSASIYETI
     int CurrencyPrecision,        // AYAR.DOVIZ_HASSASIYET
     int PricePrecision = 3,       // AYAR.STOK_FIYAT_HASSASIYETI (e-belge döviz fiyat yuvarlaması, 16041)
-    bool EBelgePriceRounding = true); // EFATURA_AYAR.FATURA_HAREKET_FIYAT_YUVARLA
+    bool EBelgePriceRounding = true, // EFATURA_AYAR.FATURA_HAREKET_FIYAT_YUVARLA
+    PurchaseSettings? Purchase = null,
+    int VatStatus = 0,               // AYAR.SF_KDV_DURUMU → FATURA.KDV_DURUMU (001: 0, 007: 1; 2026-10 007'de 101 faturanın 100'ü)
+    bool UseBonus = false);          // AYAR.BONUS_KULLAN → FATURA.BONUS_ISLE (001: 0, 007: 1)
+
+/// <summary>AYAR'daki alış faturasına özel ayarlar (AF_*): alış faturası planı satış ayarları yerine bunları kullanır.</summary>
+public sealed record PurchaseSettings(
+    decimal DefaultVatRate,       // AYAR.AF_KDV_ORANI → FATURA.KDV_ORANI
+    bool AutoDescription,         // AYAR.AF_OTO_ACIKLAMA
+    int AutoDescriptionMaxLines,  // AYAR.AF_OTO_ACIKLAMA_ADET
+    int CustomerCurrencyMode,     // AYAR.AF_KPBDVZ_CR → FATURA.KPBDVZ_CARI
+    bool AutoDescriptionShort = true,   // AYAR.AF_OTO_ACIKLAMA_BSL: açıklamada stok adlarının ilk 10 karakteri (15513, 15510)
+    int VatStatus = 0);                 // AYAR.AF_KDV_DURUMU → FATURA.KDV_DURUMU (alış)
 
 /// <summary>FATURAFISSAYAC satırı: belge numarası sayacı.</summary>
 public sealed record InvoiceCounter(

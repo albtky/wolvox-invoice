@@ -172,7 +172,8 @@ public sealed class InvoiceProcessor(
         }
         if (request.Totals is null)
             result.Warnings.Add("Kaynak toplamı (totals.grand_total) gönderilmedi; tutar karşılaştırması yapılamadı.");
-        if (request.Invoice.InvoiceDate is { } invoiceDate && invoiceDate < _today())
+        // Alış faturası e-faturanın kendi tarihini taşır; EDM serisi uyarısı satışa özgü, kur istekte açık verilir
+        if (request.Invoice.InvoiceDate is { } invoiceDate && invoiceDate < _today() && request.Invoice.Type != "PURCHASE")
             result.Warnings.Add($"Geriye tarihli fatura ({invoiceDate:dd.MM.yyyy}); kur bu tarihe göre alınır. " +
                 $"EDM'de gönderirken son fatura tarihi en geç {invoiceDate:dd.MM.yyyy} olan bir seri seçilmeli.");
 

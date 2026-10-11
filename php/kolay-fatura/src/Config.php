@@ -26,7 +26,30 @@ final class Config
         public readonly ?string $clientIpHeader,
         public readonly ?string $cfAccessClientId = null,
         public readonly ?string $cfAccessClientSecret = null,
+        // WhatsApp ile giriş kodu (isteğe bağlı; adres boşsa kapalı, yalnızca Authenticator)
+        public readonly string $whatsappUrl = '',
+        public readonly string $whatsappToken = '',
+        public readonly int $whatsappDeviceId = 0,
+        // E-posta ile giriş kodu (isteğe bağlı; MAIL_FROM boşsa kapalı). smtp: kimlik doğrulamalı SMTP, mail: PHP mail()
+        public readonly string $mailFrom = '',
+        public readonly string $mailFromName = '',
+        public readonly string $mailTransport = 'smtp',
+        public readonly string $mailSmtpHost = '',
+        public readonly int $mailSmtpPort = 465,
+        public readonly string $mailSmtpSecure = 'ssl',
+        public readonly string $mailSmtpUser = '',
+        public readonly string $mailSmtpPassword = '',
     ) {
+    }
+
+    public function whatsappEnabled(): bool
+    {
+        return $this->whatsappUrl !== '';
+    }
+
+    public function emailEnabled(): bool
+    {
+        return $this->mailFrom !== '';
     }
 
     /** @param array<string, string> $env */
@@ -65,6 +88,21 @@ final class Config
             $header !== '' ? 'HTTP_' . str_replace('-', '_', $header) : null,
             trim($env['CF_ACCESS_CLIENT_ID'] ?? '') !== '' ? trim($env['CF_ACCESS_CLIENT_ID']) : null,
             trim($env['CF_ACCESS_CLIENT_SECRET'] ?? '') !== '' ? trim($env['CF_ACCESS_CLIENT_SECRET']) : null,
+            trim($env['WHATSAPP_API_URL'] ?? ''),
+            trim($env['WHATSAPP_API_TOKEN'] ?? ''),
+            (int)($env['WHATSAPP_DEVICE_ID'] ?? 0),
+            trim($env['MAIL_FROM'] ?? ''),
+            trim($env['MAIL_FROM_NAME'] ?? '') !== '' ? trim($env['MAIL_FROM_NAME']) : 'Kolay Fatura',
+            strtolower(trim($env['MAIL_TRANSPORT'] ?? '')) === 'mail' ? 'mail' : 'smtp',
+            trim($env['MAIL_SMTP_HOST'] ?? ''),
+            (int)($env['MAIL_SMTP_PORT'] ?? 465) ?: 465,
+            // 465 → doğrudan TLS (ssl), 587 → STARTTLS (tls); açıkça verilmezse porttan
+            match (strtolower(trim($env['MAIL_SMTP_SECURE'] ?? ''))) {
+                'ssl' => 'ssl', 'tls', 'starttls' => 'tls', 'none' => 'none',
+                default => ((int)($env['MAIL_SMTP_PORT'] ?? 465) ?: 465) === 465 ? 'ssl' : 'tls',
+            },
+            trim($env['MAIL_SMTP_USER'] ?? ''),
+            $env['MAIL_SMTP_PASSWORD'] ?? '',
         );
         if ($validate) {
             $config->validate();
@@ -92,6 +130,38 @@ final class Config
         }
         if ($this->gatewayCaFile !== null && !is_file($this->gatewayCaFile)) {
             throw new \RuntimeException('GATEWAY_CA_FILE dosyası bulunamadı.');
+        }
+        if ($this->whatsappEnabled()) {
+            $wa = parse_url($this->whatsappUrl);
+            if ($wa === false || !isset($wa['scheme'], $wa['host'])
+                || ($wa['scheme'] !== 'https' && !($wa['scheme'] === 'http' && self::isLoopback($wa['host'])))) {
+                throw new \RuntimeException('WHATSAPP_API_URL yalnızca https olabilir (ör. https://wp.ornek.com/api/external/send).');
+            }
+            if (strlen($this->whatsappToken) < 8) {
+                throw new \RuntimeException('WHATSAPP_API_TOKEN tanımlı değil (WHATSAPP_API_URL verildiyse zorunlu).');
+            }
+            if ($this->whatsappDeviceId < 1) {
+                throw new \RuntimeException('WHATSAPP_DEVICE_ID tanımlı değil (sağlayıcıdaki cihaz numarası, ör. 1).');
+            }
+        }
+        if ($this->emailEnabled()) {
+            if (Mailer::normalizeEmail($this->mailFrom) === null) {
+                throw new \RuntimeException('MAIL_FROM geçerli bir e-posta adresi değil (ör. fatura@prodos.com.tr).');
+            }
+            if ($this->mailTransport === 'smtp') {
+                if ($this->mailSmtpHost === '' || !preg_match('/^[A-Za-z0-9.-]+$/D', $this->mailSmtpHost)) {
+                    throw new \RuntimeException('MAIL_SMTP_HOST tanımlı değil ya da geçersiz (ör. cp29.hostagen.com); şifresiz gönderim için MAIL_TRANSPORT=mail.');
+                }
+                if ($this->mailSmtpSecure === 'none' && !self::isLoopback($this->mailSmtpHost)) {
+                    throw new \RuntimeException('MAIL_SMTP_SECURE=none yalnızca localhost denemesinde; gerçek sunucuda 465 (ssl) ya da 587 (tls).');
+                }
+                if ($this->mailSmtpPort < 1 || $this->mailSmtpPort > 65535) {
+                    throw new \RuntimeException('MAIL_SMTP_PORT geçersiz (465 ya da 587).');
+                }
+                if ($this->mailSmtpUser === '' || $this->mailSmtpPassword === '') {
+                    throw new \RuntimeException('MAIL_SMTP_USER ve MAIL_SMTP_PASSWORD gerekli (posta kutusu: ör. fatura@prodos.com.tr).');
+                }
+            }
         }
     }
 

@@ -20,6 +20,7 @@ Güncel: 2026-10-06.
 | Cloudflare tünel token'ı | – | `cloudflared` Windows servisi (`service install` ile) | – | Cloudflare → Tunnels: **wolvox-fatura** | Panelden yeni komut alınıp sunucuda yeniden kurulur |
 | Yapay zekâ anahtarı (`AI_API_KEY`, Experiential Labs) | var | var | – | Kökteki `ChatGPT-5.6-luna API REQUEST.txt` (**silinmeli**) | Sağlayıcı panelinden yenilenir; iki `.env` |
 | KAMU faturası firma IBAN'ı | `config/edm-kamu.local.json` | `config\edm-kamu.local.json` | – | EDM'deki gönderilmiş KAMU faturası | `edm-get` + `edm-extract-config … --kamu` |
+| Giriş kodu e-postası SMTP şifresi (`MAIL_SMTP_PASSWORD`; `MAIL_FROM`/`MAIL_SMTP_USER` = fatura@prodos.com.tr, `MAIL_SMTP_HOST`) | – | – | **eklenecek** (kullanıcı) | cPanel → E-posta Hesapları → fatura@prodos.com.tr (şifre kullanıcıda) | cPanel'de kutunun şifresi değiştirilir, hosting `.env` güncellenir. Şifresiz seçenek: `MAIL_TRANSPORT=mail` |
 | Web kullanıcı şifreleri + TOTP sırları | `data/web.db` (.NET: `emrullahyz`, `claude-test`) | – (`WEB_ENABLED=false`) | `data/users.db` (PHP: `emrullahyz`) | Authenticator uygulaması; `C:\Users\W11\kolay-fatura-kullanici\users.db` (hosting'deki dosyanın kaynağı) | Şifre: kullanıcı bilir. .NET: `web-user password/reset-2fa`. PHP: `kolay-fatura-kullanici` klasöründeki .NET CLI (`web-user …`; sahte `.env` `WEB_USERS_DB`'yi bu `users.db`'ye yönlendirir, yapı aynı) ya da PHP 8.1'le `bin/kf-user.php` ile yerelde güncellenip hosting'e yüklenir (cPanel'de terminal yok) |
 | ASP.NET veri koruma anahtarı | `data/keys/` | `data\keys\` | – | – | Silinirse kendiliğinden yeniden oluşur; açık oturumlar düşer |
 
@@ -57,7 +58,7 @@ Projede **olmayan**, kullanıcının bildiği hesaplar: cPanel (`pdgrup`), Cloud
 |---|---|---|---|---|
 | `C:\WolvoxInvoiceApi\.env` | **Canlı ayarlar + gizliler** (hedef prod, yazma ve EDM açık) | **evet** | Kasadaki değerler + `CLAUDE.md`'deki ayar listesi | Değişiklik kullanıcıda |
 | `C:\WolvoxInvoiceApi\.env.canli-oncesi`, `.env.yazma-oncesi`, `.env.aktarim-oncesi` | Geçiş öncesi `.env` yedekleri (bazılarında eski anahtarlar) | **evet** | – | Geri dönüş için tutuluyor; gerekmiyorsa silinmeli |
-| `C:\WolvoxInvoiceApi\data\submissions.db` | **Canlı fatura kayıtları:** idempotency'nin esas kaynağı, EDM UUID'leri, Faturalar sayfası | iş verisi | **Yeniden üretilemez** → `C:\WolvoxYedek` | Günlük yedek (aşağıda); güncelleme betiği de her güncellemede `_backup\` altına kopyalar |
+| `C:\WolvoxInvoiceApi\data\submissions.db` | **Canlı fatura kayıtları:** idempotency'nin esas kaynağı, EDM UUID'leri, Faturalar sayfası; gelen e-fatura → alış için hatırlanan ürün eşlemeleri (`purchase_item_map`) | iş verisi | **Yeniden üretilemez** → `C:\WolvoxYedek` | Günlük yedek (aşağıda); güncelleme betiği de her güncellemede `_backup\` altına kopyalar |
 | `C:\WolvoxInvoiceApi\data\web.db` | Web denetim kaydı (Faturalar sayfasındaki "Kesen" ve kesim zamanı) | az | Yeniden üretilemez | `submissions.db` ile birlikte yedeklenmeli |
 | `C:\WolvoxInvoiceApi\data\keys\` | Veri koruma anahtarı | **evet** | Kendiliğinden | |
 | `C:\WolvoxInvoiceApi\config\` | `edm-supplier.local.json`, `edm-xslt\`, `edm-kamu.local.json` (+ paketten `wolvox-default-zeros.json`) | hassas (IBAN) | Geliştirme bilgisayarından `edm-config.zip` ile | |
@@ -71,7 +72,7 @@ Projede **olmayan**, kullanıcının bildiği hesaplar: cPanel (`pdgrup`), Cloud
 
 | Yol | İçerik | Gizli | Kaybolursa | Not |
 |---|---|---|---|---|
-| `/home/pdgrup/kolay-fatura/.env` (0600) | `GATEWAY_URL`, `GATEWAY_API_KEY`, `CF_ACCESS_CLIENT_ID/SECRET`, oturum/2FA ayarları | **evet** | `php/kolay-fatura/.env.example` + kasa | Yalnızca PHP anahtarları olmalı |
+| `/home/pdgrup/kolay-fatura/.env` (0600) | `GATEWAY_URL`, `GATEWAY_API_KEY`, `CF_ACCESS_CLIENT_ID/SECRET`, oturum/2FA ayarları, WhatsApp (`WHATSAPP_*`), e-posta kodu (`MAIL_*`, SMTP şifresi) | **evet** | `php/kolay-fatura/.env.example` + kasa | Yalnızca PHP anahtarları olmalı |
 | `/home/pdgrup/kolay-fatura/data/users.db` (0600) | PHP kullanıcıları (şifre özeti, TOTP), deneme sınırı, denetim | **evet** | Yerel `kolay-fatura-kullanici\users.db` yeniden yüklenir | |
 | `/home/pdgrup/kolay-fatura/data/sessions/` | Oturum dosyaları | **evet** (kısa ömürlü) | Kendiliğinden | |
 | `/home/pdgrup/public_html/fatura.prodos.com.tr/` | Sayfalar (git'teki dosyaların kopyası) | hayır | Paket | Eski zip ve boş klasörler silinecek |

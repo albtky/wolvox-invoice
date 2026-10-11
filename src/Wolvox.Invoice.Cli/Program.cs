@@ -13,8 +13,8 @@ Console.OutputEncoding = Encoding.UTF8;
 if (args.Length == 0 || args[0] is "-h" or "--help")
 {
     Console.WriteLine("""
-        Kullanım (varsayılan --target test):
-          check-connection                                  WOLVOX DB'ye salt okunur bağlantı testi
+        Kullanım (varsayılan --target test; çok şirketli kurulumda her komuta --company <kod> eklenebilir, ör. --company 007 --target prod):
+          check-connection                                 WOLVOX DB'ye salt okunur bağlantı testi
           process <invoice.json>                            Doğrula/eşleştir/hesapla, external_id rezerve et (yazmaz)
           plan <invoice.json> --counter <id> [--at <t>] [--user <ad>] [--cash <kasa>]   DRY_RUN yazma planı
           compare-golden <invoice.json> --golden <BLKODU>   Planı WOLVOX'un kestiği faturayla karşılaştır
@@ -23,9 +23,16 @@ if (args.Length == 0 || args[0] is "-h" or "--help")
           null-profile <yazılan> <referans>                 NULL ↔ 0 farkları
           capture-defaults <BLKODU...>                      Varsayılan 0/'' profilini üret (config/)
           write-test <invoice.json> --confirm <external_id> WEB test DB'sine TEK fatura yaz (izin gerekir)
+          show-card cari|stok <BLKODU>                      Kartın dolu alanları
+          card-golden-request cari|stok <BLKODU>            WOLVOX kartından eşdeğer form isteği (docs/diff/)
+          card-plan cari|stok <istek.json> [--golden <BLKODU>]  Kart planı (DRY_RUN) / referans kartla karşılaştırma
+          capture-card-defaults --cari <id,..> --stok <id,..>   Kart tablolarının 0/'' profilini ekle (config/)
+          card-write-test cari|stok <istek.json> --confirm <ad> WEB test DB'sine TEK kart yaz (izin gerekir)
           edm-get <GİB no> [--uuid <uuid>] [--pdf]          EDM'den giden faturayı OKU (XML/PDF → docs/diff/edm/)
           web-user list | add <ad> [--name "Ad Soyad"] [--no-2fa] | password <ad> | disable <ad> | enable <ad>
                    | unlock <ad> | reset-2fa <ad>               Web arayüzü kullanıcıları (şifre ekrandan, gizli)
+                   | whatsapp <ad> <numara|--remove>            PHP girişinde WhatsApp kodu numarası
+                   | email <ad> <adres|--remove>                PHP girişinde e-posta kodu adresi
         """);
     return 0;
 }
@@ -34,6 +41,18 @@ var target = GetOption(args, "--target") ?? "test";
 var envPath = EnvFile.Find(Directory.GetCurrentDirectory())
               ?? throw new InvalidOperationException(".env bulunamadı");
 var env = EnvFile.Load(envPath);
+var rootDir = Path.GetDirectoryName(envPath)!;   // yapılandırma/rapor klasörü; --company ile şirkete özel
+if (GetOption(args, "--company") is { } companyCode)
+{
+    // Çok şirketli çalışma: o şirketin .env görünümü (COMPANY_<kod>_…); config/ ve docs/diff/ şirkete özel klasörde (companies/<kod>/)
+    var company = CompanyCatalog.FromEnv(env, rootDir).Find(companyCode)
+                  ?? throw new InvalidOperationException($"Bilinmeyen şirket: {companyCode} (.env COMPANIES)");
+    env = company.Env;
+    rootDir = company.ConfigRoot;
+    Directory.CreateDirectory(rootDir);
+    Console.Error.WriteLine($"Şirket: {company.Code} · {company.Name}");
+}
+CliRoot.Dir = rootDir;
 var options = IntegrationOptions.FromEnv(env);
 var db = new WolvoxReadOnlyDb(WolvoxConnectionOptions.FromEnv(env, target));
 
@@ -114,6 +133,65 @@ try
         case "write-test":
             if (args.Length < 2) { Console.Error.WriteLine("write-test <invoice.json> --confirm <external_id>"); return 2; }
             return await WriteTest(args, options, db, env, envPath, target);
+        case "show-card":
+            // WOLVOX'ta açılmış kartın dolu alanları (referans incelemesi): show-card cari|stok <BLKODU>
+            if (args.Length < 3 || args[1] is not ("cari" or "stok")) { Console.Error.WriteLine("show-card cari|stok <BLKODU>"); return 2; }
+            {
+                var reader = new GoldenCardReader(db);
+                var g = args[1] == "cari" ? await reader.ReadCustomerAsync(long.Parse(args[2])) : await reader.ReadStockAsync(long.Parse(args[2]));
+                foreach (var (table, rows) in g.Tables)
+                    for (var i = 0; i < rows.Count; i++)
+                    {
+                        Console.WriteLine($"-- {table} #{i + 1}");
+                        foreach (var (col, val) in rows[i])
+                        {
+                            var s = val switch
+                            {
+                                null => null,
+                                string str => str.TrimEnd(),
+                                byte[] b when b.Length <= 64 => $"<BLOB '{Encoding.GetEncoding(1254).GetString(b)}'>",
+                                byte[] b => $"<{b.Length} byte>",
+                                DateTime d => d.ToString("yyyy-MM-dd HH:mm:ss.ffff"),
+                                IFormattable f => f.ToString(null, System.Globalization.CultureInfo.InvariantCulture),
+                                _ => val.ToString(),
+                            };
+                            if (string.IsNullOrEmpty(s) || s == "0") continue;
+                            Console.WriteLine($"   {col} = {s}");
+                        }
+                    }
+                return 0;
+            }
+        case "card-golden-request":
+            if (args.Length < 3 || args[1] is not ("cari" or "stok")) { Console.Error.WriteLine("card-golden-request cari|stok <BLKODU>"); return 2; }
+            return await CardGoldenRequest(args[1], long.Parse(args[2]), db, envPath);
+        case "card-plan":
+            if (args.Length < 3 || args[1] is not ("cari" or "stok")) { Console.Error.WriteLine("card-plan cari|stok <istek.json> [--golden <BLKODU>]"); return 2; }
+            return await CardPlanCommand(args, options, db, env, envPath);
+        case "capture-card-defaults":
+            // Referans kartlarda açıkça 0 / '' yazılan kolonlar → config/wolvox-default-zeros.json (fatura tabloları korunur)
+            {
+                static List<long> Ids(string? s) => (s ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries).Select(long.Parse).ToList();
+                var reader = new GoldenCardReader(db);
+                var refs = new List<GoldenInvoiceReader.GoldenInvoice>();
+                foreach (var id in Ids(GetOption(args, "--cari"))) refs.Add(await reader.ReadCustomerAsync(id));
+                foreach (var id in Ids(GetOption(args, "--stok"))) refs.Add(await reader.ReadStockAsync(id));
+                if (refs.Count == 0) { Console.Error.WriteLine("capture-card-defaults --cari <BLKODU,...> --stok <BLKODU,...>"); return 2; }
+                var cardProfile = DefaultValueProfile.Capture(refs);
+                var path = Path.Combine(Path.GetDirectoryName(envPath)!, "config", "wolvox-default-zeros.json");
+                var profile = File.Exists(path) ? DefaultValueProfile.Load(path) : new DefaultValueProfile();
+                foreach (var (t, cols) in cardProfile.Tables)
+                {
+                    // Kart kimliği / kullanıcı alanları profile girmez (yalnızca 0 / '' değerli kolonlar zaten)
+                    profile.Tables[t] = cols;
+                    Console.WriteLine($"{t}: {cols.Count} kolon");
+                }
+                profile.Save(path);
+                Console.WriteLine($"Yazıldı: {path} (kart referansları: {string.Join(", ", refs.Select(r => r.Id))})");
+                return 0;
+            }
+        case "card-write-test":
+            if (args.Length < 3 || args[1] is not ("cari" or "stok")) { Console.Error.WriteLine("card-write-test cari|stok <istek.json> --confirm <ad>"); return 2; }
+            return await CardWriteTest(args, options, db, env, envPath, target);
         case "golden-request":
             if (args.Length < 2) { Console.Error.WriteLine("golden-request <FATURA.BLKODU>"); return 2; }
             return await GoldenRequest(long.Parse(args[1]), db, envPath);
@@ -141,7 +219,7 @@ try
             // --kamu: KAMU referansındaki firma IBAN'ı → config/edm-kamu.local.json (değer yazdırılmaz)
             if (args.Length < 2) { Console.Error.WriteLine("edm-extract-config <referans.xml> [--supplier] [--kamu]"); return 2; }
             foreach (var path in Wolvox.Invoice.Edm.Ubl.EdmLocalConfig.ExtractFrom(
-                         System.Xml.Linq.XDocument.Load(args[1]), Path.GetDirectoryName(envPath)!, args.Contains("--supplier"), args.Contains("--kamu")))
+                         System.Xml.Linq.XDocument.Load(args[1]), CliRoot.Dir, args.Contains("--supplier"), args.Contains("--kamu")))
                 Console.WriteLine($"Yazıldı: {path}");
             return 0;
         case "ubl-build":
@@ -164,6 +242,39 @@ try
                     var h = inv.HEADER;
                     Console.WriteLine($"{inv.ID,-18} {h?.PROFILEID,-14} {h?.INVOICE_TYPE,-8} {h?.ISSUE_DATE:yyyy-MM-dd} {h?.PAYABLE_AMOUNT?.Value,14} {h?.PAYABLE_AMOUNT?.currencyID,-4} {h?.STATUS}");
                 }
+                return 0;
+            }
+        case "edm-incoming":
+            // EDM gelen fatura başlıkları (okuma; okundu bilgisi değişmez). Gönderen adı yazdırılmaz.
+            {
+                var o = Wolvox.Invoice.Edm.EdmOptions.FromEnv(env);
+                var from = DateTime.Parse(GetOption(args, "--from") ?? DateTime.Today.AddDays(-30).ToString("yyyy-MM-dd"), System.Globalization.CultureInfo.InvariantCulture);
+                var to = DateTime.Parse(GetOption(args, "--to") ?? DateTime.Today.ToString("yyyy-MM-dd"), System.Globalization.CultureInfo.InvariantCulture);
+                await using var edm = await Wolvox.Invoice.Edm.EdmReadClient.LoginAsync(o);
+                var list = await edm.ListIncomingAsync(from, to, int.Parse(GetOption(args, "--limit") ?? "100"));
+                Console.WriteLine($"{list.Length} gelen fatura ({from:yyyy-MM-dd} – {to:yyyy-MM-dd})");
+                foreach (var inv in list.OrderBy(i => i.HEADER?.ISSUE_DATE))
+                {
+                    var h = inv.HEADER;
+                    Console.WriteLine($"{inv.ID,-18} {inv.UUID,-38} {h?.PROFILEID,-14} {h?.INVOICE_TYPE,-8} {h?.ISSUE_DATE:yyyy-MM-dd} {h?.PAYABLE_AMOUNT?.Value,14} {h?.PAYABLE_AMOUNT?.currencyID,-4} {h?.RESPONSE_CODE,-7} {h?.STATUS}");
+                }
+                return 0;
+            }
+        case "edm-incoming-get":
+            // Gelen faturanın UBL'i (ya da --pdf) → docs/diff/edm/in/ (gerçek veri, git dışı). Okundu bilgisi değişmez.
+            if (args.Length < 2) { Console.Error.WriteLine("edm-incoming-get <UUID> [--pdf]"); return 2; }
+            {
+                var o = Wolvox.Invoice.Edm.EdmOptions.FromEnv(env);
+                var pdf = args.Contains("--pdf");
+                await using var edm = await Wolvox.Invoice.Edm.EdmReadClient.LoginAsync(o);
+                var inv = (await edm.GetIncomingInvoiceAsync(null, args[1],
+                    pdf ? Wolvox.Invoice.Edm.Generated.INVOICE_CONTENT_TYPE.PDF : Wolvox.Invoice.Edm.Generated.INVOICE_CONTENT_TYPE.XML)).FirstOrDefault();
+                if (inv?.CONTENT?.Value is not { Length: > 0 } content) { Console.Error.WriteLine("Fatura ya da içerik bulunamadı."); return 1; }
+                var dir = Path.Combine(CliRoot.Dir, "docs", "diff", "edm", "in");
+                Directory.CreateDirectory(dir);
+                var path = Path.Combine(dir, $"{inv.ID ?? args[1]}{(pdf ? ".pdf" : ".xml")}");
+                await File.WriteAllBytesAsync(path, content);
+                Console.WriteLine($"Yazıldı: {path} ({content.Length} bayt)");
                 return 0;
             }
         case "edm-get":
@@ -277,7 +388,7 @@ static async Task<int> PlanCommand(bool compare, string[] args, IntegrationOptio
 
     var results = PlanComparer.Compare(plan, golden!, counter);
     var md = PlanComparer.ToMarkdown(results, golden!.Id, plan.Warnings);
-    var reportDir = Path.Combine(Path.GetDirectoryName(envPath)!, "docs", "diff");
+    var reportDir = Path.Combine(CliRoot.Dir, "docs", "diff");
     Directory.CreateDirectory(reportDir);
     var reportPath = Path.Combine(reportDir, $"plan-vs-golden-{golden.Id}.md");
     await File.WriteAllTextAsync(reportPath, md);
@@ -322,7 +433,8 @@ static async Task<(WritePlan Plan, InvoiceCounter Counter, ExchangeRate? Rate, s
     var eBelge = goldenHead is not null ? Convert.ToInt32(goldenHead["EFATURA_KULLAN"] ?? 0) == 1 : envParams.EBelge;
     var calc = InvoiceCalculator.Calculate(request, eBelgeRounding: eBelge);
     var parameters = new PlanParameters(counterId, at, user, tracking, cash, recorded, eBelge,
-        goldenHead is not null ? counterId : envParams.EFaturaCounterId, goldenHead is not null ? counterId : envParams.EArsivCounterId);
+        goldenHead is not null ? counterId : envParams.EFaturaCounterId, goldenHead is not null ? counterId : envParams.EArsivCounterId,
+        goldenHead is not null ? counterId : envParams.PurchaseCounterId);
 
     // Plan kurma API ile aynı servisten
     var built = await new InvoiceWriteService(db).BuildPlanAsync(request, calc, processed.Customer!.Id, parameters);
@@ -342,7 +454,7 @@ static async Task<int> WriteTest(string[] args, IntegrationOptions options, Wolv
     }
     WriteGuard.Ensure(options, env, db.Options);
 
-    var root = Path.GetDirectoryName(envPath)!;
+    var root = CliRoot.Dir;
     var profilePath = Path.Combine(root, "config", "wolvox-default-zeros.json");
     if (!File.Exists(profilePath)) { Console.Error.WriteLine($"Varsayılan profil yok: {profilePath} (capture-defaults çalıştırın)"); return 2; }
     var profile = DefaultValueProfile.Load(profilePath);
@@ -432,6 +544,8 @@ static async Task<int> GoldenRequest(long id, WolvoxReadOnlyDb db, string envPat
     // Fatura yüzde iskontosu = cari iskontosu (yalnızca tutarı uygulanmışsa)
     var invoiceDiscount = D(h.GetValueOrDefault("ISK_TUTAR_CARI")) != 0 ? R(D(h.GetValueOrDefault("ISK_ORAN_CARI"))) : 0m;
     // Alıştan iade (16046): FATURA_DURUMU 6 + iadeye konu fatura FATURA_TEVKIFAT_IADE'den
+    // Alış faturası (FATURA_DURUMU 5, 001 referansları 15513/15660): numara tedarikçinin; fiyat dövizden girildiyse (KPBDVZ 0) döviz fiyatı
+    var isPurchase = D(h.GetValueOrDefault("FATURA_DURUMU")) == 5;
     var returnOf = D(h.GetValueOrDefault("FATURA_DURUMU")) == 6 && g.Tables.GetValueOrDefault("FATURA_TEVKIFAT_IADE") is { Count: > 0 } iade
         ? new ReturnReference { InvoiceNo = (iade[0]["EVRAK_NO"] as string)?.Trim(), InvoiceDate = DateOnly.FromDateTime((DateTime)iade[0]["TARIHI"]!) }
         : null;
@@ -442,8 +556,9 @@ static async Task<int> GoldenRequest(long id, WolvoxReadOnlyDb db, string envPat
         Customer = new CustomerInfo { Code = (h["CARIKODU"] as string)?.Trim() },
         Invoice = new InvoiceHeader
         {
-            Type = returnOf is null ? "SALE" : "PURCHASE_RETURN", Currency = "TRY",
+            Type = isPurchase ? "PURCHASE" : returnOf is null ? "SALE" : "PURCHASE_RETURN", Currency = "TRY",
             ReturnOf = returnOf,
+            SupplierInvoiceNo = isPurchase ? (h.GetValueOrDefault("FATURA_NO") as string)?.Trim() : null,
             // USD belge (16016) ve elle girilen kur (alış = satış; USD belgelerin 313/337'si)
             DocumentCurrency = D(h.GetValueOrDefault("EFATURA_HESAP")) == 2 ? "USD" : null,
             // Kur kaydı 0/0 olabilir (dövizsiz fatura; production 16036) → elle kur sayılmaz
@@ -459,9 +574,13 @@ static async Task<int> GoldenRequest(long id, WolvoxReadOnlyDb db, string envPat
         Items = lines.Select(l => new InvoiceItem
         {
             StockCode = ((string)l["STOKKODU"]!).Trim(),
+            // Faturadaki satır adı (STOK_ADI); stok kartı adından farklıysa (007: kartlarda "." yer tutucu) karşılaştırma bunu kullanır
+            Description = (l.GetValueOrDefault("STOK_ADI") as string)?.Trim() is { Length: > 0 } ln ? ln : null,
             Quantity = R(D(l["MIKTARI"]), 3),
             Unit = ((l.GetValueOrDefault("BIRIMI") as string) ?? "ADET").Trim(),
-            UnitPrice = R(D(l["KPB_FIYATI"])),
+            UnitPrice = R(D(l["KPB_FIYATI"]), isPurchase ? 8 : 4),
+            UnitPriceFx = isPurchase && D(l.GetValueOrDefault("KPBDVZ")) != 1 && l.GetValueOrDefault("DVZ_FIYATI") is not null
+                ? R(D(l["DVZ_FIYATI"]), 6) : null,
             VatRate = R(D(l["KDV_ORANI"]), 2),
             DiscountRate = R(D(l.GetValueOrDefault("ISK_ORAN_1"))),
         }).ToList(),
@@ -469,7 +588,7 @@ static async Task<int> GoldenRequest(long id, WolvoxReadOnlyDb db, string envPat
         Totals = new SourceTotals { GrandTotal = R(D(h["TOPLAM_GENEL_KPB"]), 2) },
     };
     // Gerçek cari verisi içerebilir → git dışı docs/diff/
-    var path = Path.Combine(Path.GetDirectoryName(envPath)!, "docs", "diff", $"golden-{id}.json");
+    var path = Path.Combine(CliRoot.Dir, "docs", "diff", $"golden-{id}.json");
     Directory.CreateDirectory(Path.GetDirectoryName(path)!);
     await File.WriteAllTextAsync(path, InvoiceJson.Serialize(request));
     Console.WriteLine(InvoiceJson.Serialize(request));
@@ -482,9 +601,14 @@ static async Task<int> GoldenRequest(long id, WolvoxReadOnlyDb db, string envPat
 // WOLVOX'a geri yazım yok (sonraki adım).
 static async Task<int> EdmLoadDraft(long id, string[] args, IntegrationOptions options, IReadOnlyDictionary<string, string> env, WolvoxReadOnlyDb db, string envPath, string target)
 {
-    if (target != "test") { Console.Error.WriteLine("edm-load-draft yalnızca --target test (WEB) ile."); return 2; }
+    // İstisna (kullanıcı onayı 2026-10-12, 007 Yz Robotik): canlı şirketin EDM'sine TEK taslak. Yalnızca --company + --allow-live-draft;
+    // numara istenmez (--generate-id yasak: seri numarası tüketilmez) ve WOLVOX'a geri yazım yasak (production'a CLI yazmaz).
+    var liveDraft = target == "prod" && args.Contains("--allow-live-draft") && GetOption(args, "--company") is not null;
+    if (target != "test" && !liveDraft) { Console.Error.WriteLine("edm-load-draft yalnızca --target test (WEB) ile (canlı şirket: --target prod --company <kod> --allow-live-draft)."); return 2; }
+    if (liveDraft && (args.Contains("--write-back") || args.Contains("--generate-id")))
+        { Console.Error.WriteLine("Canlı taslakta --write-back ve --generate-id kullanılamaz (WOLVOX'a yazılmaz, seri numarası tüketilmez)."); return 2; }
     if (GetOption(args, "--confirm") != id.ToString()) { Console.Error.WriteLine($"Onay eksik: --confirm {id}"); return 2; }
-    var root = Path.GetDirectoryName(envPath)!;
+    var root = CliRoot.Dir;
     var marker = Path.Combine(root, "docs", "diff", "edm", $"draft-{id}.json");
     if (File.Exists(marker)) { Console.Error.WriteLine($"Bu fatura daha önce yüklendi: {marker}"); return 2; }
 
@@ -555,7 +679,7 @@ static async Task<(Wolvox.Invoice.Edm.Ubl.UblInvoice Ubl, System.Xml.Linq.XDocum
 // WOLVOX faturasından UBL üretir (docs/diff/edm/built-<BLKODU>.xml); --compare ile referans UBL'e karşı alan alan fark.
 static async Task<int> UblBuild(long id, string[] args, WolvoxReadOnlyDb db, string envPath)
 {
-    var root = Path.GetDirectoryName(envPath)!;
+    var root = CliRoot.Dir;
     var src = await new GoldenInvoiceReader(db).ReadAsync(id);
 
     // Taslak yüklemeyle aynı yol (DVZ_KUR, XSLT, KAMU alıcı kurumu); numara ve UUID WOLVOX kaydından
@@ -599,7 +723,7 @@ static async Task<int> EdmGet(string[] args, IReadOnlyDictionary<string, string>
     foreach (var id in ids) invoices.AddRange(await edm.GetOutgoingInvoiceAsync(id, uuid, content));
     Console.WriteLine($"Bulunan: {invoices.Count}");
 
-    var outDir = Path.Combine(Path.GetDirectoryName(envPath)!, "docs", "diff", "edm");
+    var outDir = Path.Combine(CliRoot.Dir, "docs", "diff", "edm");
     Directory.CreateDirectory(outDir);
     foreach (var inv in invoices)
     {
@@ -674,6 +798,8 @@ static int WebUserCommand(string[] args, IReadOnlyDictionary<string, string> env
                 if (users.Count == 0) Console.WriteLine("Kullanıcı yok. Eklemek için: web-user add <ad>");
                 foreach (var u in users)
                     Console.WriteLine($"{u.Username,-20} {u.DisplayName,-24} {(u.Active ? "aktif" : "PASİF"),-6} 2FA:{(u.TotpSecret is null ? "yok" : "var"),-4} " +
+                                      $"WhatsApp:{(store.WhatsappPhone(u.Username) is { } wa ? Wolvox.Invoice.Core.Auth.WebUserStore.MaskPhone(wa) : "yok"),-18} " +
+                                      $"E-posta:{(store.Email(u.Username) is { } em ? Wolvox.Invoice.Core.Auth.WebUserStore.MaskEmail(em) : "yok"),-22} " +
                                       $"kilit:{(u.LockedUntil > DateTimeOffset.Now ? u.LockedUntil.Value.ToString("HH:mm") : "-"),-6} son giriş:{u.LastLoginAt?.ToString("dd.MM.yyyy HH:mm") ?? "-"}");
                 return 0;
             case "add":
@@ -703,6 +829,30 @@ static int WebUserCommand(string[] args, IReadOnlyDictionary<string, string> env
                 store.Unlock(name!);
                 Console.WriteLine("Kilit kaldırıldı.");
                 return 0;
+            case "whatsapp":
+            {
+                // web-user whatsapp muhasebe 05321234567  |  web-user whatsapp muhasebe --remove   (PHP Kolay Fatura girişinde kod bu numaraya)
+                var raw = args.Length > 3 ? args[3] : null;
+                if (raw is null) throw new ArgumentException($"Numara ya da --remove gerekli: web-user whatsapp {name} 05321234567");
+                store.SetWhatsappPhone(name!, raw == "--remove" ? null : raw);
+                store.Audit(Environment.UserName, "user_whatsapp", "OK", detail: name);
+                Console.WriteLine((raw == "--remove" ? "WhatsApp numarası kaldırıldı" :
+                    "WhatsApp numarası tanımlandı: " + Wolvox.Invoice.Core.Auth.WebUserStore.MaskPhone(Wolvox.Invoice.Core.Auth.WebUserStore.NormalizePhone(raw)!)) +
+                    "; açık oturumlar kapandı.");
+                return 0;
+            }
+            case "email":
+            {
+                // web-user email muhasebe muhasebe@firma.com  |  web-user email muhasebe --remove   (PHP Kolay Fatura girişinde kod bu adrese)
+                var raw = args.Length > 3 ? args[3] : null;
+                if (raw is null) throw new ArgumentException($"Adres ya da --remove gerekli: web-user email {name} muhasebe@firma.com");
+                store.SetEmail(name!, raw == "--remove" ? null : raw);
+                store.Audit(Environment.UserName, "user_email", "OK", detail: name);
+                Console.WriteLine((raw == "--remove" ? "E-posta adresi kaldırıldı" :
+                    "E-posta adresi tanımlandı: " + Wolvox.Invoice.Core.Auth.WebUserStore.MaskEmail(Wolvox.Invoice.Core.Auth.WebUserStore.NormalizeEmail(raw)!)) +
+                    "; açık oturumlar kapandı.");
+                return 0;
+            }
             case "reset-2fa":
             {
                 var secret = Wolvox.Invoice.Core.Auth.Totp.NewSecret();
@@ -794,8 +944,150 @@ static string ReadHidden(string prompt)
     return sb.ToString();
 }
 
+// ---------- cari / stok kartı ----------
+
+// WOLVOX'ta açılmış karttan eşdeğer form isteği (docs/diff/, git dışı: gerçek cari verisi)
+static async Task<int> CardGoldenRequest(string kind, long id, WolvoxReadOnlyDb db, string envPath)
+{
+    var reader = new GoldenCardReader(db);
+    object request;
+    if (kind == "cari")
+    {
+        var c = (await reader.ReadCustomerAsync(id)).Tables["CARI"][0];
+        string? S(string col) => (c.GetValueOrDefault(col) as string)?.Trim() is { Length: > 0 } s ? s : null;
+        request = new Wolvox.Invoice.Core.Cards.CustomerCardRequest
+        {
+            Name = S("TICARI_UNVANI") ?? $"{S("ADI")} {S("SOYADI")}".Trim(),
+            TaxNumber = S("VERGI_NO") ?? S("TC_KIMLIK_NO") ?? "",
+            TaxOffice = S("VERGI_DAIRESI"), Address = S("ADRESI_1"), City = S("ILI_1"), District = S("ILCESI_1"),
+            Phone = S("TEL1"), Email = S("E_MAIL"),
+            EInvoice = Convert.ToInt32(c.GetValueOrDefault("EFATURA_KULLAN") ?? 0) switch { 1 => "e-Fatura", 2 => "e-Arşiv", _ => null },
+        };
+    }
+    else
+    {
+        var g = await reader.ReadStockAsync(id);
+        var s = g.Tables["STOK"][0];
+        var sale = g.Tables["STOK_FIYAT"].FirstOrDefault(r => Convert.ToInt32(r["ALIS_SATIS"] ?? 0) == 2 && Convert.ToInt32(r["FIYAT_NO"] ?? 0) == 1);
+        request = new Wolvox.Invoice.Core.Cards.StockCardRequest
+        {
+            Name = (s["STOK_ADI"] as string)?.Trim() ?? "",
+            Barcode = (s["BARKODU"] as string)?.Trim() is { Length: > 0 } b ? b : null,
+            VatRate = Convert.ToDecimal(s["KDV_ORANI"] ?? 0m),
+            Price = sale is null ? null : Math.Round(Convert.ToDecimal(sale["FIYATI"] ?? 0d), 4),
+            PriceCurrency = (sale?["HESAP"] as string)?.Trim() == "$" ? "USD" : "TRY",
+        };
+    }
+    var dir = Path.Combine(CliRoot.Dir, "docs", "diff");
+    Directory.CreateDirectory(dir);
+    var path = Path.Combine(dir, $"card-request-{kind}-{id}.json");
+    await File.WriteAllTextAsync(path, System.Text.Json.JsonSerializer.Serialize(request, request.GetType(),
+        new System.Text.Json.JsonSerializerOptions(InvoiceJson.Options) { WriteIndented = true }));
+    Console.WriteLine($"Yazıldı: {path}");
+    return 0;
+}
+
+static async Task<(CardPlan? Plan, List<string> Errors)> BuildCardPlan(string kind, string json, IntegrationOptions options,
+    WolvoxReadOnlyDb db, IReadOnlyDictionary<string, string> env, DateTime now, string user)
+{
+    var svc = new CardWriteService(db);
+    if (kind == "cari")
+    {
+        var r = System.Text.Json.JsonSerializer.Deserialize<Wolvox.Invoice.Core.Cards.CustomerCardRequest>(json, InvoiceJson.Options)!;
+        var (card, errors) = Wolvox.Invoice.Core.Cards.CardValidator.Customer(r);
+        if (card is null) return (null, errors);
+        var counter = long.TryParse(env.GetValueOrDefault("WOLVOX_CARI_COUNTER_ID"), out var cc) ? cc : CardWriteService.DefaultCustomerCounter;
+        return (await svc.PlanCustomerAsync(card, counter, now, user), errors);
+    }
+    else
+    {
+        var r = System.Text.Json.JsonSerializer.Deserialize<Wolvox.Invoice.Core.Cards.StockCardRequest>(json, InvoiceJson.Options)!;
+        var (card, errors) = Wolvox.Invoice.Core.Cards.CardValidator.Stock(r, options.AllowedVatRates);
+        if (card is null) return (null, errors);
+        var counter = long.TryParse(env.GetValueOrDefault("WOLVOX_STOK_COUNTER_ID"), out var sc) ? sc : CardWriteService.DefaultStockCounter;
+        return (await svc.PlanStockAsync(card, counter, now, user), errors);
+    }
+}
+
+// Kart planı (DRY_RUN) ve --golden ile WOLVOX'un açtığı kartla kolon kolon karşılaştırma
+static async Task<int> CardPlanCommand(string[] args, IntegrationOptions options, WolvoxReadOnlyDb db,
+    IReadOnlyDictionary<string, string> env, string envPath)
+{
+    var kind = args[1];
+    GoldenInvoiceReader.GoldenInvoice? golden = null;
+    if (GetOption(args, "--golden") is { } gid)
+        golden = kind == "cari" ? await new GoldenCardReader(db).ReadCustomerAsync(long.Parse(gid)) : await new GoldenCardReader(db).ReadStockAsync(long.Parse(gid));
+    // Referansla karşılaştırmada kayıt günü ve kaydeden referanstan (bunlar planın konusu değil)
+    var head = golden?.Tables[kind == "cari" ? "CARI" : "STOK"][0];
+    var now = head?["KAYIT_TARIHI"] is DateTime kt ? kt : DateTime.Now;
+    var user = GetOption(args, "--user") ?? (head?["KAYDEDEN"] as string)?.Trim() ?? env.GetValueOrDefault("WOLVOX_WRITE_USER", "ENTEGRASYON");
+
+    var (built, errors) = await BuildCardPlan(kind, await File.ReadAllTextAsync(args[2]), options, db, env, now, user);
+    if (built is null) { foreach (var e in errors) Console.WriteLine($"HATA: {e}"); return 1; }
+    Console.WriteLine($"DRY_RUN kart planı (WOLVOX'a yazılmadı) — sayaç {built.Counter.Id} ({built.Counter.Type}), sıradaki kod {built.NextCode ?? "?"}, kullanıcı {user}" +
+                      (built.EInvoiceUsage is { } u ? $", e-belge {(u == 1 ? "e-Fatura" : "e-Arşiv")} (GİB listesinde: {(built.GibListed ? "evet" : "hayır")})" : ""));
+    foreach (var e in built.Errors) Console.WriteLine($"KONTROL: {e}");
+    foreach (var w in built.Warnings) Console.WriteLine($"UYARI: {w}");
+    if (golden is null)
+    {
+        foreach (var row in built.Plan.Rows)
+        {
+            Console.WriteLine($"-- {row.Alias} ({row.Table})");
+            foreach (var (col, val) in row.Columns) Console.WriteLine($"   {col} = {val}");
+        }
+        return built.Errors.Count == 0 ? 0 : 1;
+    }
+
+    var results = PlanComparer.Compare(built.Plan, golden, built.Counter);
+    var md = PlanComparer.ToMarkdown(results, golden.Id, built.Plan.Warnings);
+    var reportPath = Path.Combine(CliRoot.Dir, "docs", "diff", $"card-plan-vs-golden-{kind}-{golden.Id}.md");
+    Directory.CreateDirectory(Path.GetDirectoryName(reportPath)!);
+    await File.WriteAllTextAsync(reportPath, md);
+    foreach (var grp in results.GroupBy(r => r.Verdict)) Console.WriteLine($"{grp.Key}: {grp.Count()}");
+    foreach (var r in results.Where(r => r.Verdict is ColumnVerdict.Mismatch or ColumnVerdict.MissingInPlan or ColumnVerdict.ExtraInPlan))
+        Console.WriteLine($"  {r.Verdict,-14} {r.Table}#{r.RowIndex}.{r.Column}");   // değerler raporda (gerçek cari verisi)
+    Console.WriteLine($"Rapor: {reportPath}");
+    return results.Any(r => r.Verdict is ColumnVerdict.Mismatch or ColumnVerdict.MissingInPlan or ColumnVerdict.ExtraInPlan) ? 3 : 0;
+}
+
+// WEB test DB'sine TEK kart yazımı (WriteGuard; production'a asla). --confirm <ad>: formdaki ad birebir
+static async Task<int> CardWriteTest(string[] args, IntegrationOptions options, WolvoxReadOnlyDb db,
+    IReadOnlyDictionary<string, string> env, string envPath, string target)
+{
+    if (target != "test") { Console.Error.WriteLine("card-write-test yalnızca --target test ile çalışır."); return 2; }
+    var json = await File.ReadAllTextAsync(args[2]);
+    var name = System.Text.Json.JsonDocument.Parse(json).RootElement.GetProperty("name").GetString();
+    if (string.IsNullOrWhiteSpace(name) || GetOption(args, "--confirm") != name)
+    {
+        Console.Error.WriteLine($"Onay eksik: yazmak için --confirm \"{name}\" verin.");
+        return 2;
+    }
+    WriteGuard.Ensure(options, env, db.Options);   // productionCapable: false → production'a asla
+    var user = env.GetValueOrDefault("WOLVOX_WRITE_USER", "ENTEGRASYON");
+    var (built, errors) = await BuildCardPlan(args[1], json, options, db, env, DateTime.Now, user);
+    if (built is null) { foreach (var e in errors) Console.WriteLine($"HATA: {e}"); return 1; }
+    foreach (var w in built.Warnings) Console.WriteLine($"UYARI: {w}");
+    if (built.Errors.Count > 0) { foreach (var e in built.Errors) Console.WriteLine($"HATA: {e}"); return 1; }
+
+    var profilePath = Path.Combine(Path.GetDirectoryName(envPath)!, "config", "wolvox-default-zeros.json");
+    var profile = File.Exists(profilePath) ? DefaultValueProfile.Load(profilePath) : null;
+    var outcome = await new CardWriteService(db).WriteAsync(built, profile);
+    Console.WriteLine($"YAZILDI: {outcome.Code} (BLKODU {outcome.Id}), {outcome.RowsInserted} satır");
+    if (outcome.VerificationError is not null) Console.WriteLine($"Doğrulama okunamadı: {outcome.VerificationError}");
+    foreach (var r in outcome.Verification.Where(r => r.Verdict is ColumnVerdict.Mismatch or ColumnVerdict.MissingInPlan or ColumnVerdict.ExtraInPlan))
+        Console.WriteLine($"  FARK {r.Verdict} {r.Table}#{r.RowIndex}.{r.Column}: plan {r.Plan ?? "∅"} / WOLVOX {r.Golden ?? "∅"}");
+    Console.WriteLine(outcome.VerifiedClean ? "Geri okuma: plan ile birebir." : "Geri okuma: FARK VAR.");
+    return outcome.VerifiedClean ? 0 : 3;
+}
+
 static string? GetOption(string[] args, string name)
 {
     var i = Array.IndexOf(args, name);
     return i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
+}
+
+/// <summary>Yapılandırma/rapor klasörü (static yerel işlevler erişsin diye): varsayılan .env klasörü, --company ile şirket klasörü.</summary>
+static class CliRoot
+{
+    public static string Dir = "";
 }

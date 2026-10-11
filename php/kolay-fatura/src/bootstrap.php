@@ -28,6 +28,8 @@ require __DIR__ . '/UserStore.php';
 require __DIR__ . '/Http.php';
 require __DIR__ . '/Session.php';
 require __DIR__ . '/Gateway.php';
+require __DIR__ . '/WhatsApp.php';
+require __DIR__ . '/Mailer.php';
 require __DIR__ . '/Page.php';
 
 date_default_timezone_set('Europe/Istanbul');
