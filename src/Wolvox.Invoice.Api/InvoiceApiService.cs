@@ -45,6 +45,9 @@ public sealed class InvoiceResponse
     };
 }
 
+/// <summary>WOLVOX faturasını EDM'ye taslak gönderme sonucu (başarısızlıkta kod + kullanıcıya gösterilecek ileti).</summary>
+public sealed record WolvoxEdmSendResult(bool Ok, string? ErrorCode, string? Error, Guid? Uuid, string? EdmNo, bool WrittenBack, List<string> Warnings);
+
 /// <summary>
 /// API iş mantığı. WOLVOX okumaları READ ONLY; yazma yalnızca onayda, WriteGuard koşulları sağlanırsa.
 /// Onaylar tek tek (kilitle) işlenir.
@@ -138,6 +141,102 @@ public sealed class InvoiceApiService(
                 Errors = { $"Plan kurulamadı: {ex.Message.Split('\n')[0]}" },
                 Warnings = check.Warnings, Totals = resp.Totals, Customer = resp.Customer,
             }, check.Calculation?.GrandTotal);
+        }
+    }
+
+    /// <summary>
+    /// WOLVOX'ta elle kesilmiş, gönderilmemiş bir satış faturasını EDM'ye TASLAK yükler (UBL bizim üreticiyle, şirketin kendi satıcı bilgisi ve
+    /// EDM hesabıyla) ve EDM'nin verdiği numarayı WOLVOX'a geri yazar (EFATURA_DURUM 2; WOLVOX'un web taslak gönderimiyle aynı alanlar).
+    /// GİB'e gönderim yok; kullanıcı EDM portalından gönderir. Çift belge koruması: ETTN deterministik (WOLVOX'taki GUID ya da şirket DB + BLKODU'dan
+    /// UUIDv5); yüklemeden önce EDM'de bu ETTN aranır. EDM'de numaralı kayıt varsa yeniden yüklenmez, yalnızca WOLVOX'a geri yazım (uzlaştırma) yapılır.
+    /// Yazma izinleri (WriteGuard, EDM_SEND_ENABLED) EDM'ye gidilmeden önce doğrulanır.
+    /// </summary>
+    public async Task<WolvoxEdmSendResult> SendWolvoxInvoiceToEdmAsync(long invoiceId, CancellationToken ct)
+    {
+        static WolvoxEdmSendResult Fail(string code, string message, Guid? uuid = null) => new(false, code, message, uuid, null, false, new());
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            Wolvox.Invoice.Edm.EdmOptions edm;
+            try { edm = Wolvox.Invoice.Edm.EdmOptions.FromEnv(env); }
+            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or UriFormatException)
+            { return Fail("EDM_NOT_CONFIGURED", "Bu şirket için EDM bağlantısı yapılandırılmamış."); }
+            if (!edm.SendEnabled) return Fail("EDM_DISABLED", "Bu şirkette EDM'ye gönderim kapalı (EDM_SEND_ENABLED).");
+            try { WriteGuard.Ensure(options, env, db.Options, productionCapable: true); }   // numara WOLVOX'a geri yazılacak
+            catch (InvalidOperationException ex) { return Fail("WRITE_NOT_ALLOWED", ex.Message); }
+
+            Dictionary<string, object?> f;
+            try
+            {
+                var src = await new GoldenInvoiceReader(db).ReadAsync(invoiceId, ct);
+                f = src.Tables["FATURA"][0];
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                log.LogWarning("WOLVOX faturası okunamadı: {Id} ({Error})", invoiceId, ex.GetType().Name);
+                return Fail("NOT_FOUND", "Fatura WOLVOX'ta bulunamadı ya da okunamadı.");
+            }
+            // Kolay Fatura'dan kesilen fatura kendi e-belge akışıyla yönetilir (çift yükleme olmasın)
+            if (store.ListWritten("", DateTimeOffset.MinValue, DateTimeOffset.MaxValue, 100_000).Any(r => r.Record.WolvoxInvoiceId == invoiceId))
+                return Fail("REVISION_NOT_ALLOWED", "Bu fatura Kolay Fatura'dan kesilmiş; e-belge adımı oradan yönetilir.");
+
+            var uuid = Wolvox.Invoice.Adapters.Wolvox.EInvoice.WolvoxEdmSend.Uuid(db.Options.Database, invoiceId, f.GetValueOrDefault("EFATURA_GUID") as string);
+            var uuidText = uuid.ToString().ToUpperInvariant();
+            var erpNo = (f.GetValueOrDefault("FATURA_NO") as string)?.Trim() ?? "";
+
+            // Önceki deneme EDM'ye yüklemiş ama WOLVOX'a yazamamış olabilir: önce EDM'de bu ETTN
+            Wolvox.Invoice.Edm.Generated.INVOICE[] found;
+            try
+            {
+                await using var client = await Wolvox.Invoice.Edm.EdmReadClient.LoginAsync(edm);
+                found = await client.GetOutgoingInvoiceAsync(null, uuidText, Wolvox.Invoice.Edm.Generated.INVOICE_CONTENT_TYPE.XML, headerOnly: true);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                log.LogWarning("EDM ETTN sorgusu başarısız: {Id} ({Error}: {Message})", invoiceId, ex.GetType().Name, ex.GetBaseException().Message.Split('\n')[0]);
+                return Fail("EDM_ERROR", "EDM'ye ulaşılamadı; fatura gönderilmedi. Biraz sonra tekrar deneyin.");
+            }
+
+            var problem = Wolvox.Invoice.Adapters.Wolvox.EInvoice.WolvoxEdmSend.Problem(f);
+            if (problem is not null && found.Length == 0) return Fail("REVISION_NOT_ALLOWED", problem);
+
+            if (found.Length > 0)
+            {
+                var no = found[0].ID;
+                if (string.IsNullOrWhiteSpace(no))
+                    return Fail("EDM_RECORD_EXISTS", $"EDM'de bu ETTN ile numarasız bir kayıt var ({uuidText}); yeniden yüklenmedi. EDM portalından kontrol edin.", uuid);
+                if (problem is not null)   // WOLVOX zaten güncellenmiş
+                    return Fail("REVISION_NOT_ALLOWED", $"Fatura EDM'de zaten var (no {no}) ve WOLVOX'ta işlenmiş görünüyor.", uuid);
+                // Uzlaştırma: EDM'de numaralı taslak var, WOLVOX'a geri yazılmamış → yalnızca geri yazım
+                try
+                {
+                    var wb = await new EBelgeStatusWriter(db.Options).MarkSentAsync(invoiceId, erpNo, new EBelgeSentStatus(no, uuid, DateTime.Now, "SUCCEED", -100), ct);
+                    log.LogInformation("WOLVOX faturası EDM kaydıyla uzlaştırıldı: {Id} {No}", invoiceId, no);
+                    return new WolvoxEdmSendResult(true, null, null, uuid, no, true, wb.Warnings.Concat(new[] { "EDM'de bu fatura zaten vardı; yeniden yüklenmedi, yalnızca WOLVOX'a numara yazıldı." }).ToList());
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    log.LogError("Uzlaştırma geri yazımı başarısız: {Id} ({Error})", invoiceId, ex.GetType().Name);
+                    return Fail("EDM_ERROR", $"EDM'de fatura var (no {no}) ama WOLVOX'a yazılamadı: {ex.GetType().Name}.", uuid);
+                }
+            }
+
+            try
+            {
+                var r = await new Wolvox.Invoice.Adapters.Wolvox.EInvoice.EInvoiceService(db, paths.Root).LoadDraftAsync(
+                    invoiceId, edm, uuid, internetSale: null, generateId: true, writeBack: true, ct);
+                log.LogInformation("WOLVOX faturası EDM'ye taslak yüklendi: {Id} → {Uuid} {No} (geri yazım {Wb})", invoiceId, uuid, r.EdmInvoiceNo, r.WrittenBack);
+                return new WolvoxEdmSendResult(true, null, null, uuid, r.EdmInvoiceNo, r.WrittenBack, r.Warnings);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                log.LogError("WOLVOX faturası EDM'ye yüklenemedi: {Id} {Uuid} ({Error}: {Message})", invoiceId, uuid, ex.GetType().Name, ex.GetBaseException().Message.Split('\n')[0]);
+                return Fail("EDM_ERROR", "EDM'ye taslak yüklenemedi ya da WOLVOX'a yazılamadı. EDM'de bu ETTN ile kayıt oluşmuş olabilir; tekrar denerseniz önce EDM'de aranır (çift belge oluşmaz).", uuid);
+            }
+        }
+        finally
+        {
+            _writeLock.Release();
         }
     }
 

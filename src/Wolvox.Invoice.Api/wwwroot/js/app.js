@@ -849,6 +849,7 @@
   function invoiceStatus(x) {
     if (x.in_wolvox === false) return ["WOLVOX'ta silinmiş", "badge-danger"];
     if (x.cancelled) return ["WOLVOX'ta iptal", "badge-danger"];
+    if (x.source === "WOLVOX_UNSENT") return ["EDM'ye gönderilmedi", "badge-warn"];
     switch (x.status) {
       case "COMPLETED": return ["EDM'ye yüklendi", "badge-ok"];
       case "E_INVOICE_PENDING": return ["e-Belge bekliyor", "badge-warn"];
@@ -865,6 +866,41 @@
     ? el("button", { class: "btn btn-ghost btn-sm " + (cls || ""), type: "button", "aria-label": "PDF", title: "EDM'deki PDF görüntüsü (önizle / indir)",
         onclick: (ev) => previewPdf(x.external_id, x.invoice_no, ev.currentTarget) }, icon("eye"), el("span", { text: "PDF" }))
     : null;
+
+  /**
+   * WOLVOX'ta kesilmiş, EDM'ye gönderilmemiş fatura: "EDM'ye taslak gönder". İlk tıklama sayfa içi onay ister (confirm() gömülü tarayıcıda
+   * görünmez). Sunucu UBL'i üretip şirketin EDM'sine taslak yükler ve EDM numarasını WOLVOX'a yazar; GİB'e gönderim EDM portalından.
+   */
+  function sendDraftButton(x) {
+    if (x.source !== "WOLVOX_UNSENT" || x.in_wolvox === false || x.cancelled) return null;
+    const box = el("div", { class: "send-draft" });
+    const idle = () => {
+      clear(box).append(el("button", { class: "btn btn-soft btn-sm", type: "button",
+        title: "UBL üretilir, şirketin EDM'sine taslak yüklenir, EDM numarası WOLVOX'a yazılır (GİB'e gönderim EDM portalından)",
+        onclick: ask }, icon("arrow-right"), el("span", { text: "EDM'ye taslak gönder" })));
+    };
+    const ask = () => {
+      clear(box).append(
+        el("small", { class: "muted", text: "EDM'de bu fatura zaten kesilmiş olabilir; taslak EDM'ye numara ayıracak. Yüklensin mi?" }),
+        el("div", { class: "send-draft-actions" },
+          el("button", { class: "btn btn-primary btn-sm", type: "button", onclick: go, text: "Evet, yükle" }),
+          el("button", { class: "btn btn-ghost btn-sm", type: "button", onclick: idle, text: "Vazgeç" })));
+    };
+    const go = async () => {
+      clear(box).append(el("span", { class: "muted" }, el("span", { class: "spinner" }), " EDM'ye yükleniyor…"));
+      let r;
+      try { r = await api("/invoices/" + encodeURIComponent(x.external_id) + "/edm-draft", { method: "POST", body: {} }); }
+      catch (e) { clear(box); alerts(box, [e.message], "alert-error"); box.append(retryBtn()); return; }
+      if (!r.ok) { clear(box); alerts(box, r.errors && r.errors.length ? r.errors : ["EDM'ye gönderilemedi."], "alert-error"); box.append(retryBtn()); return; }
+      clear(box);
+      alerts(box, ["EDM'ye taslak yüklendi" + (r.edm_no ? " · No " + r.edm_no : "") + (r.written_back ? ", WOLVOX'a yazıldı." : ", WOLVOX'a yazılamadı.")], r.written_back ? "alert-ok" : "alert-warn");
+      alerts(box, r.warnings, "alert-warn");
+      setTimeout(loadInvoices, 1800);
+    };
+    const retryBtn = () => el("button", { class: "btn btn-ghost btn-sm", type: "button", onclick: idle, text: "Kapat" });
+    idle();
+    return box;
+  }
 
   async function loadRecent() {
     const box = clear($("recent"));
@@ -949,7 +985,7 @@
     head.append(
       el("div", {}, el("h2", { text: r.count + " fatura" }),
         el("span", { class: "muted", text: shortDate(r.from) + " – " + shortDate(r.to) + " · fatura tarihine göre" +
-          (r.include_wolvox ? " · " + (r.wolvox_count || 0) + " tanesi WOLVOX'tan gönderildi" : "") })),
+          (r.include_wolvox ? " · " + (r.wolvox_count || 0) + " tanesi WOLVOX'tan (gönderilen ve gönderilmemiş)" : "") })),
       el("div", { class: "list-total", title: "KDV dahil, TL (WOLVOX'ta silinenler hariç)", text: TL(r.total_tl || 0) }));
     if (!r.items.length) { list.append(el("div", { class: "list-empty", text: r.include_wolvox ? "Bu aralıkta kesilen ya da WOLVOX'tan gönderilen fatura yok." : "Bu aralıkta Kolay Fatura'dan kesilen fatura yok." })); return; }
     list.append(el("div", { class: "table-wrap" }, el("table", { class: "table inv-table" },
@@ -958,20 +994,21 @@
         el("th", { class: "num", text: "Tutar (KDV dahil)" }), el("th", { text: "Durum" }), el("th"))),
       el("tbody", {}, r.items.map((x) => {
         const [label, cls] = invoiceStatus(x);
-        const fromWolvox = x.source === "WOLVOX";
+        const unsent = x.source === "WOLVOX_UNSENT";
+        const fromWolvox = x.source === "WOLVOX" || unsent;
         return el("tr", { class: x.in_wolvox === false || x.cancelled ? "deleted" : null },
           el("td", { class: "date" }, el("strong", { text: shortDate(x.invoice_date) }),
-            el("small", { text: (fromWolvox ? "Gönderim " : "Kesim ") + shortTime(x.cut_at), title: fromWolvox ? "WOLVOX'tan EDM'ye gönderim zamanı" : "Kesim zamanı" }),
+            el("small", { text: (fromWolvox && !unsent ? "Gönderim " : "Kesim ") + shortTime(x.cut_at), title: fromWolvox && !unsent ? "WOLVOX'tan EDM'ye gönderim zamanı" : "Kesim zamanı" }),
             el("small", { text: (fromWolvox ? "WOLVOX: " : "Kesen ") + (x.username || "-") })),
           el("td", { class: "no" }, el("strong", { text: x.invoice_no || "Numarasız" }),
-            fromWolvox ? el("span", { class: "src-tag", title: "WOLVOX'tan kesilip EDM'ye gönderildi", text: "WOLVOX" }) : null,
+            fromWolvox ? el("span", { class: "src-tag", title: unsent ? "WOLVOX'ta kesildi, EDM'ye gönderilmedi" : "WOLVOX'tan kesilip EDM'ye gönderildi", text: "WOLVOX" }) : null,
             x.edm_no && x.wolvox_no && x.wolvox_no !== x.edm_no ? el("small", { text: "WOLVOX " + x.wolvox_no }) : null),
           el("td", { class: "cust" }, el("strong", { text: x.customer_name || x.customer_code || "-" }),
             x.customer_name && x.customer_code ? el("small", { text: x.customer_code }) : null),
           el("td", { class: "num amount" }, el("strong", { text: x.total !== null && x.total !== undefined ? TL(x.total) : "-" }),
             x.document_currency === "USD" ? el("small", { text: x.total_usd !== null && x.total_usd !== undefined ? AMT(x.total_usd, "USD") + " · USD belge" : "USD belge" }) : null),
           el("td", { class: "status" }, badge(label, cls)),
-          el("td", { class: "actions" }, pdfButton(x)));
+          el("td", { class: "actions" }, pdfButton(x), sendDraftButton(x)));
       })))));
   }
 

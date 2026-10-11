@@ -134,6 +134,33 @@ public sealed class WolvoxWriteContextReader(WolvoxReadOnlyDb db)
             return list;
         }, ct);
 
+    /// <summary>
+    /// WOLVOX'ta kesilmiş ama e-belgesi HENÜZ gönderilmemiş satış faturaları (EFATURA_DURUM 1, e-belge kutusu işaretli, resmi numara yok):
+    /// Faturalar sayfasında "WOLVOX'ta kesilenler (gönderilmemiş)" ve "EDM'ye taslak gönder" için. Silinmiş/iptal edilmiş hariç.
+    /// <see cref="SentInvoice.SentAt"/> hep null.
+    /// </summary>
+    public Task<List<SentInvoice>> ReadUnsentEInvoicesAsync(DateOnly from, DateOnly to, int max, CancellationToken ct = default) =>
+        db.QueryAsync($"""
+            SELECT FIRST {Math.Clamp(max, 1, 5000)} BLKODU, FATURA_NO, TARIHI, CARIKODU,
+                   COALESCE(NULLIF(TRIM(TICARI_UNVANI), ''), TRIM(ADI_SOYADI)), TOPLAM_GENEL_KPB, TOPLAM_GENEL_DVZ, EFATURA_HESAP,
+                   EFATURA_GUID, EFATURA_FATURANO, KAYDEDEN, EFATURA_TURU
+            FROM FATURA
+            WHERE TARIHI >= @f AND TARIHI < @t AND FATURA_TIPI = 1 AND FATURA_DURUMU = 1 AND EFATURA_DURUM = 1 AND EFATURA_KULLAN = 1
+              AND COALESCE(SILINDI, 0) = 0 AND COALESCE(IPTAL, 0) = 0 AND COALESCE(TRIM(EFATURA_FATURANO), '') = ''
+            ORDER BY TARIHI DESC, BLKODU DESC
+            """, p => { p.Add("@f", from.ToDateTime(TimeOnly.MinValue)); p.Add("@t", to.AddDays(1).ToDateTime(TimeOnly.MinValue)); }, async r =>
+        {
+            var list = new List<SentInvoice>();
+            while (await r.ReadAsync(ct))
+                list.Add(new SentInvoice(
+                    r.GetInt64(0), GetString(r, 1)?.Trim(), r.GetDateTime(2), GetString(r, 3)?.Trim(), NullIfEmpty(GetString(r, 4)?.Trim()),
+                    Math.Round(GetDecimalFromDouble(r, 5) ?? 0, 2, MidpointRounding.AwayFromZero),
+                    GetDecimalFromDouble(r, 6) is { } u ? Math.Round(u, 2, MidpointRounding.AwayFromZero) : null,
+                    GetInt(r, 7), NullIfEmpty(GetString(r, 8)?.Trim()), NullIfEmpty(GetString(r, 9)?.Trim()),
+                    null, NullIfEmpty(GetString(r, 10)?.Trim()), GetInt(r, 11), false));
+            return list;
+        }, ct);
+
     public async Task<WolvoxSettings> ReadSettingsAsync(CancellationToken ct = default)
     {
         var s = await db.QueryAsync("""

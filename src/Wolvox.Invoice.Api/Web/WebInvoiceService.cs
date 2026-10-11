@@ -664,6 +664,9 @@ public sealed class WebInvoiceService(
 
     public const string SourceKolayFatura = "KOLAY_FATURA";
     public const string SourceWolvox = "WOLVOX";
+
+    /// <summary>WOLVOX'ta elle kesilmiş, EDM'ye HENÜZ gönderilmemiş fatura ("EDM'ye taslak gönder" düğmesi çıkar).</summary>
+    public const string SourceWolvoxUnsent = "WOLVOX_UNSENT";
     public const string WolvoxPrefix = "WX-";
 
     /// <summary>WOLVOX'tan gönderilen faturanın liste kimliği "WX-&lt;FATURA.BLKODU&gt;" → BLKODU; değilse null.</summary>
@@ -681,6 +684,32 @@ public sealed class WebInvoiceService(
             w.EInvoiceAccount == 2 ? "USD" : "TRY", InvoiceStatus.Created,
             w.EInvoiceNo ?? w.InvoiceNo, w.InvoiceNo, w.EInvoiceNo, WolvoxPdfKey(state) is not (null, null),
             true, 2, SourceWolvox, w.Cancelled, w.EInvoiceAccount == 2 ? w.TotalUsd : null);
+    }
+
+    /// <summary>WOLVOX'ta kesilmiş, gönderilmemiş fatura → liste satırı (kesen = WOLVOX'ta kaydeden, PDF yok: EDM'de belge henüz yok).</summary>
+    public static InvoiceListItem FromWolvoxUnsent(WolvoxWriteContextReader.SentInvoice w) =>
+        new(WolvoxPrefix + w.Id.ToString(CultureInfo.InvariantCulture), DateOnly.FromDateTime(w.Date),
+            new DateTimeOffset(w.Date), w.RecordedBy, w.CustomerCode, w.CustomerName, w.TotalTl,
+            w.EInvoiceAccount == 2 ? "USD" : "TRY", InvoiceStatus.Created,
+            w.InvoiceNo, w.InvoiceNo, null, false,
+            true, 1, SourceWolvoxUnsent, false, w.EInvoiceAccount == 2 ? w.TotalUsd : null);
+
+    /// <summary>
+    /// "EDM'ye taslak gönder": WOLVOX'ta kesilmiş gönderilmemiş faturayı şirketin EDM'sine taslak yükler (WOLVOX'a numara yazılır).
+    /// Kimlik "WX-&lt;BLKODU&gt;". Sonuç JSON: ok, error_code, errors, uuid, edm_no, written_back, warnings.
+    /// </summary>
+    public async Task<object> SendWolvoxToEdmAsync(string externalId, string user, string? ip, CancellationToken ct)
+    {
+        if (WolvoxListId(externalId) is not { } id)
+            return new { ok = false, error_code = "VALIDATION_ERROR", errors = new[] { "Geçersiz fatura kimliği." } };
+        var r = await api.SendWolvoxInvoiceToEdmAsync(id, ct);
+        users.Audit(user, "wolvox_edm_draft", r.Ok ? (r.WrittenBack ? "OK" : "NO_WRITEBACK") : (r.ErrorCode ?? "FAILED"), externalId, ip,
+            r.Uuid is { } u ? $"uuid={u} no={r.EdmNo}" : null);
+        return new
+        {
+            ok = r.Ok, error_code = r.ErrorCode, errors = r.Error is null ? Array.Empty<string>() : new[] { r.Error },
+            uuid = r.Uuid, edm_no = r.EdmNo, written_back = r.WrittenBack, warnings = r.Warnings,
+        };
     }
 
     /// <summary>Son kesilen faturalar (yan panel): en yeni <paramref name="limit"/> fatura.</summary>
@@ -722,6 +751,13 @@ public sealed class WebInvoiceService(
                 var extra = sent.Take(MaxListItems).Where(w => !ours.Contains(w.Id)).Select(FromWolvox).ToList();
                 wolvoxCount = extra.Count;
                 items.AddRange(extra);
+
+                // WOLVOX'ta kesilmiş ama gönderilmemiş faturalar: "EDM'ye taslak gönder" ile EDM'ye taslak yüklenebilir
+                var unsent = await new WolvoxWriteContextReader(db).ReadUnsentEInvoicesAsync(f, t, MaxListItems + 1, ct);
+                if (unsent.Count > MaxListItems) warnings.Add($"WOLVOX'ta gönderilmemiş faturaların ilk {MaxListItems} kaydı gösteriliyor; aralığı daraltın.");
+                var pending = unsent.Take(MaxListItems).Where(w => !ours.Contains(w.Id)).Select(FromWolvoxUnsent).ToList();
+                wolvoxCount += pending.Count;
+                items.AddRange(pending);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

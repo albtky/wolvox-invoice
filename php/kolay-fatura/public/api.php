@@ -289,6 +289,12 @@ if ($method === 'GET' && $route === '/reports/invoices/zirve') {
     Http::error('BACKEND_ERROR', 'Excel alınamadı (' . $status . ').', 502);
 }
 
+// WOLVOX'ta kesilmiş, gönderilmemiş faturayı EDM'ye taslak yükle (WX-<BLKODU>; CSRF yukarıda POST için zorunlu). EDM oturumu açtığı için yapay zekâ sınırıyla aynı.
+if ($method === 'POST' && preg_match('#^/invoices/(WX-[1-9][0-9]{0,11})/edm-draft$#D', $route, $m)) {
+    limit('ai:' . strtolower($username), 20, 60);
+    forward($gateway, 'POST', '/invoices/' . $m[1] . '/edm-draft', $username, $ip, null, '{}');
+}
+
 /** Rapor sorgusu: from/to yyyy-mm-dd (boşsa servis bu ayı alır), kind giden|gelen. */
 function reportQuery(): array
 {

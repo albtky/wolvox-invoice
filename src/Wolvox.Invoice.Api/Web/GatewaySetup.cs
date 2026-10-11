@@ -93,6 +93,10 @@ public static class GatewaySetup
         g.MapGet("/invoices", async (string? from, string? to, string? include, WebInvoiceService svc, CancellationToken ct) =>
             await WebSetup.InvoiceList(from, to, include, svc, ct));
 
+        // WOLVOX'ta kesilmiş gönderilmemiş faturayı EDM'ye taslak yükle (WOLVOX'a numara yazar; GİB'e gönderim yok)
+        g.MapPost("/invoices/{externalId}/edm-draft", async (string externalId, HttpContext ctx, WebInvoiceService svc, CancellationToken ct) =>
+            Results.Json(await svc.SendWolvoxToEdmAsync(externalId, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
+
         // EDM'den fatura PDF'i (yalnızca okuma); kullanıcı başına sınır yapay zekâ ile aynı (her istek EDM oturumu açar)
         g.MapGet("/invoices/{externalId}/pdf", async (string externalId, HttpContext ctx, WebInvoiceService svc, CancellationToken ct) =>
             WebSetup.PdfResponse(await svc.PdfAsync(externalId, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
