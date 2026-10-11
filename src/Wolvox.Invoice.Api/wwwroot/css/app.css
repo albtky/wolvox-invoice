@@ -114,13 +114,14 @@ a.btn { text-decoration: none; }
 /* ---------- üst çubuk (yüzen kart) ---------- */
 .topbar { position: sticky; top: 0; z-index: 20; padding: .75rem 1.5rem 0; }
 .topbar-inner {
-  max-width: 1280px; margin: 0 auto; padding: .6rem .9rem .6rem 1.1rem; display: flex; align-items: center; gap: 1.1rem;
-  background: rgba(255, 255, 255, .88); backdrop-filter: blur(12px); border: 1px solid rgba(227, 234, 245, .9);
+  max-width: 1280px; margin: 0 auto; padding: .6rem .9rem .6rem 1.1rem; display: flex; align-items: center; gap: 1.1rem;  background: rgba(255, 255, 255, .88); backdrop-filter: blur(12px); border: 1px solid rgba(227, 234, 245, .9);
   border-radius: var(--radius); box-shadow: var(--shadow);
 }
 .brand-logo { display: flex; align-items: center; flex: none; border-radius: 8px; }
 .brand-logo img { display: block; height: 40px; width: auto; }
-.badges { display: flex; gap: .5rem; flex-wrap: wrap; flex: 0 1 auto; min-width: 0; overflow: hidden; }   /* uzun rozet sayfa düğmelerinin üzerine taşmasın */
+/* Rozetler tek satır: sığmayan kısım kırpılır (eskiden 3 satıra sarılıp görünmeden üst çubuğu 139 px'e uzatıyordu); sayfa düğmelerinin üzerine taşmaz */
+.badges { display: flex; gap: .5rem; flex-wrap: nowrap; flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.badges .badge { flex: none; }
 /* üst gezinme: rozetlerin hemen sağında "Faturalar" */
 .top-nav { flex: none; display: flex; align-items: center; }   /* daralmaz; rozetler gerekirse alt satıra kayar */
 .top-nav + .user-menu { margin-left: auto; }
@@ -132,7 +133,7 @@ a.btn { text-decoration: none; }
 .user-menu { flex: none; }
 .user-menu { display: flex; align-items: center; gap: .7rem; }
 .avatar { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; background: var(--primary-50); color: var(--primary); font-weight: 700; font-size: .86rem; border: 1px solid var(--primary-100); flex: none; }
-.user-name { font-weight: 600; color: var(--text-2); white-space: nowrap; }
+.user-name { font-weight: 600; color: var(--text-2); white-space: nowrap; max-width: 7.5rem; overflow: hidden; text-overflow: ellipsis; }   /* uzun ad Çıkış düğmesini taşırmasın */
 
 /* Satır adı kutusu (faturada görünecek ad; stok kartı adı yer tutucuysa) */
 .line-desc { width: 100%; margin-top: .35rem; height: 34px; padding: 0 .6rem; font: inherit; font-size: .85rem; border: 1px solid var(--border, #d9dee7); border-radius: 8px; background: #fff; color: inherit; }
@@ -140,10 +141,15 @@ a.btn { text-decoration: none; }
 
 /* Şirket seçici (çok şirketli çalışma): varsayılan dışı şirkette üst çubuğun altına renkli bant (yanlış şirkete fatura kesmeyi önler) */
 .company-box { display: inline-flex; align-items: center; }
-.company-select { height: 38px; max-width: 260px; padding: 0 2rem 0 .8rem; border: 1px solid var(--primary-100); border-radius: 10px; background-color: var(--primary-50); color: var(--primary); font: inherit; font-weight: 600; font-size: .86rem; cursor: pointer; text-overflow: ellipsis; }
+.company-select { height: 38px; max-width: 100%; width: clamp(150px, 16vw, 240px); padding: 0 2rem 0 .8rem; border: 1px solid var(--primary-100); border-radius: 10px; background-color: var(--primary-50); color: var(--primary); font: inherit; font-weight: 600; font-size: .86rem; cursor: pointer; text-overflow: ellipsis; }
 .company-select:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 body.company-alt .topbar { box-shadow: inset 0 -4px 0 #d97706; }
 body.company-alt .company-select { background-color: #fef3c7; border-color: #f59e0b; color: #92400e; }
+/* Çok şirketli: ortam rozetleri gizlenir (görünmeyecek kadar daralınca 3 satıra sarılıp üst çubuğu uzatıyordu; "salt okunur" bilgisi seçicide,
+   hangi şirket olduğu turuncu bantta). Seçici yer kapladığı için sayfa düğmelerinde yalnızca aktif sayfanın etiketi görünür. */
+body.multi-company .badges { display: none; }
+body.multi-company .nav-btn:not(.active) { padding: .38rem .62rem; }
+body.multi-company .nav-btn:not(.active) span { display: none; }
 
 /* ---------- rozetler / uyarılar ---------- */
 .badge { display: inline-flex; align-items: center; gap: .35rem; font-size: .76rem; font-weight: 600; padding: .2rem .6rem; border-radius: 999px; background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); white-space: nowrap; }
@@ -668,12 +674,18 @@ body.company-alt .company-select { background-color: #fef3c7; border-color: #f59
   .nav-btn { padding: .36rem .48rem; }
   .user-menu .btn { padding: 0 .55rem; }
 }
-/* Çok şirketli: dar ekranda şirket seçici ve Çıkış üst çubuğun ikinci satırına iner (tek şirketli düzen değişmez) */
-@media (max-width: 680px) {
+/* Çok şirketli: telefon ve küçük tablette şirket seçici ve Çıkış üst çubuğun ikinci satırına iner (tek şirketli düzen değişmez) */
+@media (max-width: 900px) {
   body.multi-company .topbar-inner { flex-wrap: wrap; row-gap: .4rem; }
-  body.multi-company .top-nav + .user-menu { margin-left: 0; flex: 1 1 100%; justify-content: space-between; gap: .5rem; }
+  body.multi-company .top-nav + .user-menu { margin-left: 0; flex: 1 1 100%; justify-content: space-between; gap: .5rem; min-width: 0; }
   body.multi-company .company-box { flex: 1 1 auto; min-width: 0; }
   body.multi-company .company-select { width: 100%; max-width: none; font-size: .82rem; }
+  body.multi-company .top-nav { margin-left: auto; }
+}
+/* Çok dar telefon (≤400 px): sığmayan düğme taşmasın, alt satıra insin */
+@media (max-width: 400px) {
+  .topbar-inner { flex-wrap: wrap; row-gap: .35rem; }
+  .nav-btn { padding: .36rem .42rem; }
 }
 @media (max-width: 360px) {
   .brand-logo img { height: 22px; }
