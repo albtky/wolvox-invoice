@@ -56,11 +56,22 @@ $db = Join-Path $InstallDir 'data\submissions.db'
 if (Test-Path $db) { Copy-Item $db (Join-Path $backup 'submissions.db') }
 
 Write-Host "== Yeni surum kopyalaniyor"
+# Gecici kilit (antivirus taramasi, kapanan surecin acik tutamaci) icin tekrar dene (2026-10-12: exe "baska bir islem tarafindan kullaniliyor" hatasi)
+function Copy-Retry([string]$Source, [string]$Destination) {
+    for ($a = 1; $a -le 10; $a++) {
+        try { Copy-Item -LiteralPath $Source -Destination $Destination -Recurse -Force -ErrorAction Stop; return }
+        catch {
+            if ($a -eq 10) { throw }
+            Write-Warning "Kopyalama denemesi $a/10 basarisiz ($(($_.Exception.Message -split "`n")[0])); 5 sn sonra tekrar"
+            Start-Sleep -Seconds 5
+        }
+    }
+}
 # Kopyalama hatasi (kilitli dosya vb.) betigi durdurursa servis kapali ve surumler karisik kalir → yakala, geri don (2026-10-10)
 $copied = $true
 try {
     Get-ChildItem -LiteralPath $pkg -Force | Where-Object { $_.Name -notin $keep } |
-        ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $InstallDir -Recurse -Force }
+        ForEach-Object { Copy-Retry $_.FullName $InstallDir }
 } catch { Write-Warning "Kopyalama: $($_.Exception.Message)"; $copied = $false }
 
 $h = $null
@@ -76,7 +87,7 @@ Write-Warning "Servis yanit vermedi -> ESKI SURUME DONULUYOR"
 Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 2
 Get-ChildItem -LiteralPath $backup -Force | Where-Object { $_.Name -ne 'submissions.db' } |
-    ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $InstallDir -Recurse -Force }
+    ForEach-Object { Copy-Retry $_.FullName $InstallDir }
 try { Start-Service -Name $ServiceName -ErrorAction Stop; $h2 = Health (Join-Path $InstallDir '.env') }
 catch { $h2 = "baslamadi: $($_.Exception.Message) (Olay Goruntuleyicisi / .\Wolvox.Invoice.Api.exe ile hatayi gorun)" }
 Write-Host "Geri donus sonrasi health: $h2"
