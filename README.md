@@ -8,8 +8,10 @@ Kaynak sistemlerden (web sitesi, sipariş sistemi vb.) gelen faturaları doğrul
 - Fatura WOLVOX'a ancak **onaydan sonra** yazılır; tek transaction, ardından geri okuma doğrulaması.
 - e-belge modunda fatura WOLVOX'a e-Arşiv/e-Fatura olarak yazılır, e-belge XML'i (UBL-TR) üretilir, **EDM web servisine** yüklenir ve EDM'nin verdiği numara WOLVOX'a geri yazılır.
 - **Kolay Fatura web arayüzü:** faturayı tarayıcıdan 4 adımda ya da serbest bir mesajdan (yapay zekâ doldurur, kullanıcı onaylar) keser; WOLVOX'a yeni **cari ve stok kartı** açar; kesilen, WOLVOX'tan gönderilen ve **EDM'ye gelen** faturaları listeler.
+- **Çok şirketli:** aynı site ve aynı kullanıcılarla birden fazla WOLVOX şirketi (şu an **001 Prodos Bilişim** ve **007 Yz Robotik**); sağ üstte şirket seçici. Her şirketin kendi veritabanı, EDM hesabı, sayaçları ve işlem kaydı vardır; ikinci şirket ayarları 001'den miras almaz ve yazma bayrağı verilmedikçe salt okunur çalışır ([docs/multi-company.md](docs/multi-company.md)).
+- **WOLVOX'ta elle kesilen faturayı EDM'ye gönderme:** Faturalar sayfasında WOLVOX'ta kesilip gönderilmemiş faturalar listelenir; **"EDM'ye taslak gönder"** UBL'i üretip şirketin EDM'sine taslak yükler ve numarayı WOLVOX'a yazar (çift belge korumalı). WOLVOX'un kendi gönderimi çalışmadığı şirketler (007: lisans VKN'si farklı) için.
 
-> **Durum (2026-10-09): canlıda.** Kolay Fatura (PHP sürümü) `https://fatura.prodos.com.tr` adresinde; faturalar Cloudflare Tunnel üzerinden WOLVOX sunucusundaki servise gider ve **production WOLVOX'a (şirket 001)** yazılır. EDM'ye **numaralı taslak** yüklenir; GİB'e gönderim EDM portalından yapılır. Kalan production işleri (kısıtlı Firebird kullanıcısı, yedek provası, Firebird portunun kapatılması): [docs/production-readiness.md](docs/production-readiness.md). EDM ayrıntıları: [docs/edm-integration.md](docs/edm-integration.md).
+> **Durum (2026-10-12): canlıda.** Kolay Fatura (PHP sürümü) `https://fatura.prodos.com.tr` adresinde; faturalar Cloudflare Tunnel üzerinden WOLVOX sunucusundaki servise gider ve **production WOLVOX'a (şirket 001, ve 007 yazma açıldıktan sonra)** yazılır. EDM'ye **numaralı taslak** yüklenir; GİB'e gönderim EDM portalından yapılır. Kalan production işleri (kısıtlı Firebird kullanıcısı, yedek provası, Firebird portunun kapatılması): [docs/production-readiness.md](docs/production-readiness.md). EDM ayrıntıları: [docs/edm-integration.md](docs/edm-integration.md).
 
 ## Nasıl çalışır?
 
@@ -38,7 +40,8 @@ Ayrıntı: [docs/api.md](docs/api.md) (uç noktalar, hata kodları, internet sat
 - **Cari/stok arama:** Türkçe harf duyarsız; cari adı, kodu, VKN/TCKN; stok adı ve kodu. Bulunamazsa **"Bunu mu demek istediniz?"** önerileri çıkar (yazım hatası, fazladan kelime, şirket eki). Öneriler hiçbir zaman otomatik seçilmez.
 - **Dolar:** dolar fiyatla TL fatura ya da USD belge (yalnızca $ takipli caride). **Kur:** önerilen kur **TCMB döviz satış** (günlük bülten, tarihiyle); altında bilgi olarak **İş Bankası satış** kuru, ikisi de tek tıkla seçilir, kur elle de düzeltilebilir. WOLVOX'un kendi kuru (döviz kartındaki eski değeri yeniden yazdığı için) arayüzde kullanılmaz; dolar takipli caride kur girilmeden fatura kesilmez.
 - **Seçenek çubuğu:** "EDM'ye taslak" anahtarı (kapalıyken fatura yalnızca WOLVOX'a yazılır, WOLVOX'tan gönderilir), tek tıkla `Fatura ₺ TL / $ USD`, kesilen faturanın EDM'deki **PDF**'ini önizleme ve indirme.
-- **Faturalar sayfası:** Kolay Fatura'dan kesilen faturalar, tarih aralığıyla (Bugün / Bu hafta / Bu ay / Geçen ay / Son 30 gün); WOLVOX'taki güncel durumla (silinmiş, WOLVOX'tan gönderilmiş) ve PDF'iyle. **"WOLVOX'tan gönderilenler"** düğmesi WOLVOX'tan kesilip EDM'ye gönderilen faturaları da listeye ekler. Yan panelde son 5 fatura.
+- **Faturalar sayfası:** Kolay Fatura'dan kesilen faturalar, tarih aralığıyla (Bugün / Bu hafta / Bu ay / Geçen ay / Son 30 gün); WOLVOX'taki güncel durumla (silinmiş, WOLVOX'tan gönderilmiş) ve PDF'iyle. **"WOLVOX'taki faturalar"** düğmesi WOLVOX'ta kesilen faturaları da listeye ekler: EDM'ye gönderilenler ve henüz **gönderilmemişler** (gönderilmemiş satırda "EDM'ye taslak gönder"; EDM'de elle kesilmiş olabilir, göndermeden kontrol edin). Yan panelde son 5 fatura.
+- **Şirket seçici ve satır adı:** çok şirketli kurulumda sağ üstte şirket seçici (varsayılan dışı şirkette turuncu bant); ürün satırında isteğe bağlı **"Faturada görünecek ad"** (stok kartı adı yer tutucu olan şirketler için; boşsa stok kartı adı).
 - **Gelen Faturalar:** EDM'ye gelen e-faturalar (gönderen, tutar, profil/tip, kabul/red durumu, PDF); yalnızca görüntüleme, EDM'deki okundu bilgisi değişmez. **"Alışa işle":** gelen e-faturayı WOLVOX'ta tedarikçi carisine alış faturası olarak yazar (tedarikçi VKN'den, satırlar stok kartlarına eşlenir ve seçim hatırlanır, mükerrer kontrolü, e-faturayla toplam karşılaştırması, sayfa içi onay). Ayrı yazma izniyle (`WOLVOX_ALLOW_PURCHASE_WRITE`) açılır; kapalıyken yalnızca önizleme.
 - **Cari ekle / Stok ekle:** WOLVOX'a yeni cari (ünvan, VKN/TCKN, vergi dairesi, adres, il/ilçe, telefon, e-posta; e-Fatura/e-Arşiv GİB listesinden) ve stok (ad, barkod, KDV, $/TL satış fiyatı, KDV dahil/hariç; TL fiyat TCMB kuruyla dolara çevrilebilir) kartı. Kodu WOLVOX'un sayacı verir; önce "Kontrol et" (mükerrer VKN/barkod/ad, sıradaki kod), sonra sayfa içi onayla "Kaydet". Ayrı yazma izniyle (`WOLVOX_ALLOW_CARD_WRITE`) açılır.
 - **Ekran düzeni:** masaüstü, dar pencere ve telefonda çalışır; ürün kalemleri alan genişliğine göre düzen değiştirir.
@@ -101,6 +104,10 @@ powershell -ExecutionPolicy Bypass -File scripts\deploy\publish.ps1
 
 Sunucuda Windows servisi olarak kurulum, güncelleme ve kaldırma: [docs/deployment-windows-service.md](docs/deployment-windows-service.md). Güncelleme özetle: paketi sunucuda açıp yönetici PowerShell'de `scripts\update-service.ps1` (yedek alır; `.env`, `data`, `logs` korunur; servis yanıt vermezse eski sürüme döner). Hosting'deki PHP dosyaları servisten **sonra** güncellenir.
 
+İkinci şirket (007) için sunucu `.env`'ine blok: `scripts\add-company-007.ps1 -EnvPath C:\WolvoxInvoiceApi\.env [-EnableWrite]` (yedek alır; yalnızca anahtar adlarını yazar). Şirkete özel gerçek firma verisi (`companies/<kod>/config/`: satıcı bilgisi, XSLT) git dışıdır; ayrı zip ile sunucuya taşınır.
+
+**Geliştirme bilgisayarı (2026-10-12):** .NET 8 SDK, PHP 8.1+ (tek bağımlılıksız test: `php php/kolay-fatura/tests/run.php`) ve git gerekir. Paket üretimi: `scripts\deploy\publish.ps1` (testlerle birlikte) ve `scripts\php\package.ps1`; hosting zip'inde yollar ileri bölü (`/`) olmalıdır (cPanel).
+
 ## Proje yapısı
 
 ```text
@@ -113,7 +120,9 @@ src/Wolvox.Invoice.Edm/               EDM web servisi istemcisi (WSDL'den üreti
 src/Wolvox.Invoice.Api/               HTTP API v1 + Windows servisi; Web/: Kolay Fatura arayüzü (giriş, yapay zekâ,
                                       sertifika, kart servisi, TCMB/İş Bankası kurları) ve PHP geçidi,
                                       wwwroot/: sayfalar (.NET ve PHP ortak)
+                                      Api/CompanyRuntime.cs + Core/Config/CompanyCatalog.cs: çok şirketli çalışma
 php/kolay-fatura/                     Kolay Fatura PHP sürümü (paylaşımlı hosting ön yüzü)
+companies/<kod>/                      şirkete özel yerel yapılandırma (git dışı: satıcı bilgisi, XSLT, docs/diff)
 src/Wolvox.Invoice.Cli/               geliştirme ve doğrulama araçları
 tests/Wolvox.Invoice.Tests/           birim testleri
 scripts/                              keşif (salt okunur SQL), DB diff, API testleri, dağıtım betikleri

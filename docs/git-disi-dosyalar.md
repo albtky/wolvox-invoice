@@ -47,6 +47,10 @@ Projede **olmayan**, kullanıcının bildiği hesaplar: cPanel (`pdgrup`), Cloud
 | `config/edm-supplier.local.json` | Firma bilgisi (production'dan gönderilmiş referanstan) | ticari | `edm-extract-config --supplier` | Sunucuda da var |
 | `config/edm-xslt/` | WOLVOX'un e-belge XSLT şablonu | hayır | `edm-extract-config` | Sunucuda da var |
 | `config/edm-kamu.local.json` | KAMU IBAN | hassas | `edm-extract-config --kamu` | Sunucuda da var |
+| `companies/<kod>/config/` (007: `edm-supplier.local.json`, `edm-xslt/`) | Çok şirketli: şirkete özel satıcı bilgisi ve XSLT (007 = Emrullah Yolasığmaz, TCKN) | ticari | 007'nin EDM'den gönderilmiş UBL'inden `edm-extract-config … --company 007` | Sunucuda `C:\WolvoxInvoiceApi\companies\007\config\` (ayrı zip `WolvoxInvoiceApi-007-yapilandirma-*.zip`) |
+| `companies/<kod>/docs/diff/` | Şirkete özel referans UBL/golden çıktıları (gerçek müşteri verisi) | **gerçek müşteri verisi** | CLI `--company` komutları | Yalnızca bu bilgisayar |
+| `.env` içindeki `COMPANY_007_*` | 007 Firebird kullanıcı/şifre, EDM kullanıcı/şifre, yazma bayrakları | **gizli** | elle / `scripts\deploy\add-company-007.ps1` (sunucu) | Sunucu `.env` + yerel kopya; değerler parola yöneticisinde |
+| `publish/env.hosting`, `publish/env.sunucu`, `publish/env.sunucu-edm.txt` | Kullanıcıya verilen `.env` şablonları (gizli değer içerebilir) | **gizli** | Claude / elle | Yalnızca geçici; hedefe aktarıp **sil** (`publish/` git dışı) |
 | `.claude/settings.local.json`, `.claude/launch.json` | Claude Code yerel ayarları | hayır | – | |
 | `php/kolay-fatura/templates/`, `public/{css,js,img}/` | Yerel PHP denemesi kopyaları | hayır | `scripts\php\package.ps1 -Dev` | |
 | `C:\Users\W11\kolay-fatura-kullanici\` (depo dışı) | `cli/` (CLI derlemesi), `.env` (sahte), `users.db` (PHP kullanıcısı), `kontrol/` | **evet** (`users.db`) | – | Hosting `users.db`'sinin kaynağı; yeni PHP kullanıcısı buradan |
