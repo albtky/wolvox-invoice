@@ -12,7 +12,8 @@ public sealed record CardSettings(
     int BarcodeType,              // AYAR.STOK_BARKOD_TIPI → STOK.BARKOD_TIPI
     int SerialLotCostMatch,       // AYAR.STOK_SERILOT_MLYESLS → STOK.SERILOT_MALIYET_ESLESTIR
     int CreditLimitWarning,       // AYAR.CARI_KREDI_LIMIT_UYARI → CARI.KREDI_LIMIT_UYARI
-    string QrTransfer = "0");     // AYAR.CARI_KAREKOD_TRSALAN → CARI.KAREKOD_TRSALAN (VARCHAR; referanslarda '0')
+    string QrTransfer = "0",      // AYAR.CARI_KAREKOD_TRSALAN → CARI.KAREKOD_TRSALAN (VARCHAR; referanslarda '0')
+int BalanceWarning = 0);      // AYAR.STOK_BAKIYE_UYARI → STOK.BAKIYE_UYARI (001: 0 → yazılmaz; 007: 1, referans stok 10189)
 
 /// <summary>
 /// Yeni cari / stok kartının WOLVOX'ta ilk kayıtta yazılan satırları. Saf fonksiyon (DB'ye erişmez).
@@ -122,6 +123,8 @@ public static class CardPlanBuilder
             .Set("SIPARIS_DURUMU", 1)
             .Set("SERILOT_MALIYET_ESLESTIR", settings.SerialLotCostMatch)
             .Set("BARKOD_TIPI", settings.BarcodeType);
+        // Şirket ayarı: sıfırda yazılmaz (001 davranışı değişmez; yazım profili 0 doldurur)
+        if (settings.BalanceWarning != 0) plan.RowsOf("STOK").Single().Set("BAKIYE_UYARI", settings.BalanceWarning);
 
         if (s.PriceExclVat is { } price)
         {

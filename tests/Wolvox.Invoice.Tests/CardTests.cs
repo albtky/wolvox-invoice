@@ -126,6 +126,19 @@ public class CardTests
         Assert.Null(Lit(row, "BARKODU"));
     }
 
+    /// <summary>AYAR.STOK_BAKIYE_UYARI: 001'de 0 → STOK.BAKIYE_UYARI plana girmez; 007'de 1 → 1 yazılır (referans stok 10189, 007 kartlarının 1410'u).</summary>
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    public void Stok_BakiyeUyari_SirketAyarindan(int balanceWarning, bool expect)
+    {
+        var (s, _) = CardValidator.Stock(new StockCardRequest { Name = "X", VatRate = 20m }, Vat);
+        var plan = CardPlanBuilder.Stock(new CardPlanBuilder.StockInput(s!, Settings with { BalanceWarning = balanceWarning }, StokCounter, Now, "uzak"));
+        var row = Assert.Single(plan.Rows);
+        Assert.Equal(expect, row.Columns.ContainsKey("BAKIYE_UYARI"));
+        if (expect) Assert.Equal(1, Lit(row, "BAKIYE_UYARI"));
+    }
+
     [Fact]
     public void Stok_DolarFiyat_SekizSatir_Satis1()
     {

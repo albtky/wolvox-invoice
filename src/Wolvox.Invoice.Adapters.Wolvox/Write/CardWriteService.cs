@@ -33,7 +33,7 @@ public sealed class CardWriteService(WolvoxReadOnlyDb db)
     public async Task<CardSettings> ReadSettingsAsync(CancellationToken ct = default) =>
         await db.QueryAsync("""
             SELECT FIRST 1 DEPO_ADI, STOK_BIRIMI, STOK_SIP_EKLE, STOK_SIP_MIN_MIKTAR, STOK_SIP_EKLN_MIKTAR,
-                   STOK_BARKOD_TIPI, STOK_SERILOT_MLYESLS, CARI_KREDI_LIMIT_UYARI, CARI_KAREKOD_TRSALAN
+                   STOK_BARKOD_TIPI, STOK_SERILOT_MLYESLS, CARI_KREDI_LIMIT_UYARI, CARI_KAREKOD_TRSALAN, STOK_BAKIYE_UYARI
             FROM AYAR
             """, null, async r =>
         {
@@ -43,7 +43,8 @@ public sealed class CardWriteService(WolvoxReadOnlyDb db)
                 GetString(r, 0)?.Trim(),
                 string.IsNullOrEmpty(unit) ? "ADET" : unit.ToUpper(Tr),
                 GetInt(r, 2) ?? 0, GetDecimalFromDouble(r, 3) ?? 0, GetDecimalFromDouble(r, 4) ?? 0,
-                GetInt(r, 5) ?? 0, GetInt(r, 6) ?? 0, GetInt(r, 7) ?? 0, (GetInt(r, 8) ?? 0).ToString(CultureInfo.InvariantCulture));
+                GetInt(r, 5) ?? 0, GetInt(r, 6) ?? 0, GetInt(r, 7) ?? 0, (GetInt(r, 8) ?? 0).ToString(CultureInfo.InvariantCulture),
+                GetInt(r, 9) ?? 0);
         }, ct);
 
     /// <summary>Kart sayacı; türü (SAYACTIPI) beklenen değilse durur (yanlış sayaçla kod üretilmesin).</summary>
