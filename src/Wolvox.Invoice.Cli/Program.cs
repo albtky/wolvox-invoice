@@ -431,7 +431,8 @@ static async Task<(WritePlan Plan, InvoiceCounter Counter, ExchangeRate? Rate, s
     // e-belge: referansta EFATURA_KULLAN'dan (sayaç referansınki), aksi halde .env WOLVOX_EBELGE (sayaç cariye göre 23/43)
     var envParams = InvoiceWriteService.ParametersFromEnv(request, env, now);
     var eBelge = goldenHead is not null ? Convert.ToInt32(goldenHead["EFATURA_KULLAN"] ?? 0) == 1 : envParams.EBelge;
-    var calc = InvoiceCalculator.Calculate(request, eBelgeRounding: eBelge);
+    var moneyPrecision = (await new WolvoxWriteContextReader(db).ReadSettingsAsync()).MoneyPrecision;   // şirketin AYAR.PARA_HASSASIYETI (007: 2)
+    var calc = InvoiceCalculator.Calculate(request, moneyPrecision, eBelgeRounding: eBelge);
     var parameters = new PlanParameters(counterId, at, user, tracking, cash, recorded, eBelge,
         goldenHead is not null ? counterId : envParams.EFaturaCounterId, goldenHead is not null ? counterId : envParams.EArsivCounterId,
         goldenHead is not null ? counterId : envParams.PurchaseCounterId);

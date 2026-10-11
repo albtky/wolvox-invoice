@@ -417,7 +417,7 @@ public sealed class IncomingPurchaseService(
             if (request is not null)
             {
                 var (r, grand, dvz) = await api.PreviewAsync(request, ct);
-                var calc = InvoiceCalculator.Calculate(request);
+                var calc = InvoiceCalculator.Calculate(request, await api.MoneyPrecisionAsync(ct));
                 decimal R2(decimal v) => Math.Round(v, 2, MidpointRounding.AwayFromZero);
                 // Karşılaştırma e-faturanın para biriminde: TL → WOLVOX TL toplamı; USD → WOLVOX dolar karşılığı (dolar takipli cari)
                 decimal? oursNet = null, oursVat = null, oursTotal = null;

@@ -163,6 +163,20 @@ public sealed class InvoiceProcessorTests : IDisposable
     }
 
     [Fact]
+    public async Task ParaHassasiyeti_SirketAyarindanGelir()
+    {
+        // 007: AYAR.PARA_HASSASIYETI=2 → KDV grubu 2 haneye; 001: 4 hane
+        var req = Request(items: Item(price: 33.3333m));
+        var two = await new InvoiceProcessor(new IntegrationOptions(), _store, _customers, _stocks, () => new DateOnly(2026, 9, 29), moneyPrecision: 2)
+            .ProcessAsync(req);
+        Assert.Equal(2, two.Calculation!.Precision);
+
+        var four = await new InvoiceProcessor(new IntegrationOptions(), _store, _customers, _stocks, () => new DateOnly(2026, 9, 29))
+            .ProcessAsync(Request("TEST-0002", Item(price: 33.3333m)));
+        Assert.Equal(4, four.Calculation!.Precision);
+    }
+
+    [Fact]
     public async Task AutoInvoiceAcikOlsaBileYazimYapilmaz()
     {
         var r = await Processor(autoInvoice: true).ProcessAsync(Request());

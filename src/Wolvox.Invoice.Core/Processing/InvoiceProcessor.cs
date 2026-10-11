@@ -41,7 +41,8 @@ public sealed class InvoiceProcessor(
     SubmissionStore store,
     ICustomerLookup customers,
     IStockLookup stocks,
-    Func<DateOnly>? today = null)
+    Func<DateOnly>? today = null,
+    int moneyPrecision = InvoiceCalculator.DefaultPrecision)   // AYAR.PARA_HASSASIYETI (001: 4, 007: 2): çağıran şirketin ayarından verir
 {
     private readonly Func<DateOnly> _today = today ?? (() => DateOnly.FromDateTime(DateTime.Now));
     private readonly InvoiceValidator _validator = new(options, today);
@@ -162,7 +163,7 @@ public sealed class InvoiceProcessor(
         }
 
         // 5) Tutarlar
-        var calc = InvoiceCalculator.Calculate(request, eBelgeRounding: options.EBelge);
+        var calc = InvoiceCalculator.Calculate(request, moneyPrecision, eBelgeRounding: options.EBelge);
         result.Calculation = calc;
         var diffs = InvoiceCalculator.CompareTotals(calc, request.Totals);
         if (diffs.Count > 0)

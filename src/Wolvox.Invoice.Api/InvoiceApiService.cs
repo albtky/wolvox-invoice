@@ -63,14 +63,32 @@ public sealed class InvoiceApiService(
 {
     private readonly SemaphoreSlim _writeLock = new(1, 1);
 
-    private InvoiceProcessor Processor(SubmissionStore s) =>
-        new(options, s, new FirebirdCustomerLookup(db), new FirebirdStockLookup(db));
+    private int? _moneyPrecision;
 
-    public Task<ProcessingResult> SubmitAsync(InvoiceRequest request, CancellationToken ct) =>
-        Processor(store).ProcessAsync(request, ProcessMode.New, ct);
+    /// <summary>Şirketin AYAR.PARA_HASSASIYETI değeri (001: 4, 007: 2); okunamazsa 4 (001 varsayılanı). Başarılı okuma önbelleğe alınır.</summary>
+    public async Task<int> MoneyPrecisionAsync(CancellationToken ct)
+    {
+        if (_moneyPrecision is { } cached) return cached;
+        try
+        {
+            var p = (await new WolvoxWriteContextReader(db).ReadSettingsAsync(ct)).MoneyPrecision;
+            if (p is >= 0 and <= 6) { _moneyPrecision = p; return p; }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log.LogWarning("AYAR.PARA_HASSASIYETI okunamadı ({Type}); {Default} hane kullanılıyor.", ex.GetType().Name, InvoiceCalculator.DefaultPrecision);
+        }
+        return InvoiceCalculator.DefaultPrecision;
+    }
 
-    public Task<ProcessingResult> ReviseAsync(InvoiceRequest request, CancellationToken ct) =>
-        Processor(store).ProcessAsync(request, ProcessMode.Revise, ct);
+    private async Task<InvoiceProcessor> ProcessorAsync(SubmissionStore s, CancellationToken ct) =>
+        new(options, s, new FirebirdCustomerLookup(db), new FirebirdStockLookup(db), moneyPrecision: await MoneyPrecisionAsync(ct));
+
+    public async Task<ProcessingResult> SubmitAsync(InvoiceRequest request, CancellationToken ct) =>
+        await (await ProcessorAsync(store, ct)).ProcessAsync(request, ProcessMode.New, ct);
+
+    public async Task<ProcessingResult> ReviseAsync(InvoiceRequest request, CancellationToken ct) =>
+        await (await ProcessorAsync(store, ct)).ProcessAsync(request, ProcessMode.Revise, ct);
 
     public SubmissionRecord? Get(string externalId) => store.Get(externalId);
 
@@ -105,7 +123,7 @@ public sealed class InvoiceApiService(
     public async Task<Preview> PreviewAsync(InvoiceRequest request, CancellationToken ct)
     {
         using var scratch = SubmissionStore.OpenInMemory();
-        var check = await Processor(scratch).ProcessAsync(request, ProcessMode.New, ct);
+        var check = await (await ProcessorAsync(scratch, ct)).ProcessAsync(request, ProcessMode.New, ct);
         var resp = InvoiceResponse.From(check);
         if (check.Status == InvoiceStatus.Failed) return new Preview(resp, null);
         try
@@ -261,7 +279,7 @@ public sealed class InvoiceApiService(
     {
         var json = store.GetRequestJson(externalId);
         if (json is null) return null;
-        return await Processor(store).ProcessAsync(InvoiceJson.Deserialize(json), ProcessMode.New, ct);
+        return await (await ProcessorAsync(store, ct)).ProcessAsync(InvoiceJson.Deserialize(json), ProcessMode.New, ct);
     }
 
     /// <summary>
@@ -289,7 +307,7 @@ public sealed class InvoiceApiService(
 
             // Güncel ana veriyle yeniden doğrula (geçici depo: asıl kaydın durumu bozulmaz)
             using var scratch = SubmissionStore.OpenInMemory();
-            var check = await Processor(scratch).ProcessAsync(request, ProcessMode.New, ct);
+            var check = await (await ProcessorAsync(scratch, ct)).ProcessAsync(request, ProcessMode.New, ct);
             if (check.Status == InvoiceStatus.Failed)
             {
                 var resp = InvoiceResponse.From(check);
