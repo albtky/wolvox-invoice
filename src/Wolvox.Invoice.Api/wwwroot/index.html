@@ -339,7 +339,7 @@
         </label>
         <label><span class="lbl">Sıradaki fatura tarihi <span class="req" aria-hidden="true">*</span></span>
           <input id="rc-due" type="date" required>
-          <span class="field-hint">Dönemin başladığı gün; sonraki dönemler aynı güne düşer.</span>
+          <span class="field-hint">Faturanın kesileceği gün; sonraki dönemler aynı güne düşer.</span>
         </label>
         <label><span class="lbl">Kaç gün önce hatırlatılsın</span>
           <input id="rc-remind" type="number" min="0" max="60" step="1" value="7" inputmode="numeric">
@@ -349,6 +349,13 @@
           <div class="seg" id="rc-cur" role="group" aria-label="Fiyat para birimi">
             <button type="button" data-v="TRY" class="active">₺ TL</button><button type="button" data-v="USD">$ USD</button>
           </div>
+        </div>
+        <div class="span2 field-block">
+          <span class="field-label">Fatura dönemle ilişkisi</span>
+          <div class="seg" id="rc-basis" role="group" aria-label="Fatura dönem başında mı sonunda mı kesilir">
+            <button type="button" data-v="START" class="active">Dönem başında kesilir</button><button type="button" data-v="END">Dönem sonunda kesilir</button>
+          </div>
+          <span id="rc-period-hint" class="field-hint"></span>
         </div>
         <label class="span2"><span class="lbl">Fatura notu</span>
           <textarea id="rc-note" rows="2" maxlength="500" placeholder="Örn: {donem} dönemi bakım bedeli"></textarea>

@@ -774,7 +774,7 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
 .btn-danger-solid { background: var(--danger); border-color: var(--danger); color: #fff; }
 .btn-danger-solid:hover:not(:disabled) { background: #b91c1c; }
 .rc-filter { margin-bottom: .9rem; }
-#rc-cat, #rc-cur, #rc-filter { max-width: 100%; flex-wrap: wrap; }   /* dar ekranda düğmeler alt satıra geçsin, sayfa yana taşmasın */
+#rc-cat, #rc-cur, #rc-basis, #rc-filter { max-width: 100%; flex-wrap: wrap; }   /* dar ekranda düğmeler alt satıra geçsin, sayfa yana taşmasın */
 .rc-items { display: flex; flex-direction: column; gap: .7rem; }
 .rc-item { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(130px, .7fr) minmax(170px, .9fr);
   grid-template-areas: "main due amount" "actions actions actions"; gap: .6rem 1.2rem; padding: .95rem 1.1rem;

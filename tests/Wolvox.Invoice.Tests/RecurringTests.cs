@@ -59,6 +59,34 @@ public sealed class RecurringTests : IDisposable
         Assert.Equal("sabit not", RecurrenceSchedule.ResolveNote("sabit not", new DateOnly(2026, 10, 15), 1));
     }
 
+    [Fact]
+    public void Dönem_sonunda_kesilen_fatura_onceki_donemi_kapsar()
+    {
+        // 2027 tarihli yıllık hosting faturası 2026-2027 dönemini kapsar (fatura dönem sonunda kesilir)
+        var due = new DateOnly(2027, 6, 8);
+        Assert.Equal("08.06.2026 – 07.06.2027", RecurrenceSchedule.PeriodLabel(due, 12, RecurrenceSchedule.BasisEnd));
+        Assert.Equal("08.06.2027 – 07.06.2028", RecurrenceSchedule.PeriodLabel(due, 12, RecurrenceSchedule.BasisStart));
+        Assert.Equal("08.06.2027 – 07.06.2028", RecurrenceSchedule.PeriodLabel(due, 12));   // varsayılan: başında
+        // aylık: fatura Kasım'da dönem sonunda kesiliyorsa dönem Ekim
+        Assert.Equal("Ekim 2026", RecurrenceSchedule.PeriodLabel(new DateOnly(2026, 11, 15), 1, RecurrenceSchedule.BasisEnd));
+        Assert.Equal("Kasım 2026", RecurrenceSchedule.PeriodLabel(new DateOnly(2026, 11, 15), 1, RecurrenceSchedule.BasisStart));
+        Assert.Equal("08.06.2026 – 07.06.2027 hosting",
+            RecurrenceSchedule.ResolveNote("{donem} hosting", due, 12, RecurrenceSchedule.BasisEnd));
+    }
+
+    [Fact]
+    public void Donem_hesabi_depoda_saklanir_ve_gecersiz_deger_reddedilir()
+    {
+        var p = Plan() with { PeriodBasis = RecurrenceSchedule.BasisEnd };
+        _store.UpdateRecurring(p);
+        Assert.Equal(RecurrenceSchedule.BasisEnd, _store.GetRecurring("p1")!.PeriodBasis);
+        var i = Input();
+        i.PeriodBasis = "X";
+        Assert.Contains(RecurringValidator.Validate(i, Vat), m => m.Contains("Dönem hesabı"));
+        i.PeriodBasis = null;
+        Assert.Empty(RecurringValidator.Validate(i, Vat));
+    }
+
     // ---------- doğrulama ----------
 
     [Fact]

@@ -1773,7 +1773,7 @@
   const REC_CAT = { MAINTENANCE: "Bakım anlaşması", HOSTING: "Hosting", VDS: "VDS sunucu", OTHER: "Diğer" };
   const REC_PRESET = {
     MAINTENANCE: { title: "Aylık bakım anlaşması", months: 1, note: "{donem} dönemi bakım bedeli" },
-    HOSTING: { title: "Yıllık hosting", months: 12, note: "{donem} dönemi hosting bedeli" },
+    HOSTING: { title: "Yıllık hosting", months: 12, note: "{donem} dönemi hosting bedeli", basis: "END" },   // yıl sonunda kesilir: 2027 tarihli fatura 2026-2027 dönemi
     VDS: { title: "Aylık VDS sunucu kirası", months: 1, note: "{donem} dönemi VDS sunucu kirası" },
   };
   const REC_STATE = { overdue: ["Gecikmiş", "badge-danger"], due: ["Zamanı geldi", "badge-warn"], upcoming: ["Planlı", "badge-info"], paused: ["Duraklatıldı", ""] };
@@ -1949,12 +1949,37 @@
     sel.value = String(m);
   }
 
+  /** Sunucudaki RecurrenceSchedule.PeriodLabel ile aynı: START dönem fatura tarihinde başlar, END fatura tarihinde biter. */
+  function recPeriodLabel(dueIso, months, basis) {
+    if (!dueIso) return "";
+    const [y, m, d] = dueIso.split("-").map(Number);
+    const addMonths = (yy, mm, dd, n) => {
+      const first = new Date(yy, mm - 1 + n, 1);
+      return new Date(first.getFullYear(), first.getMonth(), Math.min(dd, new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate()));
+    };
+    const start = basis === "END" ? addMonths(y, m, d, -months) : new Date(y, m - 1, d);
+    if (months === 1) return start.toLocaleDateString("tr-TR", { month: "long", year: "numeric" });
+    const end = addMonths(start.getFullYear(), start.getMonth() + 1, start.getDate(), months);
+    end.setDate(end.getDate() - 1);
+    const f = (x) => x.toLocaleDateString("tr-TR", { day: "2-digit", month: "2-digit", year: "numeric" });
+    return f(start) + " – " + f(end);
+  }
+
+  function updateRcPeriodHint() {
+    const due = $("rc-due").value, months = Number($("rc-months").value), basis = segValue("rc-basis");
+    $("rc-period-hint").textContent = due
+      ? "Bu faturanın dönemi: " + recPeriodLabel(due, months, basis) + (basis === "END" ? " (fatura dönem bittikten sonra kesilir)" : " (fatura dönem başlarken kesilir)")
+      : "";
+  }
+
   function applyRcPreset(cat) {
     const p = REC_PRESET[cat];
     if (!p || rc.editing !== "new") return;
     if (!rc.titleTouched) $("rc-title").value = p.title;
     if (!rc.noteTouched) $("rc-note").value = p.note;
     setMonthsOption(p.months);
+    segSet("rc-basis", p.basis || "START");
+    updateRcPeriodHint();
   }
 
   function openRecurringForm(p) {
@@ -1966,6 +1991,7 @@
     $("rc-form-title").textContent = p ? "Planı düzenle" : "Yeni plan";
     segSet("rc-cat", p ? p.category : "MAINTENANCE");
     segSet("rc-cur", p ? p.price_currency : "TRY");
+    segSet("rc-basis", p ? p.period_basis || "START" : "START");
     $("rc-title").value = p ? p.title : "";
     $("rc-due").value = p ? p.next_due : state.me.today;
     $("rc-remind").value = p ? p.remind_days : 7;
@@ -1975,6 +2001,7 @@
     setMonthsOption(p ? p.period_months : 1);
     $("rc-customer-q").value = ""; $("rc-stock-q").value = ""; clear($("rc-stock-results")); $("rc-error").textContent = "";
     if (!p) applyRcPreset("MAINTENANCE");
+    updateRcPeriodHint();
     renderRcCustomer(); renderRcLines();
     $("rc-form").hidden = false;
     $("rc-form").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -1985,7 +2012,7 @@
   function recurringBody() {
     return {
       title: $("rc-title").value.trim(), category: segValue("rc-cat"), customer_code: rc.customer ? rc.customer.code : "",
-      period_months: Number($("rc-months").value), next_due: $("rc-due").value || null,
+      period_months: Number($("rc-months").value), period_basis: segValue("rc-basis"), next_due: $("rc-due").value || null,
       remind_days: $("rc-remind").value === "" ? 7 : Number($("rc-remind").value), price_currency: segValue("rc-cur"),
       note: $("rc-note").value.trim() || null, active: rc.editing === "new" ? true : $("rc-active").checked,
       lines: rc.lines.map((l) => ({ stock_code: l.stock_code, description: (l.description || "").trim() || null, quantity: l.quantity, price: l.price,
@@ -2139,6 +2166,9 @@
   $("rc-note").addEventListener("input", () => { rc.noteTouched = true; });
   for (const b of document.querySelectorAll("#rc-cat button")) b.addEventListener("click", () => { segSet("rc-cat", b.dataset.v); applyRcPreset(b.dataset.v); });
   for (const b of document.querySelectorAll("#rc-cur button")) b.addEventListener("click", () => { segSet("rc-cur", b.dataset.v); renderRcLines(); });
+  for (const b of document.querySelectorAll("#rc-basis button")) b.addEventListener("click", () => { segSet("rc-basis", b.dataset.v); updateRcPeriodHint(); });
+  $("rc-due").addEventListener("input", updateRcPeriodHint);
+  $("rc-months").addEventListener("change", updateRcPeriodHint);
   for (const b of document.querySelectorAll("#rc-filter button")) b.addEventListener("click", () => { rc.filter = b.dataset.v; segSet("rc-filter", b.dataset.v); renderRecurring(); });
   $("recurring-detach").addEventListener("click", () => { state.recurring = null; renderRecurringBanner(); });
   $("logout-btn").addEventListener("click", async () => {

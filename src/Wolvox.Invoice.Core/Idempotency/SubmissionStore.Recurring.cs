@@ -48,11 +48,14 @@ public sealed partial class SubmissionStore
                 PRIMARY KEY (plan_id, due_date)
             );
             """);
+        // Geçiş: fatura dönem başında mı sonunda mı kesilir (2026-10-13)
+        if (!ColumnExists("recurring_plans", "period_basis"))
+            Exec("ALTER TABLE recurring_plans ADD COLUMN period_basis TEXT NOT NULL DEFAULT 'START'");
     }
 
     private const string PlanColumns = """
         id, title, category, customer_code, customer_name, period_months, anchor_day, next_due, remind_days, price_currency, note,
-        lines_json, active, last_due, last_external_id, last_invoice_no, last_invoiced_at, created_by, created_at, updated_at
+        lines_json, active, last_due, last_external_id, last_invoice_no, last_invoiced_at, created_by, created_at, updated_at, period_basis
         """;
 
     private static string D(DateOnly d) => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
@@ -65,7 +68,8 @@ public sealed partial class SubmissionStore
         r.GetInt32(12) == 1,
         r.IsDBNull(13) ? null : ParseD(r.GetString(13)), r.IsDBNull(14) ? null : r.GetString(14), r.IsDBNull(15) ? null : r.GetString(15),
         r.IsDBNull(16) ? null : DateTimeOffset.Parse(r.GetString(16), CultureInfo.InvariantCulture),
-        r.GetString(17), DateTimeOffset.Parse(r.GetString(18), CultureInfo.InvariantCulture), DateTimeOffset.Parse(r.GetString(19), CultureInfo.InvariantCulture));
+        r.GetString(17), DateTimeOffset.Parse(r.GetString(18), CultureInfo.InvariantCulture), DateTimeOffset.Parse(r.GetString(19), CultureInfo.InvariantCulture),
+        r.GetString(20));
 
     /// <summary>Tüm planlar, sıradaki dönem tarihine göre (etkin olanlar önce).</summary>
     public IReadOnlyList<RecurringPlan> ListRecurring()
@@ -99,8 +103,8 @@ public sealed partial class SubmissionStore
         {
             Exec($"""
                 INSERT INTO recurring_plans({PlanColumns})
-                VALUES ($id, $title, $cat, $cc, $cn, $pm, $ad, $nd, $rd, $cur, $note, $lines, $act, $ld, $le, $ln, $la, $cb, $ca, $ua)
-                """, null,
+                VALUES ($id, $title, $cat, $cc, $cn, $pm, $ad, $nd, $rd, $cur, $note, $lines, $act, $ld, $le, $ln, $la, $cb, $ca, $ua, $pb)
+                """, null, ("$pb", p.PeriodBasis),
                 ("$id", p.Id), ("$title", p.Title), ("$cat", p.Category), ("$cc", p.CustomerCode), ("$cn", p.CustomerName),
                 ("$pm", p.PeriodMonths), ("$ad", p.AnchorDay), ("$nd", D(p.NextDue)), ("$rd", p.RemindDays), ("$cur", p.PriceCurrency),
                 ("$note", p.Note), ("$lines", JsonSerializer.Serialize(p.Lines, InvoiceJson.Options)), ("$act", p.Active ? 1 : 0),
@@ -119,7 +123,7 @@ public sealed partial class SubmissionStore
             cmd.CommandText = """
                 UPDATE recurring_plans SET title = $title, category = $cat, customer_code = $cc, customer_name = $cn, period_months = $pm,
                     anchor_day = $ad, next_due = $nd, remind_days = $rd, price_currency = $cur, note = $note, lines_json = $lines,
-                    active = $act, updated_at = $ua
+                    active = $act, updated_at = $ua, period_basis = $pb
                 WHERE id = $id
                 """;
             foreach (var (n, v) in new (string, object?)[]
@@ -127,7 +131,7 @@ public sealed partial class SubmissionStore
                 ("$id", p.Id), ("$title", p.Title), ("$cat", p.Category), ("$cc", p.CustomerCode), ("$cn", p.CustomerName),
                 ("$pm", p.PeriodMonths), ("$ad", p.AnchorDay), ("$nd", D(p.NextDue)), ("$rd", p.RemindDays), ("$cur", p.PriceCurrency),
                 ("$note", p.Note), ("$lines", JsonSerializer.Serialize(p.Lines, InvoiceJson.Options)), ("$act", p.Active ? 1 : 0),
-                ("$ua", p.UpdatedAt.ToString("O", CultureInfo.InvariantCulture)),
+                ("$ua", p.UpdatedAt.ToString("O", CultureInfo.InvariantCulture)), ("$pb", p.PeriodBasis),
             }) cmd.Parameters.AddWithValue(n, v ?? DBNull.Value);
             return cmd.ExecuteNonQuery() == 1;
         }

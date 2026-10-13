@@ -33,8 +33,9 @@ public sealed class RecurringService(SubmissionStore store, WolvoxDirectory dire
         return new
         {
             p.Id, p.Title, p.Category, p.CustomerCode, p.CustomerName, p.PeriodMonths, p.NextDue, p.RemindDays, p.PriceCurrency, p.Note,
-            NoteResolved = RecurrenceSchedule.ResolveNote(p.Note, p.NextDue, p.PeriodMonths),
-            PeriodLabel = RecurrenceSchedule.PeriodLabel(p.NextDue, p.PeriodMonths),
+            p.PeriodBasis,
+            NoteResolved = RecurrenceSchedule.ResolveNote(p.Note, p.NextDue, p.PeriodMonths, p.PeriodBasis),
+            PeriodLabel = RecurrenceSchedule.PeriodLabel(p.NextDue, p.PeriodMonths, p.PeriodBasis),
             p.Lines, p.Active,
             State = p.Active ? StateName(state) : "paused",
             DaysUntil = p.NextDue.DayNumber - today.DayNumber,
@@ -90,7 +91,7 @@ public sealed class RecurringService(SubmissionStore store, WolvoxDirectory dire
         var plan = new RecurringPlan(Guid.NewGuid().ToString("N"), i.Title!.Trim(), i.Category!, i.CustomerCode!.Trim(), customerName!,
             i.PeriodMonths, i.NextDue!.Value.Day, i.NextDue.Value, i.RemindDays, i.PriceCurrency!,
             string.IsNullOrWhiteSpace(i.Note) ? null : i.Note.Trim(), Clean(i.Lines), i.Active ?? true,
-            null, null, null, null, user, now, now);
+            null, null, null, null, user, now, now, i.PeriodBasis ?? RecurrenceSchedule.BasisStart);
         store.InsertRecurring(plan);
         users.Audit(user, "recurring_create", "OK", plan.Id, ip, plan.Title);
         log.LogInformation("Periyodik plan eklendi: {User} {Id} {Title}", user, plan.Id, plan.Title);
@@ -109,7 +110,7 @@ public sealed class RecurringService(SubmissionStore store, WolvoxDirectory dire
         var plan = old with
         {
             Title = i.Title!.Trim(), Category = i.Category!, CustomerCode = i.CustomerCode!.Trim(), CustomerName = customerName!,
-            PeriodMonths = i.PeriodMonths, AnchorDay = anchor, NextDue = due, RemindDays = i.RemindDays, PriceCurrency = i.PriceCurrency!,
+            PeriodMonths = i.PeriodMonths, PeriodBasis = i.PeriodBasis ?? old.PeriodBasis, AnchorDay = anchor, NextDue = due, RemindDays = i.RemindDays, PriceCurrency = i.PriceCurrency!,
             Note = string.IsNullOrWhiteSpace(i.Note) ? null : i.Note.Trim(), Lines = Clean(i.Lines), Active = i.Active ?? old.Active,
             UpdatedAt = DateTimeOffset.Now,
         };

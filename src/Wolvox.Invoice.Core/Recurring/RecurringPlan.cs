@@ -27,6 +27,10 @@ public sealed class RecurringInput
     /// <summary>Kaç ayda bir: 1 aylık, 3 üç aylık, 12 yıllık.</summary>
     public int PeriodMonths { get; set; } = 1;
 
+    /// <summary>Faturanın dönemle ilişkisi: START = fatura dönem başında kesilir (dönem fatura tarihinde başlar), END = dönem sonunda kesilir
+    /// (dönem fatura tarihinden önce biter: 08.06.2027 tarihli yıllık fatura 08.06.2026 – 07.06.2027 dönemini kapsar). Boşsa START.</summary>
+    public string? PeriodBasis { get; set; } = "START";
+
     /// <summary>Faturalanacak ilk / sıradaki dönem tarihi. Ayın günü bundan alınır (31'i olan ay kısa ise ayın son günü).</summary>
     public DateOnly? NextDue { get; set; }
 
@@ -46,7 +50,8 @@ public sealed record RecurringPlan(
     int PeriodMonths, int AnchorDay, DateOnly NextDue, int RemindDays, string PriceCurrency, string? Note,
     IReadOnlyList<RecurringLine> Lines, bool Active,
     DateOnly? LastDue, string? LastExternalId, string? LastInvoiceNo, DateTimeOffset? LastInvoicedAt,
-    string CreatedBy, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
+    string CreatedBy, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
+    string PeriodBasis = RecurrenceSchedule.BasisStart);
 
 public enum DueState
 {
@@ -79,17 +84,24 @@ public static class RecurrenceSchedule
     public static DueState State(DateOnly today, DateOnly nextDue, int remindDays) =>
         nextDue < today ? DueState.Overdue : nextDue <= today.AddDays(remindDays) ? DueState.Due : DueState.Upcoming;
 
-    /// <summary>Dönem adı: aylıkta "Ekim 2026", diğerlerinde "01.10.2026 – 30.09.2027".</summary>
-    public static string PeriodLabel(DateOnly due, int months)
+    public const string BasisStart = "START";
+    public const string BasisEnd = "END";
+
+    /// <summary>
+    /// Dönem adı. START: dönem fatura tarihinde başlar; END: fatura tarihinde biter (son gün fatura tarihinden bir gün önce).
+    /// Aylıkta "Ekim 2026", diğerlerinde "01.10.2026 – 30.09.2027".
+    /// </summary>
+    public static string PeriodLabel(DateOnly due, int months, string? basis = BasisStart)
     {
-        if (months == 1) return due.ToString("MMMM yyyy", Tr);
-        var end = due.AddMonths(months).AddDays(-1);
-        return due.ToString("dd.MM.yyyy", Tr) + " – " + end.ToString("dd.MM.yyyy", Tr);
+        var start = basis == BasisEnd ? due.AddMonths(-months) : due;
+        if (months == 1) return start.ToString("MMMM yyyy", Tr);
+        var end = start.AddMonths(months).AddDays(-1);
+        return start.ToString("dd.MM.yyyy", Tr) + " – " + end.ToString("dd.MM.yyyy", Tr);
     }
 
     /// <summary>Not şablonundaki <c>{donem}</c> yer tutucusunu dönem adıyla değiştirir.</summary>
-    public static string? ResolveNote(string? note, DateOnly due, int months) =>
-        string.IsNullOrWhiteSpace(note) ? null : note.Replace("{donem}", PeriodLabel(due, months), StringComparison.Ordinal).Trim();
+    public static string? ResolveNote(string? note, DateOnly due, int months, string? basis = BasisStart) =>
+        string.IsNullOrWhiteSpace(note) ? null : note.Replace("{donem}", PeriodLabel(due, months, basis), StringComparison.Ordinal).Trim();
 }
 
 public static class RecurringValidator
@@ -107,6 +119,7 @@ public static class RecurringValidator
         if (string.IsNullOrWhiteSpace(i.CustomerCode) || i.CustomerCode.Trim().Length > 40) e.Add("Cari seçin.");
         if (i.PeriodMonths is < 1 or > RecurrenceSchedule.MaxPeriodMonths) e.Add($"Periyot 1-{RecurrenceSchedule.MaxPeriodMonths} ay olmalı.");
         if (i.NextDue is null) e.Add("İlk fatura (dönem) tarihi gerekli.");
+        if (i.PeriodBasis is not (null or RecurrenceSchedule.BasisStart or RecurrenceSchedule.BasisEnd)) e.Add("Dönem hesabı geçersiz.");
         if (i.RemindDays is < 0 or > RecurrenceSchedule.MaxRemindDays) e.Add($"Hatırlatma 0-{RecurrenceSchedule.MaxRemindDays} gün olmalı.");
         if (i.PriceCurrency is not ("TRY" or "USD")) e.Add("Fiyat para birimi TRY ya da USD olmalı.");
         if (i.Note is { Length: > MaxNote }) e.Add($"Not en fazla {MaxNote} karakter olabilir.");
