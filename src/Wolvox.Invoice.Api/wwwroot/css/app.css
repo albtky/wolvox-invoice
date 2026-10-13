@@ -757,6 +757,53 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
   .gp-table .gp-amt { grid-area: amt; text-align: right; }
   .gp-table .gp-stock { grid-area: stock; min-width: 0; padding-top: .45rem !important; border-top: 1px dashed var(--border) !important; }
 }
+
+/* ---------- Periyodik faturalar ---------- */
+.nav-btn { position: relative; }
+.nav-count { position: absolute; top: -6px; right: -4px; display: grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px;
+  background: var(--danger); color: #fff; font-size: .7rem; font-weight: 700; line-height: 1; box-shadow: 0 0 0 2px var(--surface); }
+.nav-count[hidden] { display: none; }
+.recurring-banner { text-decoration: none; margin: 0 0 1rem; cursor: pointer; }
+.recurring-banner:hover { filter: brightness(.98); }
+#recurring-active { align-items: center; margin: 0 0 1rem; }
+#recurring-active > div { flex: 1; min-width: 0; }
+.rc-picked { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; margin-bottom: .4rem; }
+.rc-picked:empty { display: none; }
+.check-line { display: flex; align-items: center; gap: .55rem; font-weight: 600; color: var(--text-2); }
+.check-line input { width: auto; }
+.btn-danger-solid { background: var(--danger); border-color: var(--danger); color: #fff; }
+.btn-danger-solid:hover:not(:disabled) { background: #b91c1c; }
+.rc-filter { margin-bottom: .9rem; }
+#rc-cat, #rc-cur, #rc-filter { max-width: 100%; flex-wrap: wrap; }   /* dar ekranda düğmeler alt satıra geçsin, sayfa yana taşmasın */
+.rc-items { display: flex; flex-direction: column; gap: .7rem; }
+.rc-item { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(130px, .7fr) minmax(170px, .9fr);
+  grid-template-areas: "main due amount" "actions actions actions"; gap: .6rem 1.2rem; padding: .95rem 1.1rem;
+  border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); }
+.rc-item.rc-overdue { border-color: var(--danger-100); background: var(--danger-50); }
+.rc-item.rc-due { border-color: var(--warn-100); background: var(--warn-50); }
+.rc-item.rc-paused { opacity: .72; }
+.rc-main { grid-area: main; } .rc-due { grid-area: due; } .rc-amount { grid-area: amount; }
+.rc-main, .rc-due, .rc-amount { display: flex; flex-direction: column; gap: .15rem; min-width: 0; }
+.rc-amount { text-align: right; }
+.rc-title { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.rc-title strong { overflow-wrap: anywhere; }
+.rc-late { color: var(--danger); font-weight: 700; }
+.rc-actions { grid-area: actions; display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; padding-top: .7rem; border-top: 1px dashed var(--border-strong); }
+.rc-confirm-text { font-weight: 600; }
+.rc-line { display: grid; grid-template-columns: minmax(0, 1fr) 5.5rem 7.5rem auto 5.5rem auto auto; gap: .6rem; align-items: end; padding: .7rem .8rem;
+  border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-2); margin-bottom: .5rem; }
+.rc-line-name { display: flex; flex-direction: column; gap: .2rem; min-width: 0; }
+.rc-line-name strong { overflow-wrap: anywhere; }
+.rc-line-f { display: flex; flex-direction: column; gap: .2rem; font-size: .78rem; font-weight: 600; color: var(--text-2); }
+.rc-line-chk { flex-direction: row; align-items: center; gap: .35rem; padding-bottom: .55rem; white-space: nowrap; }
+.rc-line-chk input { width: auto; }
+.rc-line-total { font-weight: 700; padding-bottom: .55rem; white-space: nowrap; }
+@media (max-width: 820px) {
+  .rc-item { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "main main" "due amount" "actions actions"; }
+  .rc-line { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .rc-line-name { grid-column: 1 / -1; }
+  .rc-line-total { align-self: center; padding-bottom: 0; }
+}
 @media (max-width: 520px) {
   .purchase-card .card-head .icon-tile { display: none; }
   .gp-totals .table { min-width: 0; width: 100%; }

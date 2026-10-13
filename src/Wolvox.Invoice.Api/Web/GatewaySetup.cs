@@ -4,6 +4,7 @@ using System.Text;
 using Wolvox.Invoice.Core.Auth;
 using Wolvox.Invoice.Core.Cards;
 using Wolvox.Invoice.Core.Config;
+using Wolvox.Invoice.Core.Recurring;
 
 namespace Wolvox.Invoice.Api.Web;
 
@@ -116,6 +117,18 @@ public static class GatewaySetup
             await WebSetup.ReportList(from, to, kind, AuditUser(ctx), ClientIp(ctx), svc, ct)).RequireRateLimiting("gateway-ai");
         g.MapGet("/reports/invoices/zirve", async (string? from, string? to, string? kind, HttpContext ctx, InvoiceReportService svc, CancellationToken ct) =>
             await WebSetup.ReportZirve(from, to, kind, AuditUser(ctx), ClientIp(ctx), svc, ct)).RequireRateLimiting("gateway-ai");
+
+        // Periyodik faturalar (web arayüzüyle aynı servis; entegrasyonun kendi deposu, WOLVOX'a yazmaz)
+        g.MapGet("/recurring", (RecurringService svc) => Results.Json(svc.List()));
+        g.MapGet("/recurring/summary", (RecurringService svc) => Results.Json(svc.Summary()));
+        g.MapPost("/recurring", async (RecurringInput i, HttpContext ctx, RecurringService svc, CancellationToken ct) =>
+            Results.Json(await svc.CreateAsync(i, AuditUser(ctx), ClientIp(ctx), ct)));
+        g.MapPost("/recurring/{id}", async (string id, RecurringInput i, HttpContext ctx, RecurringService svc, CancellationToken ct) =>
+            Results.Json(await svc.UpdateAsync(id, i, AuditUser(ctx), ClientIp(ctx), ct)));
+        g.MapPost("/recurring/{id}/delete", (string id, HttpContext ctx, RecurringService svc) =>
+            Results.Json(svc.Delete(id, AuditUser(ctx), ClientIp(ctx))));
+        g.MapPost("/recurring/{id}/skip", (string id, HttpContext ctx, RecurringService svc) =>
+            Results.Json(svc.Skip(id, AuditUser(ctx), ClientIp(ctx))));
 
         // Cari ekle / Stok ekle (web arayüzüyle aynı servis; kayıt WriteGuard + WOLVOX_ALLOW_CARD_WRITE)
         g.MapPost("/cards/customers/preview", async (CustomerCardRequest r, WebCardService svc, CancellationToken ct) =>

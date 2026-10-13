@@ -10,6 +10,7 @@ using Wolvox.Invoice.Adapters.Wolvox;
 using Wolvox.Invoice.Core.Auth;
 using Wolvox.Invoice.Core.Cards;
 using Wolvox.Invoice.Core.Config;
+using Wolvox.Invoice.Core.Recurring;
 
 namespace Wolvox.Invoice.Api.Web;
 
@@ -35,6 +36,7 @@ public static class WebSetup
         s.AddHttpClient<AiInvoiceParser>(c => c.Timeout = ai.Timeout + TimeSpan.FromSeconds(5));
         s.AddScoped<WebInvoiceService>();
         s.AddScoped<IncomingPurchaseService>();
+        s.AddScoped<RecurringService>();   // periyodik faturalar (plan + hatırlatma; WOLVOX'a yazmaz)
         s.AddScoped<InvoiceReportService>();   // Rapor ekranı + Zirve Excel dökümü (salt okunur)   // gelen e-fatura → alış faturası önizlemesi (yazım yok)
         s.AddHttpClient(TcmbRates.ClientName, c =>
         {
@@ -340,6 +342,19 @@ public static class WebSetup
             await ReportList(from, to, kind, ctx.User.Identity!.Name!, Ip(ctx), svc, ct)).RequireRateLimiting("ai");
         auth.MapGet("/reports/invoices/zirve", async (string? from, string? to, string? kind, HttpContext ctx, InvoiceReportService svc, CancellationToken ct) =>
             await ReportZirve(from, to, kind, ctx.User.Identity!.Name!, Ip(ctx), svc, ct)).RequireRateLimiting("ai");
+
+        // Periyodik faturalar: plan listesi + hatırlatma (entegrasyonun kendi deposu; WOLVOX'a yazmaz, fatura kesmez)
+        auth.MapGet("/recurring", (RecurringService svc) => Results.Json(svc.List()));
+        auth.MapGet("/recurring/summary", (RecurringService svc) => Results.Json(svc.Summary()));
+        auth.MapPost("/recurring", async (RecurringInput i, HttpContext ctx, RecurringService svc, CancellationToken ct) =>
+            Results.Json(await svc.CreateAsync(i, ctx.User.Identity!.Name!, Ip(ctx), ct))).AddEndpointFilter(Csrf);
+        // Güncelle/sil de POST: PHP geçidi ve cPanel yalnızca GET/POST geçirir
+        auth.MapPost("/recurring/{id}", async (string id, RecurringInput i, HttpContext ctx, RecurringService svc, CancellationToken ct) =>
+            Results.Json(await svc.UpdateAsync(id, i, ctx.User.Identity!.Name!, Ip(ctx), ct))).AddEndpointFilter(Csrf);
+        auth.MapPost("/recurring/{id}/delete", (string id, HttpContext ctx, RecurringService svc) =>
+            Results.Json(svc.Delete(id, ctx.User.Identity!.Name!, Ip(ctx)))).AddEndpointFilter(Csrf);
+        auth.MapPost("/recurring/{id}/skip", (string id, HttpContext ctx, RecurringService svc) =>
+            Results.Json(svc.Skip(id, ctx.User.Identity!.Name!, Ip(ctx)))).AddEndpointFilter(Csrf);
 
         // Cari ekle / Stok ekle: önizleme salt okunur, kayıt WOLVOX'a yazar (WriteGuard + WOLVOX_ALLOW_CARD_WRITE)
         auth.MapPost("/cards/customers/preview", async (CustomerCardRequest r, WebCardService svc, CancellationToken ct) =>

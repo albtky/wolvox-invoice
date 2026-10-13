@@ -29,6 +29,7 @@
     rateInfo: null,         // WOLVOX son kuru {sell, date}
     sendToEdm: true,        // e-belge EDM'ye taslak yüklensin (kapalı: yalnızca WOLVOX, WOLVOX'tan gönderilir)
     lastInvoice: null,      // kesilen ve EDM'ye yüklenen fatura {externalId, name}: PDF önizle/indir
+    recurring: null,        // periyodik plandan hazırlanan fatura {id, due, title}: kesilince plan ilerler
   };
 
   // ---------- para birimi ----------
@@ -386,6 +387,7 @@
     renderCardMode();
     renderAll();
     loadRecent();
+    refreshRecurringBadge();   // zamanı gelen periyodik fatura sayısı (üst çubuk rozeti + ana sayfa bandı)
     route();
   }
 
@@ -458,7 +460,7 @@
     }
   }
 
-  function renderAll() { renderCustomer(); renderLines(); renderCurrency(); renderSteps(); }
+  function renderAll() { renderCustomer(); renderLines(); renderCurrency(); renderSteps(); renderRecurringBanner(); }
 
   // ---------- 1. cari ----------
   function customerBadges(c) {
@@ -659,6 +661,9 @@
       // Dolar fiyat / USD belge: kur zorunlu. Dolar takipli TL faturada: yalnızca WOLVOX kurundan farklı girildiyse (elle kur)
       exchange_rate: needsRate() && state.rate > 0 ? state.rate : null,   // TCMB ya da elle; WOLVOX kuru kullanılmaz
       send_to_edm: state.sendToEdm,
+      // Periyodik plandan geldiyse kesimde plan/dönem gider: sunucu dönemi denetler ve fatura kesilince planı ilerletir
+      recurring_plan_id: withSubmit && state.recurring ? state.recurring.id : null,
+      recurring_due: withSubmit && state.recurring ? state.recurring.due : null,
     };
   }
 
@@ -768,6 +773,8 @@
       btn.disabled = false;
     } else {
       state.submitted = true;
+      const fromPlan = state.recurring;
+      if (fromPlan) { state.recurring = null; refreshRecurringBadge(); }   // sunucu dönemi kapattı, plan ilerledi
       const w = r.wolvox || {}, e = r.e_invoice || {};
       state.lastInvoice = e.uuid ? { externalId: r.external_id, name: e.invoice_no || w.invoice_no } : null;
       box.append(el("div", { class: "result-card" },
@@ -781,6 +788,9 @@
           onclick: (ev) => previewPdf(r.external_id, e.invoice_no || w.invoice_no, ev.currentTarget) }) : null,
         el("button", { class: "btn btn-primary", type: "button", text: "Yeni fatura", onclick: reset })));
       renderSteps();
+      renderRecurringBanner();
+      if (fromPlan && !(r.warnings || []).some((m) => m.includes("periyodik plan ilerletilemedi")))
+        alerts(box, ["Periyodik plan bir sonraki döneme geçti: " + fromPlan.title + "."], "alert-info");
     }
     alerts(box, r.warnings, "alert-warn");
     loadRecent();
@@ -789,7 +799,7 @@
   function reset() {
     Object.assign(state, { step: 1, clientId: newClientId(), customer: null, customerCandidates: [], lines: [], note: "", closed: false, preview: null, submitted: false, date: state.me.today,
       priceCurrency: "TRY", docCurrency: null, rate: null, rateInfo: null,   // yeni faturada TCMB kuru yeniden okunur
-      sendToEdm: true, lastInvoice: null });
+      sendToEdm: true, lastInvoice: null, recurring: null });
     $("inv-date").value = state.date; $("inv-note").value = ""; $("inv-closed").checked = false; $("ai-message").value = "";
     $("customer-q").value = ""; $("stock-q").value = "";
     clear($("preview")); clear($("result")); clear($("ai-warnings")); clear($("stock-results")); $("ai-status").textContent = ""; $("step-error").textContent = "";
@@ -1757,14 +1767,297 @@
     $(kind === "cc" ? "cc-name" : "sc-name").focus();
   }
 
+  // ---------- Periyodik faturalar (aylık bakım, yıllık hosting, VDS kirası) ----------
+  // Plan entegrasyonun kendi deposunda durur (WOLVOX'a yazılmaz). Sayfa dönemi gelen planı hatırlatır; "Fatura hazırla" sihirbazı
+  // doldurur, faturayı kullanıcı onaylayıp keser. Fatura kesilince sunucu dönemi kapatır ve planı sıradaki döneme ilerletir.
+  const REC_CAT = { MAINTENANCE: "Bakım anlaşması", HOSTING: "Hosting", VDS: "VDS sunucu", OTHER: "Diğer" };
+  const REC_PRESET = {
+    MAINTENANCE: { title: "Aylık bakım anlaşması", months: 1, note: "{donem} dönemi bakım bedeli" },
+    HOSTING: { title: "Yıllık hosting", months: 12, note: "{donem} dönemi hosting bedeli" },
+    VDS: { title: "Aylık VDS sunucu kirası", months: 1, note: "{donem} dönemi VDS sunucu kirası" },
+  };
+  const REC_STATE = { overdue: ["Gecikmiş", "badge-danger"], due: ["Zamanı geldi", "badge-warn"], upcoming: ["Planlı", "badge-info"], paused: ["Duraklatıldı", ""] };
+  const REC_NAV_TITLE = $("nav-recurring").title;
+  const rc = { plans: [], dueCount: 0, filter: "all", editing: null, customer: null, lines: [], confirm: null, seq: 0, titleTouched: false, noteTouched: false };
+  const recPeriod = (m) => m === 1 ? "Aylık" : m === 12 ? "Yıllık" : m === 3 ? "3 aylık" : m === 6 ? "6 aylık" : "Her " + m + " ayda bir";
+  const fmtIn = (n) => n === null || n === undefined ? "" : String(n).replace(".", ",");
+
+  function setRecurringCount(n) {
+    rc.dueCount = n;
+    const b = $("nav-recurring-count");
+    b.hidden = !(n > 0);
+    b.textContent = String(n);
+    $("nav-recurring").title = n > 0 ? n + " periyodik fatura zamanı geldi. " + REC_NAV_TITLE : REC_NAV_TITLE;
+    $("recurring-banner").hidden = !(n > 0);
+    $("recurring-banner-text").textContent = n + " periyodik fatura zamanı geldi ya da gecikti. Periyodik sayfasında inceleyin.";
+  }
+
+  async function refreshRecurringBadge() {
+    let s;
+    try { s = await api("/recurring/summary"); } catch { return; }
+    if (s && !s.error_code) setRecurringCount(s.due_count || 0);
+  }
+
+  function renderRecurringBanner() {
+    const a = $("recurring-active");
+    a.hidden = !state.recurring;
+    if (state.recurring)
+      $("recurring-active-text").textContent = "Periyodik plan: " + state.recurring.title + " · dönem " + shortDate(state.recurring.due) +
+        ". Fatura kesilince plan bir sonraki döneme geçer.";
+  }
+
+  async function loadRecurring() {
+    const seq = ++rc.seq;
+    const list = clear($("rc-list")), warn = clear($("rc-warnings"));
+    list.append(el("div", { class: "row muted" }, el("span", { class: "spinner" }), "Planlar okunuyor…"));
+    let r;
+    try { r = await api("/recurring"); }
+    catch (e) { if (seq === rc.seq) { clear(list); alerts(warn, [e.message], "alert-error"); } return; }
+    if (seq !== rc.seq) return;
+    if (r.error_code) { clear(list); alerts(warn, r.errors, "alert-error"); return; }
+    rc.plans = r.items || [];
+    setRecurringCount(r.due_count || 0);
+    renderRecurring();
+  }
+
+  const recDays = (p) => p.days_until < 0 ? Math.abs(p.days_until) + " gün gecikti" : p.days_until === 0 ? "Bugün" : p.days_until + " gün kaldı";
+
+  function renderRecurring() {
+    const list = clear($("rc-list")), head = clear($("rc-summary"));
+    const f = rc.filter;
+    const shown = rc.plans.filter((p) => f === "all"
+      || (f === "due" && p.active && (p.state === "overdue" || p.state === "due"))
+      || (f === "upcoming" && p.active && p.state === "upcoming")
+      || (f === "paused" && !p.active));
+    head.append(el("div", {}, el("h2", { text: rc.plans.length + " plan" }),
+      el("span", { class: "muted", text: rc.dueCount > 0 ? rc.dueCount + " tanesinin dönemi geldi" : "Zamanı gelen plan yok" })));
+    if (!shown.length) {
+      list.append(el("div", { class: "list-empty", text: rc.plans.length ? "Bu filtrede plan yok."
+        : "Henüz plan yok. “Yeni plan” ile aylık bakım, yıllık hosting ya da VDS kirası ekleyin." }));
+      return;
+    }
+    list.append(el("div", { class: "rc-items" }, shown.map(recItem)));
+  }
+
+  function recItem(p) {
+    const [stLabel, stCls] = REC_STATE[p.state] || ["", ""];
+    const confirming = rc.confirm && rc.confirm.id === p.id ? rc.confirm.action : null;
+    const first = p.lines[0];
+    const what = first ? (first.description || first.stock_code) + (p.lines.length > 1 ? " +" + (p.lines.length - 1) + " kalem" : "") : "";
+    const actions = confirming
+      ? [el("span", { class: "rc-confirm-text", text: confirming === "delete" ? "Plan silinsin mi?" : shortDate(p.next_due) + " dönemi faturalanmadan atlansın mı?" }),
+        el("button", { class: "btn btn-sm " + (confirming === "delete" ? "btn-danger-solid" : "btn-primary"), type: "button", text: "Evet", onclick: () => recAct(p, confirming) }),
+        el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Vazgeç", onclick: () => { rc.confirm = null; renderRecurring(); } })]
+      : [el("button", { class: "btn btn-success btn-sm", type: "button", disabled: !p.active, title: p.active ? "Sihirbazı bu plana göre doldurur; faturayı siz onaylarsınız" : "Plan duraklatılmış",
+          onclick: (ev) => prepareRecurringInvoice(p, ev.currentTarget) }, icon("doc"), el("span", { text: "Fatura hazırla" })),
+        el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Düzenle", onclick: () => openRecurringForm(p) }),
+        p.active ? el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Atla", title: "Bu dönemi faturalamadan sonrakine geç",
+          onclick: () => { rc.confirm = { id: p.id, action: "skip" }; renderRecurring(); } }) : null,
+        el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Sil", onclick: () => { rc.confirm = { id: p.id, action: "delete" }; renderRecurring(); } })];
+    return el("div", { class: "rc-item rc-" + p.state },
+      el("div", { class: "rc-main" },
+        el("div", { class: "rc-title" }, el("strong", { text: p.title }), badge(REC_CAT[p.category] || p.category), badge(stLabel, stCls)),
+        el("small", { text: p.customer_name + " · " + p.customer_code }),
+        what ? el("small", { class: "muted", text: what }) : null),
+      el("div", { class: "rc-due" },
+        el("strong", { text: shortDate(p.next_due) }),
+        p.active ? el("small", { class: p.state === "overdue" ? "rc-late" : "", text: recDays(p) }) : el("small", { text: "duraklatıldı" }),
+        el("small", { class: "muted", text: "Dönem: " + p.period_label })),
+      el("div", { class: "rc-amount" },
+        el("strong", { text: AMT(p.gross_total, p.price_currency) }),
+        el("small", { class: "muted", text: recPeriod(p.period_months) + " · KDV dahil" }),
+        el("small", { class: "muted", text: p.last_invoice_no ? "Son fatura: " + p.last_invoice_no + (p.last_due ? " (" + shortDate(p.last_due) + " dönemi)" : "") : "Henüz fatura kesilmedi" })),
+      el("div", { class: "rc-actions" }, actions));
+  }
+
+  async function recAct(p, action) {
+    rc.confirm = null;
+    const warn = clear($("rc-warnings"));
+    try {
+      const r = await api("/recurring/" + p.id + (action === "delete" ? "/delete" : "/skip"), { method: "POST", body: {} });
+      if (r.error_code) alerts(warn, r.errors, "alert-error");
+    } catch (e) { alerts(warn, [e.message], "alert-error"); }
+    loadRecurring();
+  }
+
+  // ---- plan formu ----
+  function renderRcCustomer() {
+    const box = clear($("rc-customer"));
+    $("rc-customer-q").hidden = !!rc.customer;
+    clear($("rc-customer-results"));
+    if (!rc.customer) return;
+    box.append(badge(rc.customer.name + " · " + rc.customer.code, "badge-info", "user"),
+      el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Değiştir", onclick: () => { rc.customer = null; renderRcCustomer(); $("rc-customer-q").focus(); } }));
+  }
+
+  const searchRcCustomers = debounce(async (q) => {
+    const box = clear($("rc-customer-results"));
+    if (q.trim().length < 2) return;
+    let list;
+    try { list = await api("/customers?q=" + encodeURIComponent(q)); } catch (e) { box.append(empty(e.message)); return; }
+    if (!Array.isArray(list) || !list.length) { box.append(empty("Eşleşen cari bulunamadı.")); return; }
+    box.append(...[suggestHint(list), ...list.map((c) => el("button", { class: "result", type: "button",
+      onclick: () => { rc.customer = { code: c.code, name: c.name }; $("rc-customer-q").value = ""; renderRcCustomer(); } },
+      el("div", { class: "result-main" }, el("strong", { text: c.name }), el("small", { text: [c.code, c.tax_number || c.tc_number, c.city].filter(Boolean).join(" · ") }))))].filter(Boolean));
+  }, 250);
+
+  function renderRcLines() {
+    const box = clear($("rc-lines"));
+    if (!rc.lines.length) { box.append(el("div", { class: "lines-empty", text: "Henüz kalem yok. Aşağıdaki aramadan ürün ekleyin." })); return; }
+    const rates = (state.me && state.me.vat_rates) || [0, 1, 10, 20];
+    rc.lines.forEach((l, i) => {
+      const total = el("span", { class: "rc-line-total num" });
+      const upd = () => {
+        const gross = l.price === null || !(l.quantity > 0) ? null : round(l.quantity * (l.includesVat ? l.price : l.price * (1 + l.vatRate / 100)), 2);
+        total.textContent = gross === null ? "—" : AMT(gross, segValue("rc-cur"));
+      };
+      const vat = el("select", { "aria-label": "KDV oranı", onchange: (e) => { l.vatRate = Number(e.target.value); upd(); } }, rates.map((r) => el("option", { value: String(r), text: "%" + r })));
+      vat.value = String(l.vatRate);
+      box.append(el("div", { class: "rc-line" },
+        el("div", { class: "rc-line-name" },
+          el("strong", { text: l.stockName || l.stock_code }), el("small", { class: "muted", text: l.stock_code }),
+          el("input", { value: l.description || "", maxlength: "250", placeholder: "Faturada görünen ad (boşsa stok adı)", "aria-label": "Faturada görünen ad",
+            oninput: (e) => { l.description = e.target.value; } })),
+        el("label", { class: "rc-line-f" }, el("span", { text: "Adet" }),
+          el("input", { inputmode: "decimal", value: fmtIn(l.quantity), "aria-label": "Adet", oninput: (e) => { l.quantity = parseTr(e.target.value); upd(); } })),
+        el("label", { class: "rc-line-f" }, el("span", { text: "Birim fiyat" }),
+          el("input", { inputmode: "decimal", value: fmtIn(l.price), "aria-label": "Birim fiyat", oninput: (e) => { l.price = parseTr(e.target.value); upd(); } })),
+        el("label", { class: "rc-line-f rc-line-chk" }, el("input", { type: "checkbox", checked: l.includesVat, onchange: (e) => { l.includesVat = e.target.checked; upd(); } }), el("span", { text: "KDV dahil" })),
+        el("label", { class: "rc-line-f" }, el("span", { text: "KDV" }), vat),
+        total,
+        el("button", { class: "btn btn-ghost btn-sm", type: "button", "aria-label": "Kalemi sil", title: "Kalemi sil", onclick: () => { rc.lines.splice(i, 1); renderRcLines(); } }, icon("x"))));
+      upd();
+    });
+  }
+
+  const searchRcStocks = debounce(async (q) => {
+    const box = clear($("rc-stock-results"));
+    if (q.trim().length < 2) return;
+    let list;
+    try { list = await api("/stocks?q=" + encodeURIComponent(q)); } catch (e) { box.append(empty(e.message)); return; }
+    if (!Array.isArray(list) || !list.length) { box.append(empty("Eşleşen ürün bulunamadı.")); return; }
+    box.append(...[suggestHint(list), ...list.map((s) => stockResult(s, () => {
+      rc.lines.push({ stock_code: s.code, stockName: s.name, description: "", quantity: 1, price: null, includesVat: false,
+        vatRate: s.vat_rate !== null && s.vat_rate !== undefined ? Number(s.vat_rate) : 20 });
+      $("rc-stock-q").value = ""; clear(box); renderRcLines();
+    }))].filter(Boolean));
+  }, 250);
+
+  function setMonthsOption(m) {
+    const sel = $("rc-months");
+    if (![...sel.options].some((o) => o.value === String(m))) sel.append(el("option", { value: String(m), text: recPeriod(m) }));
+    sel.value = String(m);
+  }
+
+  function applyRcPreset(cat) {
+    const p = REC_PRESET[cat];
+    if (!p || rc.editing !== "new") return;
+    if (!rc.titleTouched) $("rc-title").value = p.title;
+    if (!rc.noteTouched) $("rc-note").value = p.note;
+    setMonthsOption(p.months);
+  }
+
+  function openRecurringForm(p) {
+    rc.editing = p ? p.id : "new";
+    rc.titleTouched = rc.noteTouched = !!p;
+    rc.customer = p ? { code: p.customer_code, name: p.customer_name } : null;
+    rc.lines = p ? p.lines.map((l) => ({ stock_code: l.stock_code, stockName: null, description: l.description || "", quantity: l.quantity, price: l.price,
+      includesVat: l.price_includes_vat, vatRate: l.vat_rate })) : [];
+    $("rc-form-title").textContent = p ? "Planı düzenle" : "Yeni plan";
+    segSet("rc-cat", p ? p.category : "MAINTENANCE");
+    segSet("rc-cur", p ? p.price_currency : "TRY");
+    $("rc-title").value = p ? p.title : "";
+    $("rc-due").value = p ? p.next_due : state.me.today;
+    $("rc-remind").value = p ? p.remind_days : 7;
+    $("rc-note").value = p ? p.note || "" : "";
+    $("rc-active").checked = p ? p.active : true;
+    $("rc-active-box").hidden = !p;
+    setMonthsOption(p ? p.period_months : 1);
+    $("rc-customer-q").value = ""; $("rc-stock-q").value = ""; clear($("rc-stock-results")); $("rc-error").textContent = "";
+    if (!p) applyRcPreset("MAINTENANCE");
+    renderRcCustomer(); renderRcLines();
+    $("rc-form").hidden = false;
+    $("rc-form").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  function closeRecurringForm() { rc.editing = null; $("rc-form").hidden = true; }
+
+  function recurringBody() {
+    return {
+      title: $("rc-title").value.trim(), category: segValue("rc-cat"), customer_code: rc.customer ? rc.customer.code : "",
+      period_months: Number($("rc-months").value), next_due: $("rc-due").value || null,
+      remind_days: $("rc-remind").value === "" ? 7 : Number($("rc-remind").value), price_currency: segValue("rc-cur"),
+      note: $("rc-note").value.trim() || null, active: rc.editing === "new" ? true : $("rc-active").checked,
+      lines: rc.lines.map((l) => ({ stock_code: l.stock_code, description: (l.description || "").trim() || null, quantity: l.quantity, price: l.price,
+        price_includes_vat: l.includesVat, vat_rate: l.vatRate })),
+    };
+  }
+
+  async function saveRecurring(ev) {
+    ev.preventDefault();
+    const err = $("rc-error");
+    err.textContent = "";
+    const body = recurringBody();
+    const problem = !body.title ? "Plan adı girin." : !rc.customer ? "Cari seçin." : !body.next_due ? "Sıradaki fatura tarihini girin."
+      : !body.lines.length ? "En az bir kalem ekleyin." : body.lines.some((l) => !(l.quantity > 0)) ? "Her kalemde adet sıfırdan büyük olmalı."
+      : body.lines.some((l) => l.price === null || l.price < 0) ? "Her kalemde birim fiyat girin." : null;
+    if (problem) { err.textContent = problem; return; }
+    const btn = $("rc-save");
+    btn.disabled = true;
+    try {
+      const r = await api(rc.editing === "new" ? "/recurring" : "/recurring/" + rc.editing, { method: "POST", body });
+      if (r.error_code) { err.textContent = (r.errors || []).join(" "); return; }
+      closeRecurringForm();
+      loadRecurring();
+    } catch (e) { err.textContent = e.message; }
+    finally { btn.disabled = false; }
+  }
+
+  /** Planı sihirbaza yükler: cari ve ürünler WOLVOX'ta aranır (kod tam eşleşmesi), fiyat/not plandan; 4. adımda önizleme açılır. Fatura kesilmez. */
+  async function prepareRecurringInvoice(p, btn) {
+    btn.disabled = true;
+    const warn = clear($("rc-warnings"));
+    try {
+      const cs = await api("/customers?q=" + encodeURIComponent(p.customer_code));
+      const customer = Array.isArray(cs) ? cs.find((c) => c.code === p.customer_code) : null;
+      if (!customer) { alerts(warn, ["Cari WOLVOX'ta bulunamadı ya da pasif: " + p.customer_code + ". Planı düzenleyip cariyi seçin."], "alert-error"); return; }
+      const stocks = {};
+      for (const code of new Set(p.lines.map((l) => l.stock_code))) {
+        const ss = await api("/stocks?q=" + encodeURIComponent(code));
+        const s = Array.isArray(ss) ? ss.find((x) => x.code === code) : null;
+        if (!s) { alerts(warn, ["Stok WOLVOX'ta bulunamadı ya da pasif: " + code + ". Planı düzenleyip ürünü değiştirin."], "alert-error"); return; }
+        stocks[code] = s;
+      }
+      reset();   // yeni sihirbaz oturumu (yeni client_id)
+      state.customer = customer; state.docCurrency = null;
+      state.lines = p.lines.map((l) => newLine(stocks[l.stock_code], { quantity: l.quantity, price: l.price, includesVat: l.price_includes_vat,
+        vatRate: l.vat_rate, description: l.description || null }));
+      state.priceCurrency = p.price_currency === "USD" ? "USD" : "TRY";
+      state.note = p.note_resolved || ""; $("inv-note").value = state.note;
+      state.recurring = { id: p.id, due: p.next_due, title: p.title };
+      if (tracksUsd() || usesUsd()) await ensureRate();
+      state.preview = null;
+      state.step = stepError(2) ? 2 : 4;
+      renderAll();
+      location.hash = "";
+      if (state.step === 4) loadPreview();
+    } catch (e) {
+      alerts(warn, [e.message], "alert-error");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   // ---------- görünüm: sihirbaz / Faturalar / Cari ekle / Stok ekle ----------
-  const VIEWS = { "#faturalar": "invoices-view", "#gelen-faturalar": "incoming-view", "#rapor": "report-view", "#cari-ekle": "customer-card-view", "#stok-ekle": "stock-card-view" };
+  const VIEWS = { "#faturalar": "invoices-view", "#gelen-faturalar": "incoming-view", "#periyodik": "recurring-view", "#rapor": "report-view", "#cari-ekle": "customer-card-view", "#stok-ekle": "stock-card-view" };
   function route() {
     const view = VIEWS[location.hash] || "wizard-view";
     for (const id of ["wizard-view", ...Object.values(VIEWS)]) $(id).hidden = id !== view;
     $("nav-invoices").classList.toggle("active", view === "invoices-view");
     $("nav-incoming").classList.toggle("active", view === "incoming-view");
     $("nav-report").classList.toggle("active", view === "report-view");
+    $("nav-recurring").classList.toggle("active", view === "recurring-view");
+    if (view === "recurring-view") loadRecurring();   // her gelişte güncel liste ve hatırlatma sayısı
     if (view === "report-view") {
       if (!$("r-from").value || !$("r-to").value) setReportRange("month");
       else loadReport();
@@ -1837,6 +2130,17 @@
       b.addEventListener("click", () => { segSet(id, b.dataset.v); cardChanged(id.slice(0, 2)); });
   for (const b of document.querySelectorAll("#sc-cur button")) b.addEventListener("click", () => scSetCurrency(b.dataset.v));
   $("sc-rate").addEventListener("change", scRateChanged);
+  $("rc-new").addEventListener("click", () => openRecurringForm(null));
+  $("rc-cancel").addEventListener("click", closeRecurringForm);
+  $("rc-form").addEventListener("submit", saveRecurring);
+  $("rc-customer-q").addEventListener("input", (e) => searchRcCustomers(e.target.value));
+  $("rc-stock-q").addEventListener("input", (e) => searchRcStocks(e.target.value));
+  $("rc-title").addEventListener("input", () => { rc.titleTouched = true; });
+  $("rc-note").addEventListener("input", () => { rc.noteTouched = true; });
+  for (const b of document.querySelectorAll("#rc-cat button")) b.addEventListener("click", () => { segSet("rc-cat", b.dataset.v); applyRcPreset(b.dataset.v); });
+  for (const b of document.querySelectorAll("#rc-cur button")) b.addEventListener("click", () => { segSet("rc-cur", b.dataset.v); renderRcLines(); });
+  for (const b of document.querySelectorAll("#rc-filter button")) b.addEventListener("click", () => { rc.filter = b.dataset.v; segSet("rc-filter", b.dataset.v); renderRecurring(); });
+  $("recurring-detach").addEventListener("click", () => { state.recurring = null; renderRecurringBanner(); });
   $("logout-btn").addEventListener("click", async () => {
     try { await api("/logout", { method: "POST" }); } finally { location.replace(CFG.login); }
   });

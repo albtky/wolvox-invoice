@@ -10,6 +10,7 @@ declare(strict_types=1);
  *                     · GET /incoming?from=&to= (gelen faturalar, EDM) · GET /incoming/<UUID>/pdf
  *                     · POST /incoming/purchase-preview (gelen e-fatura → alış önizlemesi) · POST /incoming/purchase (alışa işle)
  *                     · GET /reports/invoices?from=&to=&kind= (rapor) · GET /reports/invoices/zirve?… (Zirve Excel, ikili içerik)
+ *                     · GET /recurring · GET /recurring/summary · POST /recurring · POST /recurring/<id>[/delete|/skip] (periyodik faturalar)
  *                     · POST /cards/customers[/preview] · POST /cards/stocks[/preview] (Cari ekle / Stok ekle: önizleme salt okunur,
  *                       kayıt WOLVOX'a .NET servisinde yazılır; PHP WOLVOX'a bağlanmaz)
  */
@@ -289,6 +290,16 @@ if ($method === 'GET' && $route === '/reports/invoices/zirve') {
     Http::error('BACKEND_ERROR', 'Excel alınamadı (' . $status . ').', 502);
 }
 
+// Periyodik faturalar: güncelle / sil / dönemi atla (plan kimliği 32 hex; CSRF yukarıda POST için zorunlu). Gövde olduğu gibi aktarılır, .NET doğrular.
+if ($method === 'POST' && preg_match('#^/recurring/([0-9a-f]{32})(?:/(delete|skip))?$#D', $route, $m)) {
+    limit('recurring:' . strtolower($username), 120, 3600);
+    $raw = '{}';
+    if (!isset($m[2])) {
+        [, $raw] = body();   // güncelleme: plan tanımı
+    }
+    forward($gateway, 'POST', '/recurring/' . $m[1] . (isset($m[2]) ? '/' . $m[2] : ''), $username, $ip, null, $raw);
+}
+
 // WOLVOX'ta kesilmiş, gönderilmemiş faturayı EDM'ye taslak yükle (WX-<BLKODU>; CSRF yukarıda POST için zorunlu). EDM oturumu açtığı için yapay zekâ sınırıyla aynı.
 if ($method === 'POST' && preg_match('#^/invoices/(WX-[1-9][0-9]{0,11})/edm-draft$#D', $route, $m)) {
     limit('ai:' . strtolower($username), 20, 60);
@@ -378,6 +389,17 @@ switch ("$method $route") {
         limit('ai:' . strtolower($username), 20, 60);
         $q = reportQuery();
         forward($gateway, 'GET', '/reports/invoices', $username, $ip, $q ?: null);
+
+    case 'GET /recurring':
+    case 'GET /recurring/summary':
+        // Periyodik faturalar: plan listesi + hatırlatma sayısı (entegrasyonun kendi deposu; EDM'ye gitmez)
+        forward($gateway, 'GET', $route, $username, $ip);
+
+    case 'POST /recurring':
+        // Yeni plan (gövde .NET'te doğrulanır)
+        limit('recurring:' . strtolower($username), 120, 3600);
+        [, $raw] = body();
+        forward($gateway, 'POST', $route, $username, $ip, null, $raw);
 
     case 'POST /parse':
         limit('ai:' . strtolower($username), 20, 60);

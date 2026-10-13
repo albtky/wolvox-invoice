@@ -54,6 +54,7 @@
         <a id="nav-stock" class="nav-btn" href="#stok-ekle" title="WOLVOX'a yeni stok kartı"><svg class="i"><use href="#i-box-plus"/></svg><span>Stok ekle</span></a>
         <a id="nav-invoices" class="nav-btn" href="#faturalar" title="Kesilen faturalar"><svg class="i"><use href="#i-list"/></svg><span>Faturalar</span></a>
         <a id="nav-incoming" class="nav-btn" href="#gelen-faturalar" title="EDM'ye gelen e-faturalar"><svg class="i"><use href="#i-arrow-down"/></svg><span>Gelen Faturalar</span></a>
+        <a id="nav-recurring" class="nav-btn" href="#periyodik" title="Periyodik faturalar: aylık bakım, yıllık hosting, VDS kirası ve hatırlatmalar"><svg class="i"><use href="#i-calendar"/></svg><span>Periyodik</span><b id="nav-recurring-count" class="nav-count" hidden></b></a>
         <a id="nav-report" class="nav-btn" href="#rapor" title="Satış/alış raporu ve muhasebe (Zirve) dökümü"><svg class="i"><use href="#i-chart"/></svg><span>Rapor</span></a>
       </nav>
       <div class="user-menu">
@@ -76,6 +77,12 @@
         <p>Dört adımda fatura oluşturun ya da talebi yazın, alanlar otomatik dolsun.</p>
       </div>
       <button id="new-btn" class="btn btn-primary btn-lg" type="button"><svg class="i"><use href="#i-plus"/></svg><span>Yeni fatura</span></button>
+    </div>
+    <!-- Periyodik fatura hatırlatması (zamanı gelen plan varsa) ve plandan hazırlanan fatura bilgisi -->
+    <a id="recurring-banner" class="alert alert-warn recurring-banner" href="#periyodik" hidden><div id="recurring-banner-text"></div></a>
+    <div id="recurring-active" class="alert alert-info" hidden>
+      <div id="recurring-active-text"></div>
+      <button id="recurring-detach" class="btn btn-ghost btn-sm" type="button">Plandan ayır</button>
     </div>
 
     <div class="layout">
@@ -292,6 +299,82 @@
       <div class="list-head" id="inv-summary"></div>
       <div id="inv-warnings"></div>
       <div id="inv-list"></div>
+    </section>
+   </div>
+
+   <!-- Periyodik faturalar: aylık bakım anlaşması, yıllık hosting, aylık VDS kirası. Hatırlatır; fatura sihirbazdan, onayınızla kesilir. -->
+   <div id="recurring-view" hidden>
+    <div class="page-head">
+      <div>
+        <h1>Periyodik faturalar</h1>
+        <p>Tekrarlayan faturalarınızı tanımlayın: dönemi gelince burada hatırlatılır, "Fatura hazırla" ile sihirbaz doldurulur; faturayı siz onaylayıp kesersiniz.</p>
+      </div>
+      <button id="rc-new" class="btn btn-primary btn-lg" type="button"><svg class="i"><use href="#i-plus"/></svg><span>Yeni plan</span></button>
+    </div>
+
+    <form id="rc-form" class="card card-form" hidden novalidate autocomplete="off">
+      <div class="card-head">
+        <span class="icon-tile" aria-hidden="true"><svg class="i"><use href="#i-calendar"/></svg></span>
+        <div><h2 id="rc-form-title">Yeni plan</h2><p>Cari, kalemler ve dönem; her dönemde aynı fatura hazırlanır.</p></div>
+        <div class="card-head-end"><button id="rc-cancel" class="btn btn-ghost btn-sm" type="button"><svg class="i"><use href="#i-x"/></svg><span>Vazgeç</span></button></div>
+      </div>
+      <div class="form-grid">
+        <div class="span2 field-block">
+          <span class="field-label">Tür</span>
+          <div class="seg" id="rc-cat" role="group" aria-label="Plan türü">
+            <button type="button" data-v="MAINTENANCE" class="active">Bakım anlaşması</button><button type="button" data-v="HOSTING">Hosting</button><button type="button" data-v="VDS">VDS sunucu</button><button type="button" data-v="OTHER">Diğer</button>
+          </div>
+        </div>
+        <label class="span2"><span class="lbl">Plan adı <span class="req" aria-hidden="true">*</span></span>
+          <input id="rc-title" maxlength="80" required placeholder="Örn: ABC Yapı aylık bakım anlaşması">
+        </label>
+        <div class="span2 field-block">
+          <span class="field-label">Cari <span class="req" aria-hidden="true">*</span></span>
+          <div id="rc-customer" class="rc-picked"></div>
+          <input id="rc-customer-q" placeholder="Cari adı, kodu ya da VKN ile arayın" aria-label="Cari ara">
+          <div id="rc-customer-results" class="results"></div>
+        </div>
+        <label><span class="lbl">Periyot <span class="req" aria-hidden="true">*</span></span>
+          <select id="rc-months"><option value="1">Aylık</option><option value="3">3 aylık</option><option value="6">6 aylık</option><option value="12">Yıllık</option></select>
+        </label>
+        <label><span class="lbl">Sıradaki fatura tarihi <span class="req" aria-hidden="true">*</span></span>
+          <input id="rc-due" type="date" required>
+          <span class="field-hint">Dönemin başladığı gün; sonraki dönemler aynı güne düşer.</span>
+        </label>
+        <label><span class="lbl">Kaç gün önce hatırlatılsın</span>
+          <input id="rc-remind" type="number" min="0" max="60" step="1" value="7" inputmode="numeric">
+        </label>
+        <div class="field-block">
+          <span class="field-label">Fiyat para birimi</span>
+          <div class="seg" id="rc-cur" role="group" aria-label="Fiyat para birimi">
+            <button type="button" data-v="TRY" class="active">₺ TL</button><button type="button" data-v="USD">$ USD</button>
+          </div>
+        </div>
+        <label class="span2"><span class="lbl">Fatura notu</span>
+          <textarea id="rc-note" rows="2" maxlength="500" placeholder="Örn: {donem} dönemi bakım bedeli"></textarea>
+          <span class="field-hint">{donem} yerine dönem adı yazılır (Ekim 2026 ya da 01.10.2026 – 30.09.2027).</span>
+        </label>
+        <div class="span2 field-block">
+          <span class="field-label">Kalemler <span class="req" aria-hidden="true">*</span></span>
+          <div id="rc-lines"></div>
+          <input id="rc-stock-q" placeholder="Ürün adı, kodu ya da barkodu ile arayıp ekleyin" aria-label="Ürün ara">
+          <div id="rc-stock-results" class="results"></div>
+        </div>
+        <label id="rc-active-box" class="span2 check-line" hidden><input id="rc-active" type="checkbox" checked><span>Plan etkin (kapalıysa hatırlatılmaz)</span></label>
+      </div>
+      <div id="rc-error" class="error-text" role="alert"></div>
+      <div class="form-actions">
+        <button id="rc-save" class="btn btn-success btn-lg" type="submit"><svg class="i"><use href="#i-check"/></svg><span>Planı kaydet</span></button>
+      </div>
+    </form>
+
+    <section class="card list-card">
+      <div class="list-head" id="rc-summary"></div>
+      <div class="seg seg-sm rc-filter" id="rc-filter" role="group" aria-label="Plan filtresi">
+        <button type="button" data-v="all" class="active">Tümü</button><button type="button" data-v="due">Zamanı gelen</button><button type="button" data-v="upcoming">Yaklaşan</button><button type="button" data-v="paused">Duraklatılan</button>
+      </div>
+      <div id="rc-warnings"></div>
+      <div id="rc-list"></div>
     </section>
    </div>
 

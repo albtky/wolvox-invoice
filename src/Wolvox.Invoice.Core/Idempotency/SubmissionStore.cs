@@ -35,7 +35,7 @@ public sealed record ReserveResult(ReserveOutcome Outcome, SubmissionRecord? Exi
 /// Entegrasyonun kendi SQLite deposu: external_id idempotency'si ve adım bazlı audit log.
 /// WOLVOX DB'sine hiçbir şey yazmaz.
 /// </summary>
-public sealed class SubmissionStore : IDisposable
+public sealed partial class SubmissionStore : IDisposable
 {
     private readonly SqliteConnection _conn;
     private readonly object _gate = new();
@@ -86,6 +86,7 @@ public sealed class SubmissionStore : IDisposable
                 PRIMARY KEY (supplier_tax_id, item_key)
             );
             """);
+        InitRecurring();   // periyodik fatura planları (SubmissionStore.Recurring.cs)
     }
 
     /// <summary>Tedarikçinin (VKN/TCKN) hatırlanan ürün eşlemeleri: ürün anahtarı → WOLVOX stok kodu.</summary>

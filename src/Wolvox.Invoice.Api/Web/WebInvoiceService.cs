@@ -35,6 +35,10 @@ public sealed class WebInvoiceDraft
 
     /// <summary>e-belge EDM portalına taslak olarak yüklensin (varsayılan). false: yalnızca WOLVOX'a yazılır, WOLVOX'tan gönderilir.</summary>
     public bool SendToEdm { get; set; } = true;
+
+    /// <summary>Periyodik plandan hazırlanan fatura: plan kimliği ve kesilen dönem tarihi. Fatura kesilince dönem kapanır, plan ilerler.</summary>
+    public string? RecurringPlanId { get; set; }
+    public DateOnly? RecurringDue { get; set; }
 }
 
 /// <summary>
@@ -157,7 +161,7 @@ public static class WebInvoiceMapper
 public sealed class WebInvoiceService(
     InvoiceApiService api, WolvoxDirectory directory, WebUserStore users, AiInvoiceParser ai, AiOptions aiOptions,
     IntegrationOptions options, WolvoxReadOnlyDb db, IReadOnlyDictionary<string, string> env, ILogger<WebInvoiceService> log,
-    TcmbRates tcmb, IsbankRates isbank)
+    TcmbRates tcmb, IsbankRates isbank, RecurringService recurring)
 {
     /// <summary>EDM'den okunan fatura PDF'i ya da hata (kod + kullanıcıya gösterilecek metin).</summary>
     public sealed record PdfResult(byte[]? Content, string FileName, string? ErrorCode = null, string? Error = null, int Status = 200);
@@ -496,13 +500,26 @@ public sealed class WebInvoiceService(
         // Aynı sihirbaz: WOLVOX'a yazılmamışsa (ör. DRY_RUN) içerik güncellenir; yazılmışsa ikinci fatura oluşmaz
         var existing = api.Get(externalId);
         if (existing?.WolvoxInvoiceId is not null)
-            return new InvoiceResponse
+        {
+            var replay = new InvoiceResponse
             {
                 ExternalId = externalId, Status = existing.Status, Replayed = true,
                 Wolvox = new { InvoiceId = existing.WolvoxInvoiceId, InvoiceNo = existing.WolvoxInvoiceNo },
                 EInvoice = existing.EdmUuid is null ? null : new { Uuid = existing.EdmUuid, InvoiceNo = existing.EdmInvoiceNo },
                 Warnings = { "Bu fatura zaten kesildi." },
             };
+            // Fatura kesilmiş ama plan o sırada ilerletilememişse (ör. depo hatası) yeniden denemede dönem kapatılır; kapalıysa değişmez
+            if (d.RecurringPlanId is { } rp && d.RecurringDue is { } rd) recurring.RecordInvoiced(rp, rd, externalId, existing.WolvoxInvoiceNo, user);
+            return replay;
+        }
+        // Periyodik plandan geliyorsa: dönem hâlâ sıradaki dönem mi (aynı dönem iki kez faturalanmasın) — WOLVOX'a yazmadan önce
+        if (d.RecurringPlanId is not null || d.RecurringDue is not null)
+        {
+            if (d.RecurringPlanId is null || d.RecurringDue is null)
+                return new InvoiceResponse { ExternalId = externalId, ErrorCode = "VALIDATION_ERROR", Errors = { "Periyodik plan kimliği ve dönem tarihi birlikte gönderilmeli." } };
+            if (recurring.CheckForInvoice(d.RecurringPlanId, d.RecurringDue.Value) is { } planError)
+                return new InvoiceResponse { ExternalId = externalId, ErrorCode = "RECURRING_STALE", Errors = { planError } };
+        }
         var sub = existing is null ? await api.SubmitAsync(request!, ct) : await api.ReviseAsync(request!, ct);
         if (sub.ErrorCode is not null)
         {
@@ -515,13 +532,17 @@ public sealed class WebInvoiceService(
         users.Audit(user, "invoice", approved.ErrorCode ?? (approved.DryRun ? "DRY_RUN" : approved.Status?.ToString() ?? "?"), externalId, ip,
             $"wolvox={rec?.WolvoxInvoiceNo ?? "-"} edm={rec?.EdmInvoiceNo ?? "-"}");
         log.LogInformation("Web faturası: {User} {ExternalId} {Status} {Error}", user, externalId, approved.Status, approved.ErrorCode);
+        // Fatura WOLVOX'a yazıldıysa (prova değil) periyodik planın dönemi kapanır. e-belge/EDM adımı hata verse bile WOLVOX'ta fatura var → dönem kapanır.
+        if (d.RecurringPlanId is { } planId && d.RecurringDue is { } due && !approved.DryRun && rec?.WolvoxInvoiceId is not null
+            && !recurring.RecordInvoiced(planId, due, externalId, rec.WolvoxInvoiceNo, user))
+            approved.Warnings.Add("Fatura kesildi ama periyodik plan ilerletilemedi: Periyodik sayfasında planı kontrol edin (dönemi 'Atla' ile kapatın; yeniden fatura kesmeyin).");
         return approved;
     }
 
     // ---------- gelen faturalar (EDM gelen kutusu; kullanıcı isteği 2026-10-08) ----------
 
     public const int MaxIncomingDays = 93;
-    public const int IncomingPageSize = 500;
+    public const int IncomingPageSize = 100;   // CLI'da 100'lük sayfa canlı EDM'den okundu; 500'lük sayfa 001'de CommunicationException verdi (2026-10-12)
     public const int MaxIncomingItems = 2000;
 
     /// <summary>EDM'den gelen bir e-fatura (yalnızca başlık).</summary>
