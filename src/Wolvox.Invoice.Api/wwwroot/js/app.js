@@ -2146,7 +2146,8 @@
     clear(box);
     if (!stPassword()) { alerts(box, ["Önce sayfanın üstündeki \"Yönetici şifreniz\" alanını doldurun."], "alert-error"); $("st-admin-pw").focus(); return null; }
     let r;
-    try { r = await api(path, { method: "POST", body }); }
+    // Yönetici şifresi her yönetici isteğine buradan eklenir (satır işlemleri dahil; sunucu her işlemde yeniden doğrular)
+    try { r = await api(path, { method: "POST", body: { ...body, current_password: stPassword() } }); }
     catch (e) { alerts(box, [e.message], "alert-error"); return null; }
     if (r.error_code) {
       alerts(box, r.errors || ["İşlem yapılamadı."], "alert-error");
