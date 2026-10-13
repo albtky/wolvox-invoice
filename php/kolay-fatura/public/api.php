@@ -16,6 +16,7 @@ declare(strict_types=1);
  */
 require __DIR__ . '/_bootstrap.php';
 
+use KolayFatura\Admin;
 use KolayFatura\Gateway;
 use KolayFatura\GatewayUnavailable;
 use KolayFatura\Http;
@@ -72,7 +73,7 @@ function limit(string $key, int $max, int $window): void
 if ($method === 'GET' && $route === '/csrf') {
     // whatsapp: giriş ekranında "WhatsApp ile kod" seçeneği gösterilsin mi (yapılandırıldıysa)
     // totp: doğrulama kodu adımı gösterilsin mi (2FA zorunluysa)
-    Http::json(['token' => Session::csrfToken(), 'whatsapp' => $config->whatsappEnabled(), 'email' => $config->emailEnabled(),
+    Http::json(['token' => Session::csrfToken(), 'whatsapp' => $config->whatsappEnabled(), 'email' => kf_mail_config()->emailEnabled(),
         'totp' => $config->requireTotp]);
 }
 
@@ -132,7 +133,8 @@ if ($method === 'POST' && $route === '/login/email') {
     limit('login:' . $ip, 10, 300);
     limit('mail-ip:' . $ip, 10, 3600);
     requireCsrf();
-    if (!$config->emailEnabled()) {
+    $mailConfig = kf_mail_config();   // .env + Ayarlar sayfasındaki posta bilgileri
+    if (!$mailConfig->emailEnabled()) {
         Http::error('NOT_FOUND', 'E-posta doğrulaması açık değil.', 404);
     }
     [$username, $password] = credentials();
@@ -154,7 +156,7 @@ if ($method === 'POST' && $route === '/login/email') {
         Http::error('RATE_LIMITED', 'Bu hesap için bir saatte en fazla 5 kod gönderilebilir; Authenticator kodunu kullanın.', 429);
     }
     [$subject, $text] = Mailer::codeMessage($start['code']);
-    $sendError = (new Mailer($config))->send($start['target'], $subject, $text);
+    $sendError = (new Mailer($mailConfig))->send($start['target'], $subject, $text);
     if ($sendError !== null) {
         $users->clearOtp($userId);
         $users->refund('mail-user:' . $userId, 3600);   // gitmeyen e-posta saatlik hakkı yemesin
@@ -179,7 +181,7 @@ if ($method === 'POST' && $route === '/login') {
     if ($loginMethod === 'whatsapp' && !$config->whatsappEnabled()) {
         Http::error('VALIDATION_ERROR', 'WhatsApp doğrulaması açık değil.', 400);
     }
-    if ($loginMethod === 'email' && !$config->emailEnabled()) {
+    if ($loginMethod === 'email' && !kf_mail_config()->emailEnabled()) {
         Http::error('VALIDATION_ERROR', 'E-posta doğrulaması açık değil.', 400);
     }
     $reason = null;
@@ -207,6 +209,11 @@ if ($method === 'POST' && $route === '/logout') {
     $users->audit($username, 'logout', 'OK', null, $ip);
     Session::logout();
     Http::json(['ok' => true]);
+}
+
+// Ayarlar sayfası (hesabım, posta sunucusu, kullanıcılar): PHP'ye özgü, geçide gitmez; şirket seçiminden bağımsız
+if ($route === '/settings' || str_starts_with($route, '/settings/')) {
+    Admin::handle($method, $route, $user, $config, $users, $ip, 'body', 'limit');
 }
 
 // Şirket seçimi: tarayıcı X-Company gönderir (001, 007 …); yalnızca biçimi doğrulanır, geçerli şirketleri geçit bilir (bilinmeyen → 400)
@@ -338,7 +345,8 @@ switch ("$method $route") {
             error_log("Kolay Fatura: geçit /config yanıtı $status.");
             Http::error('BACKEND_CONFIG', 'Fatura servisi bu sunucuyu tanımadı ya da yanıt vermedi (' . $status . ').', 502);
         }
-        Http::json(['username' => $username, 'display_name' => $user['display_name']] + $cfg);
+        // settings: bu sunucuda Ayarlar sayfası var (.NET geçidinde yok → arayüz kullanıcı menüsünü bağlantı yapmaz)
+    Http::json(['username' => $username, 'display_name' => $user['display_name'], 'settings' => true, 'is_admin' => $config->isAdmin($user)] + $cfg);
 
     case 'GET /companies':
         // Şirket listesi (şirket seçici); geçit şirketten bağımsız yanıtlar

@@ -4,7 +4,8 @@ declare(strict_types=1);
 /*
  * Kolay Fatura (PHP) kullanıcıları — .NET `web-user` komutunun eşi (aynı veritabanı biçimi).
  *   php bin/kf-user.php list
- *   php bin/kf-user.php add muhasebe --name "Muhasebe" [--no-2fa] [--secret-file anahtar.txt]
+ *   php bin/kf-user.php add muhasebe --name "Muhasebe" [--email ad@firma.com] [--admin] [--no-2fa] [--secret-file anahtar.txt]
+ *   php bin/kf-user.php admin muhasebe [--remove]       (Ayarlar sayfası yetkisi)
  *   php bin/kf-user.php password|disable|enable|unlock|reset-2fa muhasebe
  *   php bin/kf-user.php whatsapp muhasebe 05321234567   (giriş kodu WhatsApp'a; --remove ile kaldırılır)
  *   php bin/kf-user.php email muhasebe muhasebe@firma.com (giriş kodu e-postaya; --remove ile kaldırılır)
@@ -129,7 +130,7 @@ try {
                 throw new RuntimeException("'$name' zaten var.");
             }
             $secret = in_array('--no-2fa', $args, true) ? null : Totp::newSecret();
-            $store->create($name, option($args, '--name'), readNewPassword($name), $secret);
+            $store->create($name, option($args, '--name'), readNewPassword($name), $secret, option($args, '--email'), in_array('--admin', $args, true));
             $store->audit($operator, 'user_add', 'OK', null, null, $name);
             echo "Kullanıcı eklendi: $name", PHP_EOL;
             if ($secret !== null) {
@@ -174,6 +175,12 @@ try {
             $store->audit($operator, 'user_email', 'OK', null, null, $name);
             echo $raw === '--remove' ? 'E-posta adresi kaldırıldı.' : 'E-posta adresi tanımlandı: ' . Mailer::mask((string)Mailer::normalizeEmail($raw)),
                 '; açık oturumlar kapandı.', PHP_EOL;
+            exit(0);
+        case 'admin':
+            // php bin/kf-user.php admin muhasebe   |   ... admin muhasebe --remove   (Ayarlar sayfası yetkisi; ADMIN_USERS .env'den de verilebilir)
+            $store->setAdmin($name, !in_array('--remove', $args, true));
+            $store->audit($operator, 'user_admin', 'OK', null, null, $name);
+            echo in_array('--remove', $args, true) ? 'Yönetici yetkisi kaldırıldı.' : 'Yönetici yapıldı.', ' Açık oturumlar kapandı.', PHP_EOL;
             exit(0);
         case 'reset-2fa':
             $secret = Totp::newSecret();

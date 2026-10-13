@@ -39,7 +39,23 @@ final class Config
         public readonly string $mailSmtpSecure = 'ssl',
         public readonly string $mailSmtpUser = '',
         public readonly string $mailSmtpPassword = '',
+        // Ayarlar sayfası: yönetici kullanıcılar (.env ADMIN_USERS, virgülle) ve sırların şifreleme anahtarı (APP_SECRET, isteğe bağlı)
+        /** @var list<string> */
+        public readonly array $adminUsers = [],
+        public readonly string $appSecret = '',
     ) {
+    }
+
+    /** Yönetici: users.is_admin = 1 ya da kullanıcı adı .env ADMIN_USERS'ta (ilk yönetici için; komut satırı gerekmez). */
+    public function isAdmin(array $user): bool
+    {
+        return (int)($user['is_admin'] ?? 0) === 1 || in_array(strtolower((string)$user['username']), $this->adminUsers, true);
+    }
+
+    /** Bu ayarların bazı alanları değiştirilmiş kopyası (ör. ayarlar sayfasındaki posta bilgileri). */
+    public function with(array $overrides): self
+    {
+        return new self(...array_merge(get_object_vars($this), $overrides));
     }
 
     public function whatsappEnabled(): bool
@@ -103,6 +119,8 @@ final class Config
             },
             trim($env['MAIL_SMTP_USER'] ?? ''),
             $env['MAIL_SMTP_PASSWORD'] ?? '',
+            array_values(array_filter(array_map(static fn(string $u): string => strtolower(trim($u)), explode(',', $env['ADMIN_USERS'] ?? '')))),
+            trim($env['APP_SECRET'] ?? ''),
         );
         if ($validate) {
             $config->validate();
@@ -143,6 +161,9 @@ final class Config
             if ($this->whatsappDeviceId < 1) {
                 throw new \RuntimeException('WHATSAPP_DEVICE_ID tanımlı değil (sağlayıcıdaki cihaz numarası, ör. 1).');
             }
+        }
+        if ($this->appSecret !== '' && strlen($this->appSecret) < 32) {
+            throw new \RuntimeException('APP_SECRET en az 32 karakter olmalı (boş bırakılırsa data/app.key kullanılır).');
         }
         if ($this->emailEnabled()) {
             if (Mailer::normalizeEmail($this->mailFrom) === null) {

@@ -62,8 +62,11 @@
           <span class="sr-only">Şirket</span>
           <select id="company-select" class="company-select" title="Çalışılan şirket"></select>
         </label>
-        <span id="user-avatar" class="avatar" aria-hidden="true"></span>
-        <span id="user-name" class="user-name"></span>
+        <!-- Kullanıcı adına tıklayınca Ayarlar açılır (PHP sürümü; .NET'te bağlantı yok) -->
+        <a id="user-link" class="user-link" title="Ayarlar">
+          <span id="user-avatar" class="avatar" aria-hidden="true"></span>
+          <span id="user-name" class="user-name"></span>
+        </a>
         <button id="logout-btn" class="btn btn-ghost btn-sm" type="button"><svg class="i"><use href="#i-logout"/></svg><span>Çıkış</span></button>
       </div>
     </div>
@@ -300,6 +303,105 @@
       <div id="inv-warnings"></div>
       <div id="inv-list"></div>
     </section>
+   </div>
+
+   <!-- Ayarlar (PHP sürümü): hesabım; yönetici için e-posta ile giriş kodunun posta sunucusu ve kullanıcılar -->
+   <div id="settings-view" hidden>
+    <div class="page-head">
+      <div>
+        <h1>Ayarlar</h1>
+        <p>Hesabınız; yöneticiler için e-posta ile giriş kodunun posta sunucusu ve kullanıcılar.</p>
+      </div>
+    </div>
+    <div id="st-warnings"></div>
+
+    <section class="card" id="st-account"></section>
+
+    <div id="st-admin" hidden>
+      <section class="card card-form">
+        <div class="card-head">
+          <span class="icon-tile" aria-hidden="true"><svg class="i"><use href="#i-shield"/></svg></span>
+          <div><h2>Yönetici doğrulaması</h2><p>Posta sunucusu ve kullanıcı değişiklikleri için şifrenizi yazın; her işlemde yeniden doğrulanır.</p></div>
+        </div>
+        <label><span class="lbl">Yönetici şifreniz</span>
+          <input id="st-admin-pw" type="password" autocomplete="current-password" maxlength="256">
+        </label>
+      </section>
+
+      <form id="st-mail-form" class="card card-form" novalidate autocomplete="off">
+        <div class="card-head">
+          <span class="icon-tile" aria-hidden="true"><svg class="i"><use href="#i-send"/></svg></span>
+          <div><h2>Posta sunucusu (e-posta ile giriş kodu)</h2><p id="st-mail-source">Giriş kodları bu hesaptan gönderilir.</p></div>
+        </div>
+        <div class="form-grid">
+          <label class="span2 check-line"><input id="st-mail-enabled" type="checkbox"><span>E-posta ile giriş kodunu etkinleştir</span></label>
+          <div class="span2 field-block">
+            <span class="field-label">Gönderim yöntemi</span>
+            <div class="seg" id="st-mail-transport" role="group" aria-label="Gönderim yöntemi">
+              <button type="button" data-v="smtp" class="active">SMTP (önerilen)</button><button type="button" data-v="mail">Sunucunun posta servisi</button>
+            </div>
+          </div>
+          <label><span class="lbl">Gönderen adresi <span class="req" aria-hidden="true">*</span></span>
+            <input id="st-mail-from" type="email" inputmode="email" maxlength="254" placeholder="fatura@prodos.com.tr">
+          </label>
+          <label><span class="lbl">Gönderen adı</span>
+            <input id="st-mail-name" maxlength="60" placeholder="Kolay Fatura">
+          </label>
+          <label class="st-smtp"><span class="lbl">SMTP sunucusu <span class="req" aria-hidden="true">*</span></span>
+            <input id="st-mail-host" maxlength="253" placeholder="cp29.hostagen.com" autocapitalize="off" spellcheck="false">
+            <span class="field-hint">cPanel &gt; E-posta Hesapları &gt; Bağlan'daki "Giden sunucu" (IP değil, alan adı).</span>
+          </label>
+          <label class="st-smtp"><span class="lbl">Port / şifreleme</span>
+            <select id="st-mail-port"><option value="465">465 · SSL/TLS</option><option value="587">587 · STARTTLS</option></select>
+          </label>
+          <label class="st-smtp"><span class="lbl">Kullanıcı adı <span class="req" aria-hidden="true">*</span></span>
+            <input id="st-mail-user" maxlength="254" placeholder="fatura@prodos.com.tr" autocapitalize="off" spellcheck="false">
+            <span class="field-hint">Genellikle posta kutusunun tam adresi.</span>
+          </label>
+          <label class="st-smtp"><span class="lbl">Şifre</span>
+            <input id="st-mail-pw" type="password" maxlength="256" autocomplete="new-password">
+            <span class="field-hint">Şifrelenerek saklanır; ekranda gösterilmez. Boş bırakırsanız kayıtlı şifre korunur.</span>
+          </label>
+        </div>
+        <div id="st-mail-msg"></div>
+        <div class="form-actions">
+          <button id="st-mail-test" class="btn btn-ghost btn-lg" type="button" title="Kendi e-posta adresinize test iletisi gönderir"><svg class="i"><use href="#i-send"/></svg><span>Test e-postası gönder</span></button>
+          <button id="st-mail-save" class="btn btn-success btn-lg" type="submit"><svg class="i"><use href="#i-check"/></svg><span>Posta ayarlarını kaydet</span></button>
+        </div>
+      </form>
+
+      <section class="card card-form" id="st-users-card">
+        <div class="card-head">
+          <span class="icon-tile" aria-hidden="true"><svg class="i"><use href="#i-user"/></svg></span>
+          <div><h2>Kullanıcılar</h2><p>Her kullanıcının e-posta adresi gerekir; giriş kodu o adrese gider.</p></div>
+        </div>
+        <div id="st-users"></div>
+        <form id="st-user-form" class="st-user-form" novalidate autocomplete="off">
+          <h3>Yeni kullanıcı</h3>
+          <div class="form-grid">
+            <label><span class="lbl">Kullanıcı adı <span class="req" aria-hidden="true">*</span></span>
+              <input id="st-u-name" maxlength="32" autocapitalize="off" spellcheck="false" placeholder="muhasebe">
+            </label>
+            <label><span class="lbl">Görünen ad</span>
+              <input id="st-u-display" maxlength="80" placeholder="Ad Soyad">
+            </label>
+            <label class="span2"><span class="lbl">E-posta <span class="req" aria-hidden="true">*</span></span>
+              <input id="st-u-email" type="email" inputmode="email" maxlength="254" placeholder="ad.soyad@firma.com">
+              <span class="field-hint">Giriş doğrulama kodu bu adrese gönderilir.</span>
+            </label>
+            <label class="span2"><span class="lbl">Şifre <span class="req" aria-hidden="true">*</span></span>
+              <span class="row st-pw-row"><input id="st-u-pw" type="password" maxlength="256" autocomplete="new-password" placeholder="En az 12 karakter"><button id="st-u-gen" class="btn btn-ghost btn-sm" type="button">Rastgele oluştur</button></span>
+              <span class="field-hint">Şifreyi kullanıcıya güvenli bir kanaldan iletin; kullanıcı yalnızca kullanıcı adı, şifre ve e-postadaki kodla girer.</span>
+            </label>
+            <label class="span2 check-line"><input id="st-u-admin" type="checkbox"><span>Yönetici (Ayarlar sayfasını yönetebilir)</span></label>
+          </div>
+          <div id="st-u-msg"></div>
+          <div class="form-actions">
+            <button id="st-u-create" class="btn btn-success btn-lg" type="submit"><svg class="i"><use href="#i-user-plus"/></svg><span>Kullanıcıyı oluştur</span></button>
+          </div>
+        </form>
+      </section>
+    </div>
    </div>
 
    <!-- Periyodik faturalar: aylık bakım anlaşması, yıllık hosting, aylık VDS kirası. Hatırlatır; fatura sihirbazdan, onayınızla kesilir. -->

@@ -30,6 +30,9 @@ require __DIR__ . '/Session.php';
 require __DIR__ . '/Gateway.php';
 require __DIR__ . '/WhatsApp.php';
 require __DIR__ . '/Mailer.php';
+require __DIR__ . '/Secrets.php';
+require __DIR__ . '/MailSettings.php';
+require __DIR__ . '/Admin.php';
 require __DIR__ . '/Page.php';
 
 date_default_timezone_set('Europe/Istanbul');
@@ -61,4 +64,11 @@ function kf_users(): KolayFatura\UserStore
 {
     static $store = null;
     return $store ??= KolayFatura\UserStore::open(kf_config()->usersDb);
+}
+
+/** .env ayarları + Ayarlar sayfasından kaydedilen posta bilgileri (varsa onlar geçerli): e-posta ile giriş kodu bunu kullanır. */
+function kf_mail_config(): KolayFatura\Config
+{
+    static $config = null;
+    return $config ??= KolayFatura\MailSettings::effective(kf_config(), kf_users());
 }

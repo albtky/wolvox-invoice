@@ -211,6 +211,75 @@ if (($port = (int)(getenv('KF_SMTP_TEST_PORT') ?: 0)) > 0) {
     check('E-posta: yanlış alıcı reddedilir', (new Mailer($lc))->send('kotu@reddet.test', 'x', 'y') === 'SMTP 550 (RCPT TO)');
 }
 
+// ---- Ayarlar sayfası: gizli değer şifreleme, posta ayarı birleştirme, yönetici, e-postalı kullanıcı (2026-10-14) ----
+use KolayFatura\MailSettings;
+use KolayFatura\Secrets;
+
+$secretCfg = Config::fromEnv(['GATEWAY_URL' => 'https://s.ornek.test', 'GATEWAY_API_KEY' => str_repeat('k', 40), 'APP_SECRET' => str_repeat('s', 40),
+    'ADMIN_USERS' => ' Ali , veli '], '/app');
+$skey = Secrets::key($secretCfg);
+check('Sır: anahtar 32 bayt', strlen($skey) === 32);
+if (Secrets::available()) {
+    $blob = Secrets::encrypt('smtp-sifresi-Ğ', $skey);
+    check('Sır: gidiş-dönüş', Secrets::decrypt($blob, $skey) === 'smtp-sifresi-Ğ' && !str_contains($blob, 'smtp'));
+    check('Sır: iki şifreleme farklı (rastgele IV)', $blob !== Secrets::encrypt('smtp-sifresi-Ğ', $skey));
+    check('Sır: yanlış anahtar çözemez', Secrets::decrypt($blob, str_repeat("\x01", 32)) === null);
+    $tampered = substr($blob, 0, -4) . (substr($blob, -4) === 'AAAA' ? 'BBBB' : 'AAAA');
+    check('Sır: oynanmış veri çözülmez', Secrets::decrypt($tampered, $skey) === null && Secrets::decrypt('v1:xx', $skey) === null && Secrets::decrypt('düz', $skey) === null);
+}
+check('Ayar: ADMIN_USERS (boşluk/büyük harf)', $secretCfg->adminUsers === ['ali', 'veli'] && $secretCfg->isAdmin(['username' => 'ALI']) && !$secretCfg->isAdmin(['username' => 'ayse']));
+check('Ayar: is_admin sütunu yönetici yapar', $secretCfg->isAdmin(['username' => 'ayse', 'is_admin' => 1]));
+check('Ayar: APP_SECRET kısa olamaz', throws(fn() => Config::fromEnv(['GATEWAY_URL' => 'https://s.ornek.test', 'GATEWAY_API_KEY' => str_repeat('k', 40), 'APP_SECRET' => 'kisa'], '/app')));
+
+$ms = UserStore::openInMemory();
+check('Ayar sayfası: kayıt yokken .env geçerli', MailSettings::effective($mc, $ms) === $mc && MailSettings::view($mc, $ms)['source'] === 'env');
+check('Ayar sayfası: .env de yoksa kaynak yok', MailSettings::view($secretCfg, $ms)['source'] === 'none' && MailSettings::effective($secretCfg, $ms)->emailEnabled() === false);
+if (Secrets::available()) {
+    $ms->saveSettings(['mail.enabled' => '1', 'mail.transport' => 'smtp', 'mail.from' => 'fatura@yeni.test', 'mail.from_name' => 'Yeni', 'mail.host' => 'mail.yeni.test',
+        'mail.port' => '587', 'mail.secure' => 'tls', 'mail.user' => 'fatura@yeni.test', 'mail.password' => Secrets::encrypt('yeni-sifre', $skey)], 'ali');
+    $eff = MailSettings::effective($secretCfg, $ms);
+    check('Ayar sayfası: kayıtlı değerler .env\'in yerine geçer', $eff->emailEnabled() && $eff->mailFrom === 'fatura@yeni.test' && $eff->mailSmtpHost === 'mail.yeni.test'
+        && $eff->mailSmtpPort === 587 && $eff->mailSmtpSecure === 'tls' && $eff->mailSmtpUser === 'fatura@yeni.test' && $eff->mailSmtpPassword === 'yeni-sifre' && $eff->mailFromName === 'Yeni');
+    check('Ayar sayfası: geçit/diğer ayarlar korunur', $eff->gatewayUrl === $secretCfg->gatewayUrl && $eff->adminUsers === $secretCfg->adminUsers);
+    $view = MailSettings::view($secretCfg, $ms);
+    check('Ayar sayfası: görünümde şifre yok, "tanımlı" var', $view['password_set'] === true && !array_key_exists('password', $view) && !str_contains(json_encode($view), 'yeni-sifre'));
+    $ms->saveSettings(['mail.enabled' => '0'], 'ali');
+    check('Ayar sayfası: kapatınca e-posta kapanır, değerler saklı', !MailSettings::effective($mc, $ms)->emailEnabled() && MailSettings::view($mc, $ms)['host'] === 'mail.yeni.test');
+    $ms->saveSettings(['mail.password' => null], 'ali');
+    check('Ayar sayfası: null değer anahtarı siler', MailSettings::view($mc, $ms)['password_set'] === false);
+}
+$okIn = ['from' => 'fatura@prodos.com.tr', 'transport' => 'smtp', 'host' => 'cp29.hostagen.com', 'port' => 465, 'secure' => 'ssl', 'user' => 'fatura@prodos.com.tr', 'password' => 'x'];
+check('Posta doğrulama: geçerli', MailSettings::validate($okIn, false) === []);
+check('Posta doğrulama: IP adresi reddedilir', MailSettings::validate(['host' => '10.0.0.5'] + $okIn, false) !== []);
+check('Posta doğrulama: localhost/noktasız ad reddedilir', MailSettings::validate(['host' => 'localhost'] + $okIn, false) !== []);
+check('Posta doğrulama: yalnızca 465/587', MailSettings::validate(['port' => 25] + $okIn, false) !== [] && MailSettings::validate(['port' => 6379] + $okIn, false) !== []
+    && MailSettings::validate(['port' => 587, 'secure' => 'tls'] + $okIn, false) === []);
+check('Posta doğrulama: şifresiz (none) kabul edilmez', MailSettings::validate(['secure' => 'none'] + $okIn, false) !== []);
+check('Posta doğrulama: şifre gerekli, kayıtlı varsa yeter', MailSettings::validate(['password' => ''] + $okIn, false) !== [] && MailSettings::validate(['password' => ''] + $okIn, true) === []);
+check('Posta doğrulama: başlık enjeksiyonu', MailSettings::validate(['from_name' => "x\r\nBcc: a@b.c"] + $okIn, false) !== [] && MailSettings::validate(['user' => "a\r\nb"] + $okIn, false) !== []);
+check('Posta doğrulama: mail() için sunucu/şifre gerekmez', MailSettings::validate(['transport' => 'mail', 'host' => '', 'user' => '', 'password' => ''] + $okIn, false) === []);
+
+// Yönetici şifre doğrulaması (yanlış şifre kilit sayacına işler) ve e-postalı kullanıcı oluşturma
+$au = UserStore::openInMemory();
+$adm = $au->create('yonetici', 'Yönetici', 'Uzun-ve-guclu-sifre-42', null, 'Yonetici@Firma.COM', true);
+check('Kullanıcı: e-posta küçük harfe, yönetici bayrağı', $adm['email'] === 'yonetici@firma.com' && (int)$adm['is_admin'] === 1);
+check('Kullanıcı: geçersiz e-posta reddedilir', throws(fn() => $au->create('kasa', null, 'Uzun-ve-guclu-sifre-42', null, 'yanlis')));
+$kasa = $au->create('kasa', 'Kasa', 'Uzun-ve-guclu-sifre-42', null, 'kasa@firma.com');
+check('Kullanıcı: yönetici varsayılan değil, 2FA anahtarı yok', (int)$kasa['is_admin'] === 0 && $kasa['totp_secret'] === null);
+$tt = 1_800_000_000;
+$esx = $au->startOtpLogin('kasa', 'Uzun-ve-guclu-sifre-42', 'email', $reason, $tt);
+check('Kullanıcı: Authenticator\'sız kullanıcıya e-posta kodu gider', $esx !== null && $esx['target'] === 'kasa@firma.com');
+check('Kullanıcı: e-posta koduyla girer', $au->login('kasa', 'Uzun-ve-guclu-sifre-42', $esx['code'], true, $reason, $tt + 5, 'email') !== null);
+check('Yönetici şifresi: doğru', $au->confirmPassword((int)$adm['id'], 'Uzun-ve-guclu-sifre-42', $tt));
+check('Yönetici şifresi: yanlış', !$au->confirmPassword((int)$adm['id'], 'yanlis-sifre-12345', $tt));
+for ($i = 0; $i < 4; $i++) {
+    $au->confirmPassword((int)$adm['id'], 'yanlis-sifre-12345', $tt);
+}
+check('Yönetici şifresi: 5 yanlışta hesap kilitlenir', !$au->confirmPassword((int)$adm['id'], 'Uzun-ve-guclu-sifre-42', $tt + 1));
+check('Yönetici şifresi: kilit süresi sonra açılır', $au->confirmPassword((int)$adm['id'], 'Uzun-ve-guclu-sifre-42', $tt + UserStore::LOCK_SECONDS + 5));
+$au->setAdmin('kasa', true);
+check('Kullanıcı: yönetici yapılır', (int)$au->find('kasa')['is_admin'] === 1);
+
 // ---- .NET zaman biçimi ----
 check('Zaman: .NET 7 hane kesir okunur', UserStore::parseTime('2026-10-03T14:22:11.1234567+03:00') === 1791026531);
 check('Zaman: yazılan biçim geri okunur', UserStore::parseTime(UserStore::formatTime(1791026531)) === 1791026531);

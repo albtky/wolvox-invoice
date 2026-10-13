@@ -59,6 +59,12 @@ final class UserStore
                 attempts   INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS app_settings (
+                k          TEXT PRIMARY KEY,
+                v          TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                updated_by TEXT
+            );
             SQL);
         // Geçiş: WhatsApp numarası (.NET web-user de aynı sütunu ekler; .NET sütunları adla okur)
         $cols = array_column($db->query('PRAGMA table_info(users)')->fetchAll(), 'name');
@@ -68,6 +74,10 @@ final class UserStore
         // Geçiş: e-posta adresi (giriş kodu e-postayla; .NET web-user email de aynı sütunu ekler)
         if (!in_array('email', $cols, true)) {
             $db->exec('ALTER TABLE users ADD COLUMN email TEXT');
+        }
+        // Geçiş: yönetici (Ayarlar sayfası: posta sunucusu ve kullanıcı yönetimi)
+        if (!in_array('is_admin', $cols, true)) {
+            $db->exec('ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0');
         }
     }
 
@@ -105,7 +115,8 @@ final class UserStore
     }
 
     /** @return array<string, mixed> */
-    public function create(string $username, ?string $displayName, string $password, ?string $totpSecret): array
+    public function create(string $username, ?string $displayName, string $password, ?string $totpSecret, ?string $email = null,
+        bool $isAdmin = false): array
     {
         if (($p = self::usernameProblem($username)) !== null) {
             throw new \InvalidArgumentException($p);
@@ -113,14 +124,92 @@ final class UserStore
         if (($w = Password::weakness($password, $username)) !== null) {
             throw new \InvalidArgumentException($w);
         }
+        if ($email !== null && ($email = Mailer::normalizeEmail($email)) === null) {
+            throw new \InvalidArgumentException('E-posta adresi geçersiz (ör. ad.soyad@firma.com).');
+        }
         if ($this->find($username) !== null) {
             throw new \RuntimeException("'$username' zaten var.");
         }
         $this->exec(
-            'INSERT INTO users (username, display_name, password_hash, totp_secret, security_stamp, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-            [$username, $displayName, Password::hash($password), $totpSecret, self::newStamp(), self::now()],
+            'INSERT INTO users (username, display_name, password_hash, totp_secret, security_stamp, created_at, email, is_admin) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            [$username, $displayName, Password::hash($password), $totpSecret, self::newStamp(), self::now(), $email, $isAdmin ? 1 : 0],
         );
         return $this->find($username);
+    }
+
+    public function setAdmin(string $username, bool $admin): void
+    {
+        $this->update($username, 'is_admin = ?', [$admin ? 1 : 0]);
+    }
+
+    /**
+     * Yönetici işlemlerinde şifre yeniden doğrulaması. Yanlış şifre giriş denemesi gibi sayılır (5 hatada hesap kilitlenir).
+     * Aktif olmayan/kilitli hesapta ya da yanlış şifrede false.
+     */
+    public function confirmPassword(int $userId, string $password, ?int $now = null): bool
+    {
+        $now ??= time();
+        $this->db->exec('BEGIN IMMEDIATE');
+        try {
+            $user = $this->findById($userId);
+            $lockedUntil = $user === null ? null : self::parseTime($user['locked_until']);
+            if ($user === null || (int)$user['active'] !== 1 || ($lockedUntil !== null && $lockedUntil > $now)) {
+                Password::verify($password, Password::dummy());
+                $this->db->exec('COMMIT');
+                return false;
+            }
+            if (Password::verify($password, (string)$user['password_hash'])) {
+                $this->exec('UPDATE users SET failed_count = 0 WHERE id = ?', [$userId]);
+                $this->db->exec('COMMIT');
+                return true;
+            }
+            $reason = 'BAD_PASSWORD';
+            $this->recordFailure($user, $now, $reason);
+            $this->db->exec('COMMIT');
+            return false;
+        } catch (\Throwable $e) {
+            $this->db->exec('ROLLBACK');
+            throw $e;
+        }
+    }
+
+    // ---- ayarlar (Ayarlar sayfası: posta sunucusu); gizli değerler Secrets ile şifreli saklanır ----
+
+    public function setting(string $key): ?string
+    {
+        $row = $this->one('SELECT v FROM app_settings WHERE k = ?', [$key]);
+        return $row === null ? null : (string)$row['v'];
+    }
+
+    /** @return array<string, string> anahtar öneki ile (ör. "mail.") */
+    public function settingsWithPrefix(string $prefix): array
+    {
+        $st = $this->db->prepare('SELECT k, v FROM app_settings WHERE substr(k, 1, ?) = ? ORDER BY k');
+        $st->execute([strlen($prefix), $prefix]);
+        $out = [];
+        foreach ($st->fetchAll() as $r) {
+            $out[(string)$r['k']] = (string)$r['v'];
+        }
+        return $out;
+    }
+
+    /** Ayarları tek işlemde yazar; değeri null olan anahtar silinir. @param array<string, string|null> $kv */
+    public function saveSettings(array $kv, ?string $by): void
+    {
+        $this->db->exec('BEGIN IMMEDIATE');
+        try {
+            foreach ($kv as $k => $v) {
+                if ($v === null) {
+                    $this->exec('DELETE FROM app_settings WHERE k = ?', [$k]);
+                } else {
+                    $this->exec('INSERT OR REPLACE INTO app_settings (k, v, updated_at, updated_by) VALUES (?, ?, ?, ?)', [$k, $v, self::now(), $by]);
+                }
+            }
+            $this->db->exec('COMMIT');
+        } catch (\Throwable $e) {
+            $this->db->exec('ROLLBACK');
+            throw $e;
+        }
     }
 
     /** @return array<string, mixed>|null */

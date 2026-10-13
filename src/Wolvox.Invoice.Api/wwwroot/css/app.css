@@ -758,6 +758,43 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
   .gp-table .gp-stock { grid-area: stock; min-width: 0; padding-top: .45rem !important; border-top: 1px dashed var(--border) !important; }
 }
 
+/* ---------- Ayarlar ---------- */
+.user-link { display: flex; align-items: center; gap: .7rem; min-width: 0; color: inherit; text-decoration: none; border-radius: 999px; padding: .15rem .6rem .15rem .15rem; }
+.user-link[href] { cursor: pointer; }
+.user-link[href]:hover { background: var(--primary-100); }
+.user-link.active { background: var(--primary-50); box-shadow: inset 0 0 0 1px var(--primary-100); }
+/* Dar ekranda ad gizlenir ama Ayarlar'a gidilebilsin: avatar bağlantı olarak kalır */
+.user-menu .user-link[href] .avatar { display: grid; }
+@media (max-width: 600px) {
+  .user-link { padding: 0; }
+  .user-menu .user-link[href] .avatar { width: 34px; height: 34px; font-size: .8rem; }
+}
+#settings-view .card { margin-bottom: 1rem; }
+#settings-view .card-head { flex-wrap: wrap; }
+.st-badges { gap: .4rem; margin-top: .2rem; }
+.st-pw-row { gap: .5rem; flex-wrap: nowrap; }
+.st-pw-row input { flex: 1 1 auto; min-width: 0; }
+#st-mail-transport { max-width: 100%; flex-wrap: wrap; }
+.st-smtp[hidden] { display: none; }
+.st-user-list { display: flex; flex-direction: column; gap: .6rem; margin-bottom: 1.2rem; }
+.st-user { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.4fr) auto; gap: .5rem 1rem; align-items: center; padding: .8rem 1rem;
+  border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); }
+.st-user-off { opacity: .72; background: var(--surface-2); }
+.st-user-main { display: flex; flex-direction: column; gap: .15rem; min-width: 0; }
+.st-user-main strong { overflow-wrap: anywhere; }
+.st-user-email { display: flex; gap: .5rem; align-items: center; min-width: 0; }
+.st-user-email input { flex: 1 1 auto; min-width: 0; }
+.st-user-actions { display: flex; gap: .4rem; flex-wrap: wrap; justify-content: flex-end; }
+.st-row-msg { grid-column: 1 / -1; }
+.st-row-msg:empty { display: none; }
+.st-user-form { border-top: 1px solid var(--border); padding-top: 1rem; }
+.st-user-form h3 { margin-bottom: .8rem; }
+@media (max-width: 900px) {
+  .st-user { grid-template-columns: minmax(0, 1fr); }
+  .st-user-actions { justify-content: flex-start; }
+  .st-user-email { flex-wrap: wrap; }
+}
+
 /* ---------- Periyodik faturalar ---------- */
 .nav-btn { position: relative; }
 .nav-count { position: absolute; top: -6px; right: -4px; display: grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px;

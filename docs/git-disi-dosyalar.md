@@ -77,7 +77,9 @@ Projede **olmayan**, kullanıcının bildiği hesaplar: cPanel (`pdgrup`), Cloud
 | Yol | İçerik | Gizli | Kaybolursa | Not |
 |---|---|---|---|---|
 | `/home/pdgrup/kolay-fatura/.env` (0600) | `GATEWAY_URL`, `GATEWAY_API_KEY`, `CF_ACCESS_CLIENT_ID/SECRET`, oturum/2FA ayarları, WhatsApp (`WHATSAPP_*`), e-posta kodu (`MAIL_*`, SMTP şifresi) | **evet** | `php/kolay-fatura/.env.example` + kasa | Yalnızca PHP anahtarları olmalı |
-| `/home/pdgrup/kolay-fatura/data/users.db` (0600) | PHP kullanıcıları (şifre özeti, TOTP), deneme sınırı, denetim | **evet** | Yerel `kolay-fatura-kullanici\users.db` yeniden yüklenir | |
+| `/home/pdgrup/kolay-fatura/data/users.db` (0600) | PHP kullanıcıları (şifre özeti, TOTP, e-posta, yönetici), deneme sınırı, denetim, Ayarlar sayfası ayarları (`app_settings`: posta sunucusu; SMTP şifresi şifreli) | **evet** | Yerel `kolay-fatura-kullanici\users.db` yeniden yüklenir; Ayarlar'daki posta bilgileri yeniden girilir | |
+| `/home/pdgrup/kolay-fatura/data/app.key` (0600) | Ayarlar sayfasındaki SMTP şifresini şifreleyen anahtar (`.env` `APP_SECRET` verilmediyse otomatik üretilir) | **evet** (users.db ile birlikte) | Kaybolursa SMTP şifresi çözülemez: Ayarlar'dan yeniden girilir | `.env APP_SECRET` (≥ 32 karakter) önerilir; değeri parola yöneticisinde |
+| `/home/pdgrup/kolay-fatura/.env` → `ADMIN_USERS`, `APP_SECRET` | Ayarlar sayfasını yönetebilen kullanıcılar; sır şifreleme anahtarı | – | Parola yöneticisi | Değerler dosyaya/sohbete yazılmaz (`APP_SECRET` gizli) |
 | `/home/pdgrup/kolay-fatura/data/sessions/` | Oturum dosyaları | **evet** (kısa ömürlü) | Kendiliğinden | |
 | `/home/pdgrup/public_html/fatura.prodos.com.tr/` | Sayfalar (git'teki dosyaların kopyası) | hayır | Paket | Eski zip ve boş klasörler silinecek |
 

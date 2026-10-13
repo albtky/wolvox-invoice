@@ -366,6 +366,7 @@
     const name = state.me.display_name || state.me.username;
     $("user-name").textContent = name;
     $("user-avatar").textContent = initials(name);
+    if (state.me.settings) $("user-link").setAttribute("href", "#ayarlar");   // PHP sürümü: kullanıcı adı Ayarlar'ı açar
     const b = $("env-badges");
     b.append(badge(state.me.target === "prod" ? "Canlı" : "Test ortamı", state.me.target === "prod" ? "badge-danger" : "badge-info", "shield"));
     if (state.me.dry_run || !state.me.write_allowed) b.append(badge("Prova modu · WOLVOX'a yazılmaz", "badge-warn", "alert"));
@@ -2075,8 +2076,177 @@
     }
   }
 
+  // ---------- Ayarlar (PHP sürümü): hesabım, posta sunucusu (e-posta ile giriş kodu), kullanıcılar ----------
+  // Değiştiren her işlem yöneticinin şifresini yeniden ister (sunucu doğrular); SMTP şifresi hiçbir yanıtta dönmez.
+  const st = { data: null, seq: 0, transport: "smtp" };
+  const stPassword = () => $("st-admin-pw").value;
+
+  async function loadSettings() {
+    const seq = ++st.seq;
+    const warn = clear($("st-warnings"));
+    let r;
+    try { r = await api("/settings"); }
+    catch (e) { if (seq === st.seq) alerts(warn, [e.message], "alert-error"); return; }
+    if (seq !== st.seq) return;
+    if (r.error_code) { alerts(warn, r.errors || ["Ayarlar okunamadı."], "alert-error"); return; }
+    st.data = r;
+    renderAccount();
+    $("st-admin").hidden = !r.me.is_admin;
+    if (r.me.is_admin) { renderMailForm(); renderUsers(); }
+  }
+
+  function renderAccount() {
+    const me = st.data.me, box = clear($("st-account"));
+    const m = me.methods;
+    box.append(
+      el("div", { class: "card-head" },
+        el("span", { class: "icon-tile", "aria-hidden": "true" }, icon("user")),
+        el("div", {}, el("h2", { text: me.display_name || me.username }), el("p", { text: "Kullanıcı adı: " + me.username }))),
+      el("div", { class: "row st-badges" },
+        me.is_admin ? badge("Yönetici", "badge-info", "shield") : null,
+        badge("Authenticator " + (m.totp ? "tanımlı" : "yok"), m.totp ? "badge-ok" : ""),
+        badge("WhatsApp " + (m.whatsapp ? "tanımlı" : "yok"), m.whatsapp ? "badge-ok" : ""),
+        badge("E-posta: " + (m.email ? me.email : "tanımlı değil"), m.email ? "badge-ok" : "badge-warn")),
+      ...(m.email ? [] : [el("div", { class: "alert alert-warn" }, el("div", {}, "Hesabınızda e-posta adresi yok; e-posta ile giriş kodu alamazsınız. Bir yönetici ekleyebilir."))]));
+  }
+
+  function setTransport(t) {
+    st.transport = t;
+    segSet("st-mail-transport", t);
+    for (const e of document.querySelectorAll(".st-smtp")) e.hidden = t === "mail";
+  }
+
+  function renderMailForm() {
+    const mail = st.data.mail;
+    const src = { db: "Şu an bu sayfadan kaydedilen ayarlar kullanılıyor.", env: "Şu an sunucudaki .env ayarları kullanılıyor; buradan kaydederseniz bunların yerine geçer (SMTP şifresini yeniden girin).",
+      none: "Henüz posta sunucusu tanımlı değil." };
+    $("st-mail-source").textContent = "Giriş kodları bu hesaptan gönderilir. " + (src[mail.source] || "");
+    $("st-mail-enabled").checked = mail.enabled;
+    setTransport(mail.transport);
+    $("st-mail-from").value = mail.from; $("st-mail-name").value = mail.from_name;
+    $("st-mail-host").value = mail.host;
+    $("st-mail-port").value = mail.port === 587 ? "587" : "465";
+    $("st-mail-user").value = mail.user;
+    $("st-mail-pw").value = "";
+    $("st-mail-pw").placeholder = mail.password_set && mail.source === "db" ? "•••••••• (kayıtlı; değiştirmek için yazın)" : mail.source === "env" ? "Şifreyi girin (zorunlu)" : "";
+    clear($("st-mail-msg"));
+  }
+
+  function mailBody() {
+    const port = Number($("st-mail-port").value);
+    return {
+      enabled: $("st-mail-enabled").checked, transport: st.transport, from: $("st-mail-from").value.trim(), from_name: $("st-mail-name").value.trim(),
+      host: $("st-mail-host").value.trim(), port, secure: port === 587 ? "tls" : "ssl", user: $("st-mail-user").value.trim(),
+      password: $("st-mail-pw").value || null, current_password: stPassword(),
+    };
+  }
+
+  /** Yönetici işlemi gönder; şifre alanı boşsa göndermez. Hata iletileri `box`a yazılır. Başarıda yanıt, değilse null. */
+  async function adminPost(path, body, box) {
+    clear(box);
+    if (!stPassword()) { alerts(box, ["Önce sayfanın üstündeki \"Yönetici şifreniz\" alanını doldurun."], "alert-error"); $("st-admin-pw").focus(); return null; }
+    let r;
+    try { r = await api(path, { method: "POST", body }); }
+    catch (e) { alerts(box, [e.message], "alert-error"); return null; }
+    if (r.error_code) {
+      alerts(box, r.errors || ["İşlem yapılamadı."], "alert-error");
+      if (r.error_code === "BAD_PASSWORD") $("st-admin-pw").value = "";
+      return null;
+    }
+    return r;
+  }
+
+  async function saveMail(ev) {
+    ev.preventDefault();
+    const box = $("st-mail-msg"), btn = $("st-mail-save");
+    btn.disabled = true;
+    const r = await adminPost("/settings/mail", mailBody(), box);
+    btn.disabled = false;
+    if (!r) return;
+    $("st-mail-pw").value = "";
+    await loadSettings();
+    alerts(clear($("st-mail-msg")), [r.enabled ? "Posta ayarları kaydedildi. E-posta ile giriş kodu etkin; \"Test e-postası gönder\" ile deneyin." : "E-posta ile giriş kodu kapatıldı."], "alert-ok");
+  }
+
+  async function testMail() {
+    const box = $("st-mail-msg"), btn = $("st-mail-test");
+    btn.disabled = true;
+    const r = await adminPost("/settings/mail/test", { current_password: stPassword() }, box);
+    btn.disabled = false;
+    if (r) alerts(box, ["Test e-postası " + r.to + " adresine gönderildi. Gelen kutusunu (ve spam klasörünü) kontrol edin."], "alert-ok");
+  }
+
+  function renderUsers() {
+    const box = clear($("st-users"));
+    const list = st.data.users || [];
+    if (!list.length) { box.append(el("div", { class: "list-empty", text: "Kullanıcı yok." })); return; }
+    box.append(el("div", { class: "st-user-list" }, list.map(userRow)));
+  }
+
+  function userRow(u) {
+    const self = st.data.me.username === u.username;
+    const emailInput = el("input", { type: "email", value: u.email || "", maxlength: "254", placeholder: "E-posta adresi", "aria-label": u.username + " e-posta", inputmode: "email" });
+    const msg = el("div", { class: "st-row-msg" });
+    const act = async (body, ok) => {
+      const r = await adminPost("/settings/users/" + u.id, body, msg);
+      if (r) { await loadSettings(); if (ok) alerts(clear($("st-u-msg")), [ok], "alert-ok"); }
+    };
+    const last = u.last_login_at ? new Date(u.last_login_at).toLocaleString("tr-TR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "hiç girmedi";
+    return el("div", { class: "st-user" + (u.active ? "" : " st-user-off") },
+      el("div", { class: "st-user-main" },
+        el("strong", { text: u.display_name || u.username }),
+        el("small", { class: "muted", text: u.username + " · son giriş: " + last }),
+        el("div", { class: "row st-badges" },
+          u.is_admin ? badge("Yönetici", "badge-info") : null, u.active ? null : badge("Pasif", "badge-danger"), u.locked ? badge("Kilitli", "badge-warn") : null,
+          badge(u.email ? "E-posta" : "E-posta yok", u.email ? "badge-ok" : "badge-warn"), u.totp ? badge("Authenticator") : null, u.whatsapp ? badge("WhatsApp") : null)),
+      el("div", { class: "st-user-email" },
+        emailInput,
+        el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "E-postayı kaydet",
+          onclick: () => act({ action: "email", email: emailInput.value.trim() }, u.username + " için e-posta adresi kaydedildi; açık oturumları kapandı.") })),
+      el("div", { class: "st-user-actions" },
+        // Kendi hesabınızı pasifleştiremez / yöneticiliğinizi kaldıramazsınız (sunucu da reddeder)
+        self ? null : el("button", { class: "btn btn-ghost btn-sm", type: "button", text: u.active ? "Pasifleştir" : "Aktifleştir",
+          onclick: () => act({ action: "active", active: !u.active }, u.username + (u.active ? " pasifleştirildi." : " aktifleştirildi.")) }),
+        self ? null : el("button", { class: "btn btn-ghost btn-sm", type: "button", text: u.is_admin ? "Yöneticiliği kaldır" : "Yönetici yap",
+          onclick: () => act({ action: "admin", admin: !u.is_admin }, u.username + (u.is_admin ? " artık yönetici değil." : " yönetici yapıldı.")) }),
+        u.locked ? el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Kilidi aç", onclick: () => act({ action: "unlock" }, u.username + " için kilit kaldırıldı.") }) : null),
+      msg);
+  }
+
+  function randomPassword() {
+    const sets = ["ABCDEFGHJKLMNPQRSTUVWXYZ", "abcdefghijkmnopqrstuvwxyz", "23456789", "!@#$%*-_+="];
+    const all = sets.join("");
+    const pick = (s) => { const b = new Uint32Array(1); let x; do { crypto.getRandomValues(b); x = b[0]; } while (x >= Math.floor(4294967296 / s.length) * s.length); return s[x % s.length]; };
+    const chars = sets.map(pick);
+    while (chars.length < 16) chars.push(pick(all));
+    for (let i = chars.length - 1; i > 0; i--) { const b = new Uint32Array(1); crypto.getRandomValues(b); const j = b[0] % (i + 1); [chars[i], chars[j]] = [chars[j], chars[i]]; }
+    return chars.join("");
+  }
+
+  async function createUser(ev) {
+    ev.preventDefault();
+    const box = $("st-u-msg"), btn = $("st-u-create");
+    if (!$("st-u-name").value.trim() || !$("st-u-email").value.trim() || !$("st-u-pw").value) {
+      alerts(clear(box), ["Kullanıcı adı, e-posta ve şifre gerekli."], "alert-error");
+      return;
+    }
+    btn.disabled = true;
+    const r = await adminPost("/settings/users", {
+      username: $("st-u-name").value.trim(), display_name: $("st-u-display").value.trim(), email: $("st-u-email").value.trim(),
+      password: $("st-u-pw").value, is_admin: $("st-u-admin").checked, current_password: stPassword(),
+    }, box);
+    btn.disabled = false;
+    if (!r) return;
+    for (const id of ["st-u-name", "st-u-display", "st-u-email", "st-u-pw"]) $(id).value = "";
+    $("st-u-pw").type = "password"; $("st-u-admin").checked = false;
+    await loadSettings();
+    const done = ["Kullanıcı oluşturuldu: " + r.user.username + ". Giriş: kullanıcı adı + şifre, ardından " + r.user.email + " adresine gelen kod."];
+    alerts(clear(box), done, "alert-ok");
+    if (!r.mail_active) alerts(box, ["E-posta ile giriş şu an etkin değil: yukarıdaki posta ayarlarını kaydedip etkinleştirmezseniz bu kullanıcı giriş yapamaz."], "alert-warn");
+  }
+
   // ---------- görünüm: sihirbaz / Faturalar / Cari ekle / Stok ekle ----------
-  const VIEWS = { "#faturalar": "invoices-view", "#gelen-faturalar": "incoming-view", "#periyodik": "recurring-view", "#rapor": "report-view", "#cari-ekle": "customer-card-view", "#stok-ekle": "stock-card-view" };
+  const VIEWS = { "#faturalar": "invoices-view", "#gelen-faturalar": "incoming-view", "#periyodik": "recurring-view", "#ayarlar": "settings-view", "#rapor": "report-view", "#cari-ekle": "customer-card-view", "#stok-ekle": "stock-card-view" };
   function route() {
     const view = VIEWS[location.hash] || "wizard-view";
     for (const id of ["wizard-view", ...Object.values(VIEWS)]) $(id).hidden = id !== view;
@@ -2084,6 +2254,11 @@
     $("nav-incoming").classList.toggle("active", view === "incoming-view");
     $("nav-report").classList.toggle("active", view === "report-view");
     $("nav-recurring").classList.toggle("active", view === "recurring-view");
+    $("user-link").classList.toggle("active", view === "settings-view");
+    // .NET arayüzünde Ayarlar yok: hash elle yazıldıysa sihirbaza dön
+    if (view === "settings-view" && !(state.me && state.me.settings)) { location.hash = ""; return; }
+    if (view === "settings-view") loadSettings();
+    else $("st-admin-pw").value = "";   // yönetici şifresi başka sayfaya geçince silinir
     if (view === "recurring-view") loadRecurring();   // her gelişte güncel liste ve hatırlatma sayısı
     if (view === "report-view") {
       if (!$("r-from").value || !$("r-to").value) setReportRange("month");
@@ -2157,6 +2332,11 @@
       b.addEventListener("click", () => { segSet(id, b.dataset.v); cardChanged(id.slice(0, 2)); });
   for (const b of document.querySelectorAll("#sc-cur button")) b.addEventListener("click", () => scSetCurrency(b.dataset.v));
   $("sc-rate").addEventListener("change", scRateChanged);
+  $("st-mail-form").addEventListener("submit", saveMail);
+  $("st-mail-test").addEventListener("click", testMail);
+  for (const b of document.querySelectorAll("#st-mail-transport button")) b.addEventListener("click", () => setTransport(b.dataset.v));
+  $("st-user-form").addEventListener("submit", createUser);
+  $("st-u-gen").addEventListener("click", () => { const f = $("st-u-pw"); f.type = "text"; f.value = randomPassword(); });
   $("rc-new").addEventListener("click", () => openRecurringForm(null));
   $("rc-cancel").addEventListener("click", closeRecurringForm);
   $("rc-form").addEventListener("submit", saveRecurring);

@@ -138,6 +138,16 @@ Giriş ekranının 2. adımında Authenticator ve WhatsApp'ın yanında **E-post
 2. Kullanıcının adresini tanımlayın (terminal yoksa yerelde .NET'le, sonra `users.db` yüklenir): `web-user email emrullahyz ad@firma.com` (ya da `php bin/kf-user.php email emrullahyz ad@firma.com`; `--remove` kaldırır; adres değişince açık oturumlar kapanır).
 3. Giriş ekranında "Devam" → **E-posta** → "Kodu e-postaya gönder" → gelen kodu yazın. Gönderilemezse ekranda SMTP durumu görünür (şifre/adres yazılmaz), `kf-user audit` / `web_audit` `login_email` `SEND_FAILED`.
 
+#### Ayarlar sayfası (2026-10-14): posta sunucusu ve kullanıcılar tarayıcıdan
+
+Kullanıcı adına tıklayınca **Ayarlar** açılır (yalnızca PHP sürümü). Herkes kendi hesabını görür; **yöneticiler** ayrıca şunları yapar:
+
+- **Posta sunucusu:** gönderen adresi/adı, SMTP sunucusu (alan adı; IP kabul edilmez), port (yalnızca 465 SSL / 587 STARTTLS), kullanıcı adı, şifre; "E-posta ile giriş kodunu etkinleştir" anahtarı ve "Test e-postası gönder" (yöneticinin kendi adresine). Bilgileri cPanel → E-posta Hesapları → **Connect Devices / Mail Client Manual Settings**'ten alın. Burada kaydedilen değerler `.env`'deki `MAIL_*` değerlerinin **yerine** geçer (tamamı bağımsızdır; `.env` karışmaz). Anahtar kapatılırsa e-posta kodu kapanır, değerler saklı kalır.
+- **Kullanıcılar:** liste (yönetici/pasif/kilitli, yöntemler), yeni kullanıcı (kullanıcı adı, **e-posta zorunlu**, şifre, rastgele şifre üretici, yönetici kutusu), e-posta düzenleme, pasifleştirme, yönetici yapma/kaldırma, kilit açma. Sayfadan açılan kullanıcının Authenticator'ı yoktur; kullanıcı adı + şifre + e-postaya gelen kodla girer.
+- **Yönetici kim:** `.env` `ADMIN_USERS=emrullahyz` (virgülle; ilk yönetici için komut satırı gerekmez) ya da `users.is_admin` (`php bin/kf-user.php admin muhasebe`, sayfadan "Yönetici yap").
+- **Güvenlik:** değiştiren her işlem yöneticinin **şifresini yeniden ister** (yanlış şifre giriş denemesi sayılır, 5'te hesap kilitlenir); CSRF; yönetici dışına 403; işlem kaydı (`web_audit`: `settings_mail`, `settings_mail_test`, `settings_auth`, `user_add`, `user_email`…; **değer/şifre yazılmaz**). SMTP şifresi veritabanında **AES-256-GCM ile şifreli** (`.env` `APP_SECRET` ≥ 32 karakter önerilir; yoksa `data/app.key` otomatik üretilir ve 0600'dır, yalnızca veritabanı yedeği sızmasına karşı korur). `APP_SECRET` değişirse kayıtlı şifre çözülemez: şifreyi sayfadan yeniden girin. Şifre hiçbir yanıtta dönmez. Sayfadan yalnızca 465/587 ve alan adı kabul edilmesi, yönetici oturumu ele geçirilse bile sunucunun rastgele adres/porta bağlanmasını engeller.
+- **Güvenlik notu (kullanıcı kararı 2026-10-14):** e-posta kodu Authenticator'a eşdeğer ikinci adım sayılır; posta kutusunu ele geçiren, şifreyi de biliyorsa girebilir. Yönetici hesaplarında Authenticator'ı da tanımlı tutun, posta hesabında 2FA açın, `p=quarantine` DMARC'a geçin.
+
 Yerel deneme: `python -I tests/fake_smtp.py 2526` + `KF_SMTP_TEST_PORT=2526 php tests/run.php` (sahte SMTP sunucusu; `MAIL_SMTP_SECURE=none` yalnızca localhost'ta kabul edilir).
 
 ## 4. Deneme
