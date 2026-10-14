@@ -779,15 +779,50 @@ public sealed class WebInvoiceService(
             users.Audit(user, "invoice_hide", "STILL_IN_WOLVOX", externalId, ip);
             return new { ok = false, error_code = "STILL_IN_WOLVOX", errors = new[] { "Bu fatura WOLVOX'ta hâlâ duruyor. Önce WOLVOX'ta silin ya da iptal edin; sonra buradan kaldırın." } };
         }
+        // EDM'ye taslak yüklenmişse taslak da silinmiş olmalı (EDM'de duran taslak sonradan gönderilebilir): UUID ile EDM'ye salt okunur sorulur
+        string edmState = "EDM'ye yüklenmemişti";
+        if (rec.EdmUuid is { } uuid)
+        {
+            string? status;
+            try
+            {
+                var edm = Wolvox.Invoice.Edm.EdmOptions.FromEnv(env);
+                await using var client = await Wolvox.Invoice.Edm.EdmReadClient.LoginAsync(edm);
+                var found = await client.GetOutgoingInvoiceAsync(null, uuid, Wolvox.Invoice.Edm.Generated.INVOICE_CONTENT_TYPE.XML, headerOnly: true);
+                status = found.Length == 0 ? null : string.Join("; ", found.Select(f => f.HEADER?.STATUS ?? ""));
+                if (found.Length > 0 && !found.All(f => EdmDraftGone(f.HEADER?.STATUS)))
+                {
+                    users.Audit(user, "invoice_hide", "EDM_DRAFT_EXISTS", externalId, ip, $"uuid={uuid} durum={status}");
+                    return new
+                    {
+                        ok = false, error_code = "EDM_DRAFT_EXISTS",
+                        errors = new[] { $"EDM'de bu faturanın taslağı duruyor (durum: {status}{(rec.EdmInvoiceNo is null ? "" : ", no " + rec.EdmInvoiceNo)}). Önce EDM portalından taslağı silin, sonra buradan kaldırın." },
+                    };
+                }
+                edmState = found.Length == 0 ? "EDM'de kayıt yok" : "EDM taslağı silinmiş (" + status + ")";
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                log.LogWarning("Fatura kaydı kaldırılamadı: EDM durumu okunamadı zincir: {Chain}", ErrorText.Chain(ex));
+                return new { ok = false, error_code = "EDM_UNAVAILABLE", errors = new[] { "EDM'ye ulaşılamadı; taslağın EDM'de silinip silinmediği doğrulanamadı. Biraz sonra yeniden deneyin." } };
+            }
+        }
+
         if (!api.HideRecord(externalId, user))
             return new { ok = false, error_code = "ALREADY_REMOVED", errors = new[] { "Kayıt zaten kaldırılmış." } };
-        users.Audit(user, "invoice_hide", "OK", externalId, ip, $"wolvox={rec.WolvoxInvoiceNo ?? "-"} edm={rec.EdmInvoiceNo ?? "-"} durum={(st is null ? "yok" : st.Deleted ? "silinmiş" : "iptal")}");
+        users.Audit(user, "invoice_hide", "OK", externalId, ip,
+            $"wolvox={rec.WolvoxInvoiceNo ?? "-"} edm={rec.EdmInvoiceNo ?? "-"} wolvox_durum={(st is null ? "yok" : st.Deleted ? "silinmiş" : "iptal")} edm_durum={edmState}");
         log.LogInformation("Fatura kaydı Kolay Fatura listesinden kaldırıldı: {User} {ExternalId}", user, externalId);
-        var edmNote = rec.EdmUuid is not null
-            ? $"EDM'ye bu fatura için taslak yüklenmişti (UUID {rec.EdmUuid}{(rec.EdmInvoiceNo is null ? "" : ", no " + rec.EdmInvoiceNo)}); EDM portalındaki taslağı ayrıca silin, gönderilmesin."
-            : null;
-        return new { ok = true, error_code = (string?)null, errors = Array.Empty<string>(), edm_note = edmNote };
+        return new { ok = true, error_code = (string?)null, errors = Array.Empty<string>(), edm_note = (string?)null };
     }
+
+    /// <summary>
+    /// EDM'deki faturanın taslağı silinmiş mi: portalda silinen taslak EDM'de "CANCELLED - SUCCEED" durumuyla kalır (2026-10-01, PBA…009).
+    /// Durum bilinmiyorsa/başka bir durumsa (taslak duruyor, GİB'e gönderilmiş) silinmiş sayılmaz.
+    /// </summary>
+    public static bool EdmDraftGone(string? status) =>
+        !string.IsNullOrWhiteSpace(status)
+        && (status.Contains("CANCEL", StringComparison.OrdinalIgnoreCase) || status.Contains("DELETE", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Son kesilen faturalar (yan panel): en yeni <paramref name="limit"/> fatura.</summary>
     public async Task<object> RecentAsync(int limit, CancellationToken ct) =>

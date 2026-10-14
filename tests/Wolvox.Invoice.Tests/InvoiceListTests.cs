@@ -52,6 +52,17 @@ public class InvoiceListTests
         Assert.Equal(ReserveOutcome.Duplicate, store.TryReserve("WEB-a", "h1", "{}").Outcome);
     }
 
+    [Theory]
+    [InlineData("CANCELLED - SUCCEED", true)]     // portalda silinen taslak (PBA…009, 2026-10-01)
+    [InlineData("cancelled - succeed", true)]
+    [InlineData("DELETED - SUCCEED", true)]
+    [InlineData("DRAFT - SUCCEED", false)]         // taslak duruyor
+    [InlineData("SENT - SUCCEED", false)]          // GİB'e gönderilmiş
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void EdmTaslagiSilinmisMi_YalnizcaIptalDurumlari(string? status, bool gone) =>
+        Assert.Equal(gone, Wolvox.Invoice.Api.Web.WebInvoiceService.EdmDraftGone(status));
+
     private static SubmissionRecord Rec(string? edmUuid = null, string? edmNo = null) =>
         new("WEB-a", "h", edmUuid is null ? InvoiceStatus.Created : InvoiceStatus.Completed, null, 16044, "008712",
             DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, edmUuid, edmNo);

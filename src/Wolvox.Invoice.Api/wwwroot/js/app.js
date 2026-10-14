@@ -950,8 +950,8 @@
     };
     const ask = () => {
       clear(box).append(
-        el("small", { class: "muted", text: "Emin misiniz? Bu fatura Kolay Fatura listesinden kaldırılacak (WOLVOX'ta zaten " + (x.cancelled ? "iptal" : "silinmiş") +
-          "). WOLVOX ve EDM'ye dokunulmaz." }),
+        el("small", { class: "muted", text: "Emin misiniz? Bu fatura Kolay Fatura listesinden kaldırılacak (WOLVOX'ta " + (x.cancelled ? "iptal" : "silinmiş") +
+          "). EDM'ye yüklenmişse taslağın EDM'de de silinmiş olması gerekir; ikisi de doğrulanır. WOLVOX ve EDM'ye dokunulmaz." }),
         el("div", { class: "send-draft-actions" },
           el("button", { class: "btn btn-danger-solid btn-sm", type: "button", onclick: go, text: "Evet, kaldır" }),
           el("button", { class: "btn btn-ghost btn-sm", type: "button", onclick: idle, text: "Vazgeç" })));
@@ -969,8 +969,7 @@
       }
       clear(box);
       alerts(box, ["Kayıt Kolay Fatura listesinden kaldırıldı."], "alert-ok");
-      if (r.edm_note) alerts(box, [r.edm_note], "alert-warn");
-      setTimeout(() => { loadInvoices(); loadRecent(); }, r.edm_note ? 6000 : 1500);
+      setTimeout(() => { loadInvoices(); loadRecent(); }, 1500);
     };
     idle();
     return box;
