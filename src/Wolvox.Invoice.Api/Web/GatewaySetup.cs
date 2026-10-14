@@ -98,6 +98,10 @@ public static class GatewaySetup
         g.MapPost("/invoices/{externalId}/edm-draft", async (string externalId, HttpContext ctx, WebInvoiceService svc, CancellationToken ct) =>
             Results.Json(await svc.SendWolvoxToEdmAsync(externalId, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
 
+        // Kolay Fatura'dan kesilip EDM adımı başarısız kalmış faturayı (e-Belge bekliyor) aynı UUID ile EDM'ye yeniden yükle
+        g.MapPost("/invoices/{externalId}/edm-retry", async (string externalId, HttpContext ctx, WebInvoiceService svc, CancellationToken ct) =>
+            Results.Json(await svc.RetryEdmAsync(externalId, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
+
         // EDM'den fatura PDF'i (yalnızca okuma); kullanıcı başına sınır yapay zekâ ile aynı (her istek EDM oturumu açar)
         g.MapGet("/invoices/{externalId}/pdf", async (string externalId, HttpContext ctx, WebInvoiceService svc, CancellationToken ct) =>
             WebSetup.PdfResponse(await svc.PdfAsync(externalId, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");

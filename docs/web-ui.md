@@ -68,6 +68,10 @@ Aynı Windows servisinin (Wolvox.Invoice.Api) içinde, entegrasyon API'sinden **
 
 - **WOLVOX'ta kesilen gönderilmemiş faturalar → "EDM'ye taslak gönder" (2026-10-12):** Faturalar sayfasındaki "WOLVOX'taki faturalar" düğmesi hem WOLVOX'tan gönderilenleri hem de **gönderilmemiş** olanları (EFATURA_DURUM 1, e-belge kutusu işaretli, resmi numara yok, silinmemiş/iptal değil, satış) listeler. Gönderilmemiş satırda "EDM'ye taslak gönder" düğmesi çıkar (sayfa içi onayla). `POST /invoices/WX-<BLKODU>/edm-draft` (web, geçit, PHP): UBL üretilir (şirketin satıcı bilgisi ve EDM hesabıyla), EDM'ye **taslak** yüklenir, EDM numarası WOLVOX'a yazılır (EFATURA_DURUM 2; WOLVOX'un web taslak gönderimiyle aynı alanlar). GİB'e gönderim yok. Neden: 007'de WOLVOX'un kendi gönderimi lisans VKN'si yüzünden çalışmıyor. Çift belge koruması: ETTN deterministik (WOLVOX'taki EFATURA_GUID ya da şirket DB + BLKODU'dan UUIDv5); yüklemeden önce EDM'de aranır, numaralı kayıt varsa yeniden yüklenmez, yalnızca WOLVOX'a geri yazılır (uzlaştırma). Yazma izinleri (WriteGuard, EDM_SEND_ENABLED) EDM'ye gidilmeden önce denetlenir. Kolay Fatura'dan kesilen faturalar bu yola girmez. **Uyarı:** EDM portalında elle kesilmiş (WOLVOX'ta gönderilmemiş görünen) faturalar da listelenir (007'de 2026'da 85); göndermeden önce EDM'yi kontrol edin.
 
+## EDM'ye yeniden dene (2026-10-14)
+
+Kolay Fatura'dan kesilip EDM adımı başarısız kalan fatura (durum "e-Belge bekliyor": WOLVOX'ta yazılı, GİB numarası yok) Faturalar sayfasında **"EDM'ye yeniden dene"** düğmesi çıkarır (sayfa içi onay). `POST /invoices/<WEB-…|API-…>/edm-retry` (web/geçit/PHP) → `InvoiceApiService.RetryEInvoiceAsync`: aynı UUID; EDM'de bu UUID varsa yeniden yüklenmez (çift belge yok), numara gelirse WOLVOX'a yazılır. EDM adımı yine düşerse ekranda hata ve uyarılar görünür. EDM hataları günlüğe tüm hata zinciriyle yazılır (`zincir:`; `ErrorText.Chain`).
+
 ## Periyodik faturalar (2026-10-13)
 
 Üst çubukta **Periyodik** (`#periyodik`): aylık bakım anlaşması, yıllık hosting, aylık VDS kirası gibi tekrarlayan faturaların planı ve hatırlatması.

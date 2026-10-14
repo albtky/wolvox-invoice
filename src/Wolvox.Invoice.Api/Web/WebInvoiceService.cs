@@ -733,6 +733,26 @@ public sealed class WebInvoiceService(
         };
     }
 
+    /// <summary>
+    /// "EDM'ye yeniden dene": Kolay Fatura'dan kesilip e-belge (EDM) adımı başarısız kalmış fatura (E_INVOICE_PENDING). Aynı UUID ile yüklenir;
+    /// EDM'de bu UUID varsa yeniden yüklenmez. Yalnızca entegrasyonun kendi kayıtları (WEB-… / API-…).
+    /// </summary>
+    public async Task<InvoiceResponse> RetryEdmAsync(string externalId, string user, string? ip, CancellationToken ct)
+    {
+        var okId = externalId.StartsWith(WebPrefix, StringComparison.Ordinal) ? WebInvoiceMapper.IsValidClientId(externalId[WebPrefix.Length..])
+            : externalId.StartsWith("API-", StringComparison.Ordinal) && externalId.Length <= 64;
+        if (!okId) return new InvoiceResponse { ExternalId = externalId, ErrorCode = "VALIDATION_ERROR", Errors = { "Geçersiz fatura kimliği." } };
+        InvoiceResponse r;
+        try { r = await api.RetryEInvoiceAsync(externalId, ct); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log.LogWarning("EDM yeniden deneme başarısız: {ExternalId} zincir: {Chain}", externalId, ErrorText.Chain(ex));
+            r = new InvoiceResponse { ExternalId = externalId, ErrorCode = "EDM_ERROR", Errors = { "EDM'ye ulaşılamadı; biraz sonra yeniden deneyin." } };
+        }
+        users.Audit(user, "edm_retry", r.ErrorCode ?? (r.Status?.ToString() ?? "?"), externalId, ip);
+        return r;
+    }
+
     /// <summary>Son kesilen faturalar (yan panel): en yeni <paramref name="limit"/> fatura.</summary>
     public async Task<object> RecentAsync(int limit, CancellationToken ct) =>
         (await RowsAsync(api.ListWritten(WebPrefix, DateTimeOffset.MinValue, DateTimeOffset.MaxValue, limit), ct)).Items;

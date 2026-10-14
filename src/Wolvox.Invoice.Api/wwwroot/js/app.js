@@ -883,25 +883,48 @@
    * görünmez). Sunucu UBL'i üretip şirketin EDM'sine taslak yükler ve EDM numarasını WOLVOX'a yazar; GİB'e gönderim EDM portalından.
    */
   function sendDraftButton(x) {
-    if (x.source !== "WOLVOX_UNSENT" || x.in_wolvox === false || x.cancelled) return null;
+    // İki durum: WOLVOX'ta kesilmiş gönderilmemiş fatura (taslak gönder) ya da Kolay Fatura'dan kesilip EDM adımı başarısız kalmış fatura
+    // (e-Belge bekliyor: aynı UUID ile yeniden dene; EDM'de varsa yeniden yüklenmez)
+    const unsent = x.source === "WOLVOX_UNSENT";
+    const retry = !unsent && x.status === "E_INVOICE_PENDING" && x.source !== "WOLVOX" && /^WEB-|^API-/.test(x.external_id || "");
+    if ((!unsent && !retry) || x.in_wolvox === false || x.cancelled) return null;
     const box = el("div", { class: "send-draft" });
     const idle = () => {
       clear(box).append(el("button", { class: "btn btn-soft btn-sm", type: "button",
-        title: "UBL üretilir, şirketin EDM'sine taslak yüklenir, EDM numarası WOLVOX'a yazılır (GİB'e gönderim EDM portalından)",
-        onclick: ask }, icon("arrow-right"), el("span", { text: "EDM'ye taslak gönder" })));
+        title: retry ? "Fatura WOLVOX'ta yazılı; e-belge aynı UUID ile EDM'ye yeniden yüklenir (EDM'de varsa yüklenmez), numara WOLVOX'a yazılır"
+          : "UBL üretilir, şirketin EDM'sine taslak yüklenir, EDM numarası WOLVOX'a yazılır (GİB'e gönderim EDM portalından)",
+        onclick: ask }, icon("arrow-right"), el("span", { text: retry ? "EDM'ye yeniden dene" : "EDM'ye taslak gönder" })));
     };
     const ask = () => {
       clear(box).append(
-        el("small", { class: "muted", text: "EDM'de bu fatura zaten kesilmiş olabilir; taslak EDM'ye numara ayıracak. Yüklensin mi?" }),
+        el("small", { class: "muted", text: retry ? "Aynı UUID ile EDM'ye yeniden yüklenecek; EDM'de zaten varsa yüklenmez. Denensin mi?"
+          : "EDM'de bu fatura zaten kesilmiş olabilir; taslak EDM'ye numara ayıracak. Yüklensin mi?" }),
         el("div", { class: "send-draft-actions" },
-          el("button", { class: "btn btn-primary btn-sm", type: "button", onclick: go, text: "Evet, yükle" }),
+          el("button", { class: "btn btn-primary btn-sm", type: "button", onclick: go, text: retry ? "Evet, dene" : "Evet, yükle" }),
           el("button", { class: "btn btn-ghost btn-sm", type: "button", onclick: idle, text: "Vazgeç" })));
     };
     const go = async () => {
       clear(box).append(el("span", { class: "muted" }, el("span", { class: "spinner" }), " EDM'ye yükleniyor…"));
       let r;
-      try { r = await api("/invoices/" + encodeURIComponent(x.external_id) + "/edm-draft", { method: "POST", body: {} }); }
+      try { r = await api("/invoices/" + encodeURIComponent(x.external_id) + (retry ? "/edm-retry" : "/edm-draft"), { method: "POST", body: {} }); }
       catch (e) { clear(box); alerts(box, [e.message], "alert-error"); box.append(retryBtn()); return; }
+      if (retry) {
+        // Yeniden deneme yanıtı fatura yanıtıdır: hata kodu ya da (EDM adımı yine düşerse) e_invoice.written_back=false + uyarılar
+        const e = r.e_invoice || {};
+        const done = !r.error_code && (e.written_back === true || !!e.invoice_no);
+        if (!done) {
+          clear(box);
+          alerts(box, r.errors && r.errors.length ? r.errors : ["EDM'ye gönderilemedi (EDM'ye ulaşılamıyor olabilir); biraz sonra yeniden deneyin."], "alert-error");
+          alerts(box, r.warnings, "alert-warn");
+          box.append(retryBtn());
+          return;
+        }
+        clear(box);
+        alerts(box, ["EDM'ye taslak yüklendi" + (e.invoice_no ? " · No " + e.invoice_no : "") + (e.written_back ? ", WOLVOX'a yazıldı." : ", WOLVOX'a yazılamadı.")], e.written_back ? "alert-ok" : "alert-warn");
+        alerts(box, r.warnings, "alert-warn");
+        setTimeout(loadInvoices, 1800);
+        return;
+      }
       if (!r.ok) { clear(box); alerts(box, r.errors && r.errors.length ? r.errors : ["EDM'ye gönderilemedi."], "alert-error"); box.append(retryBtn()); return; }
       clear(box);
       alerts(box, ["EDM'ye taslak yüklendi" + (r.edm_no ? " · No " + r.edm_no : "") + (r.written_back ? ", WOLVOX'a yazıldı." : ", WOLVOX'a yazılamadı.")], r.written_back ? "alert-ok" : "alert-warn");

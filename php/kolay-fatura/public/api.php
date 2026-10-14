@@ -297,6 +297,12 @@ if ($method === 'GET' && $route === '/reports/invoices/zirve') {
     Http::error('BACKEND_ERROR', 'Excel alınamadı (' . $status . ').', 502);
 }
 
+// Kolay Fatura'dan kesilip EDM adımı başarısız kalmış fatura (WEB-<32 hex> ya da API-…): aynı UUID ile EDM'ye yeniden yükle. EDM oturumu açar → yapay zekâ sınırı.
+if ($method === 'POST' && preg_match('#^/invoices/((?:WEB-[0-9a-f]{32})|(?:API-[A-Za-z0-9._-]{1,59}))/edm-retry$#D', $route, $m)) {
+    limit('ai:' . strtolower($username), 20, 60);
+    forward($gateway, 'POST', '/invoices/' . $m[1] . '/edm-retry', $username, $ip, null, '{}');
+}
+
 // Periyodik faturalar: güncelle / sil / dönemi atla (plan kimliği 32 hex; CSRF yukarıda POST için zorunlu). Gövde olduğu gibi aktarılır, .NET doğrular.
 if ($method === 'POST' && preg_match('#^/recurring/([0-9a-f]{32})(?:/(delete|skip))?$#D', $route, $m)) {
     limit('recurring:' . strtolower($username), 120, 3600);

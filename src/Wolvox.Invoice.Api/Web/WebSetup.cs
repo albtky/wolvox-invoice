@@ -322,6 +322,10 @@ public static class WebSetup
         auth.MapPost("/invoices/{externalId}/edm-draft", async (string externalId, HttpContext ctx, WebInvoiceService svc, CancellationToken ct) =>
             Results.Json(await svc.SendWolvoxToEdmAsync(externalId, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
 
+        // Kolay Fatura'dan kesilip EDM adımı başarısız kalmış faturayı (e-Belge bekliyor) aynı UUID ile EDM'ye yeniden yükle
+        auth.MapPost("/invoices/{externalId}/edm-retry", async (string externalId, HttpContext ctx, WebInvoiceService svc, CancellationToken ct) =>
+            Results.Json(await svc.RetryEdmAsync(externalId, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
+
         auth.MapGet("/invoices/{externalId}/pdf", async (string externalId, HttpContext ctx, WebInvoiceService svc, CancellationToken ct) =>
             PdfResponse(await svc.PdfAsync(externalId, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai");
 
