@@ -72,6 +72,9 @@ public sealed partial class SubmissionStore : IDisposable
         // Geçiş: onay sonradan geldiğinde plan kurabilmek için isteğin kendisi saklanır
         if (!ColumnExists("submissions", "request_json"))
             Exec("ALTER TABLE submissions ADD COLUMN request_json TEXT");
+        // Geçiş: WOLVOX'ta silinen/iptal edilen faturanın Kolay Fatura listesinden kaldırılması (kayıt silinmez, gizlenir: idempotency + iz)
+        if (!ColumnExists("submissions", "hidden_at")) Exec("ALTER TABLE submissions ADD COLUMN hidden_at TEXT");
+        if (!ColumnExists("submissions", "hidden_by")) Exec("ALTER TABLE submissions ADD COLUMN hidden_by TEXT");
         // Geçiş: EDM (e-belge) alanları
         if (!ColumnExists("submissions", "edm_uuid")) Exec("ALTER TABLE submissions ADD COLUMN edm_uuid TEXT");
         if (!ColumnExists("submissions", "edm_invoice_no")) Exec("ALTER TABLE submissions ADD COLUMN edm_invoice_no TEXT");
@@ -297,17 +300,19 @@ public sealed partial class SubmissionStore : IDisposable
     /// WOLVOX'a yazılmış kayıtlar (external_id öneki ile, ör. web arayüzü "WEB-"), oluşturma zamanı aralığında, yeniden eskiye.
     /// İstek JSON'u da döner (cari, tarih, toplam). Yalnızca okuma.
     /// </summary>
-    public IReadOnlyList<(SubmissionRecord Record, string? RequestJson)> ListWritten(string prefix, DateTimeOffset createdFrom, DateTimeOffset createdTo, int limit)
+    public IReadOnlyList<(SubmissionRecord Record, string? RequestJson)> ListWritten(string prefix, DateTimeOffset createdFrom, DateTimeOffset createdTo, int limit,
+        bool includeHidden = false)
     {
         lock (_gate)
         {
             using var cmd = _conn.CreateCommand();
-            cmd.CommandText = """
+            // includeHidden: Kolay Fatura listesinden kaldırılmış kayıtlar da (WOLVOX tarafı listelerinde "bizim fatura" ayrımı için gerekir)
+            cmd.CommandText = $"""
                 SELECT external_id, request_hash, status, error_code, wolvox_invoice_id, wolvox_invoice_no, created_at, updated_at,
                        edm_uuid, edm_invoice_no, request_json
                 FROM submissions
                 WHERE substr(external_id, 1, length($p)) = $p AND wolvox_invoice_id IS NOT NULL
-                  AND created_at >= $f AND created_at < $t
+                  AND created_at >= $f AND created_at < $t{(includeHidden ? "" : " AND hidden_at IS NULL")}
                 ORDER BY created_at DESC, rowid DESC LIMIT $l
                 """;
             cmd.Parameters.AddWithValue("$p", prefix);
@@ -326,6 +331,23 @@ public sealed partial class SubmissionStore : IDisposable
                     r.IsDBNull(8) ? null : r.GetString(8), r.IsDBNull(9) ? null : r.GetString(9)),
                     r.IsDBNull(10) ? null : r.GetString(10)));
             return list;
+        }
+    }
+
+    /// <summary>
+    /// Kaydı Kolay Fatura listelerinden kaldırır (gizler; kayıt, external_id ve EDM bilgisi silinmez → aynı istek yine "zaten kesildi").
+    /// WOLVOX'a yazılmış kayıt değilse ya da zaten gizliyse false.
+    /// </summary>
+    public bool HideSubmission(string externalId, string? by, DateTimeOffset now)
+    {
+        lock (_gate)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "UPDATE submissions SET hidden_at = $t, hidden_by = $b WHERE external_id = $id AND wolvox_invoice_id IS NOT NULL AND hidden_at IS NULL";
+            cmd.Parameters.AddWithValue("$t", now.ToUniversalTime().ToString("O"));
+            cmd.Parameters.AddWithValue("$b", (object?)by ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$id", externalId);
+            return cmd.ExecuteNonQuery() == 1;
         }
     }
 

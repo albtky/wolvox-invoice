@@ -10,7 +10,10 @@ public sealed class WolvoxWriteContextReader(WolvoxReadOnlyDb db)
     /// Faturanın WOLVOX'taki şu anki numarası ve e-belge durumu (EFATURA_DURUM 1 gönderilecek, 2 gönderildi).
     /// Gönderilince EFATURA_GUID = ETTN, EFATURA_FATURANO = GİB no (16039).
     /// </summary>
-    public sealed record InvoiceState(string? InvoiceNo, int? EInvoiceStatus, string? EInvoiceGuid = null, string? EInvoiceNo = null);
+    /// <param name="Deleted">FATURA.SILINDI = 1 (WOLVOX'ta silinmiş ama kayıt duruyor).</param>
+    /// <param name="Cancelled">FATURA.IPTAL = 1 (WOLVOX'ta iptal).</param>
+    public sealed record InvoiceState(string? InvoiceNo, int? EInvoiceStatus, string? EInvoiceGuid = null, string? EInvoiceNo = null,
+        bool Deleted = false, bool Cancelled = false);
 
     /// <summary>
     /// Verilen faturaların WOLVOX'taki güncel hali (listede olmayan = WOLVOX'ta silinmiş). Fatura WOLVOX'tan gönderilince
@@ -23,12 +26,13 @@ public sealed class WolvoxWriteContextReader(WolvoxReadOnlyDb db)
         {
             var names = chunk.Select((_, i) => "@b" + i).ToArray();
             await db.QueryAsync(
-                $"SELECT BLKODU, FATURA_NO, EFATURA_DURUM, EFATURA_GUID, EFATURA_FATURANO FROM FATURA WHERE BLKODU IN ({string.Join(", ", names)})",
+                $"SELECT BLKODU, FATURA_NO, EFATURA_DURUM, EFATURA_GUID, EFATURA_FATURANO, SILINDI, IPTAL FROM FATURA WHERE BLKODU IN ({string.Join(", ", names)})",
                 p => { for (var i = 0; i < chunk.Length; i++) p.Add(names[i], chunk[i]); },
                 async r =>
                 {
                     while (await r.ReadAsync(ct))
-                        map[Convert.ToInt64(r.GetValue(0))] = new InvoiceState(GetString(r, 1), GetInt(r, 2), GetString(r, 3), GetString(r, 4));
+                        map[Convert.ToInt64(r.GetValue(0))] = new InvoiceState(GetString(r, 1), GetInt(r, 2), GetString(r, 3), GetString(r, 4),
+                            (GetInt(r, 5) ?? 0) == 1, (GetInt(r, 6) ?? 0) == 1);
                     return 0;
                 }, ct);
         }

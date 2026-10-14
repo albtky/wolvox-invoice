@@ -29,6 +29,29 @@ public class InvoiceListTests
         Assert.Empty(store.ListWritten("WEB-", DateTimeOffset.MinValue, DateTimeOffset.UtcNow.AddDays(-1), 10));
     }
 
+    [Fact]
+    public void HideSubmission_ListedenKalkar_AmaKayitVeIdempotencyKalir()
+    {
+        using var store = SubmissionStore.OpenInMemory();
+        store.TryReserve("WEB-a", "h1", "{}");
+        store.MarkCreated("WEB-a", 101, "PBE1");
+        store.TryReserve("WEB-b", "h2");                                     // WOLVOX'a yazılmamış: gizlenemez
+        store.TryReserve("WEB-c", "h3");
+        store.MarkCreated("WEB-c", 103, "PBE3");
+
+        Assert.False(store.HideSubmission("WEB-b", "ali", DateTimeOffset.UtcNow));
+        Assert.False(store.HideSubmission("yok", "ali", DateTimeOffset.UtcNow));
+        Assert.True(store.HideSubmission("WEB-a", "ali", DateTimeOffset.UtcNow));
+        Assert.False(store.HideSubmission("WEB-a", "ali", DateTimeOffset.UtcNow));   // ikinci kez: değişiklik yok
+
+        Assert.Equal(new[] { "WEB-c" }, store.ListWritten("WEB-", DateTimeOffset.MinValue, DateTimeOffset.MaxValue, 10).Select(r => r.Record.ExternalId));
+        // WOLVOX tarafı listelerinde "bizim fatura" ayrımı için gizlenmişler de görünür
+        Assert.Equal(2, store.ListWritten("WEB-", DateTimeOffset.MinValue, DateTimeOffset.MaxValue, 10, includeHidden: true).Count);
+        // kayıt silinmedi: aynı external_id yine "zaten var"
+        Assert.NotNull(store.Get("WEB-a"));
+        Assert.Equal(ReserveOutcome.Duplicate, store.TryReserve("WEB-a", "h1", "{}").Outcome);
+    }
+
     private static SubmissionRecord Rec(string? edmUuid = null, string? edmNo = null) =>
         new("WEB-a", "h", edmUuid is null ? InvoiceStatus.Created : InvoiceStatus.Completed, null, 16044, "008712",
             DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, edmUuid, edmNo);

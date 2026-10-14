@@ -753,6 +753,42 @@ public sealed class WebInvoiceService(
         return r;
     }
 
+    /// <summary>
+    /// Çöp kutusu: WOLVOX'ta silinmiş (kayıt yok ya da SILINDI=1) ya da iptal edilmiş (IPTAL=1) faturanın Kolay Fatura kaydını listelerden kaldırır.
+    /// Tarayıcının söylediğine güvenilmez: WOLVOX'taki durum burada salt okunur yeniden doğrulanır; faturası WOLVOX'ta duran kayıt kaldırılamaz.
+    /// WOLVOX'a ve EDM'ye dokunulmaz; kayıt silinmez, gizlenir (idempotency + iz). EDM'de taslak varsa portaldan ayrıca silinmesi gerekir.
+    /// </summary>
+    public async Task<object> DeleteRecordAsync(string externalId, string user, string? ip, CancellationToken ct)
+    {
+        var okId = externalId.StartsWith(WebPrefix, StringComparison.Ordinal) ? WebInvoiceMapper.IsValidClientId(externalId[WebPrefix.Length..])
+            : externalId.StartsWith("API-", StringComparison.Ordinal) && externalId.Length <= 64;
+        if (!okId) return new { ok = false, error_code = "VALIDATION_ERROR", errors = new[] { "Geçersiz fatura kimliği." } };
+        var rec = api.Get(externalId);
+        if (rec?.WolvoxInvoiceId is not { } wolvoxId)
+            return new { ok = false, error_code = "NOT_FOUND", errors = new[] { "Kayıt bulunamadı ya da WOLVOX'a yazılmamış." } };
+
+        WolvoxWriteContextReader.InvoiceState? st;
+        try { st = (await new WolvoxWriteContextReader(db).ReadInvoiceStatesAsync(new[] { wolvoxId }, ct)).GetValueOrDefault(wolvoxId); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log.LogWarning("Fatura kaydı kaldırılamadı: WOLVOX durumu okunamadı ({Error})", ex.GetType().Name);
+            return new { ok = false, error_code = "WOLVOX_UNAVAILABLE", errors = new[] { "WOLVOX'a ulaşılamadı; faturanın WOLVOX'ta silinip silinmediği doğrulanamadı." } };
+        }
+        if (st is { Deleted: false, Cancelled: false })
+        {
+            users.Audit(user, "invoice_hide", "STILL_IN_WOLVOX", externalId, ip);
+            return new { ok = false, error_code = "STILL_IN_WOLVOX", errors = new[] { "Bu fatura WOLVOX'ta hâlâ duruyor. Önce WOLVOX'ta silin ya da iptal edin; sonra buradan kaldırın." } };
+        }
+        if (!api.HideRecord(externalId, user))
+            return new { ok = false, error_code = "ALREADY_REMOVED", errors = new[] { "Kayıt zaten kaldırılmış." } };
+        users.Audit(user, "invoice_hide", "OK", externalId, ip, $"wolvox={rec.WolvoxInvoiceNo ?? "-"} edm={rec.EdmInvoiceNo ?? "-"} durum={(st is null ? "yok" : st.Deleted ? "silinmiş" : "iptal")}");
+        log.LogInformation("Fatura kaydı Kolay Fatura listesinden kaldırıldı: {User} {ExternalId}", user, externalId);
+        var edmNote = rec.EdmUuid is not null
+            ? $"EDM'ye bu fatura için taslak yüklenmişti (UUID {rec.EdmUuid}{(rec.EdmInvoiceNo is null ? "" : ", no " + rec.EdmInvoiceNo)}); EDM portalındaki taslağı ayrıca silin, gönderilmesin."
+            : null;
+        return new { ok = true, error_code = (string?)null, errors = Array.Empty<string>(), edm_note = edmNote };
+    }
+
     /// <summary>Son kesilen faturalar (yan panel): en yeni <paramref name="limit"/> fatura.</summary>
     public async Task<object> RecentAsync(int limit, CancellationToken ct) =>
         (await RowsAsync(api.ListWritten(WebPrefix, DateTimeOffset.MinValue, DateTimeOffset.MaxValue, limit), ct)).Items;
@@ -784,7 +820,7 @@ public sealed class WebInvoiceService(
         if (includeWolvox)
         {
             // Entegrasyonun yazdığı tüm faturalar (WEB-… ve API-…): EDM'ye entegrasyon yükleyince WOLVOX'ta da EFATURA_DURUM 2 olur
-            var ours = api.ListWritten("", createdFrom, createdTo, 50_000).Select(r => r.Record.WolvoxInvoiceId).OfType<long>().ToHashSet();
+            var ours = api.ListWritten("", createdFrom, createdTo, 50_000, includeHidden: true).Select(r => r.Record.WolvoxInvoiceId).OfType<long>().ToHashSet();
             try
             {
                 var sent = await new WolvoxWriteContextReader(db).ReadSentEInvoicesAsync(f, t, MaxListItems + 1, ct);
@@ -853,7 +889,8 @@ public sealed class WebInvoiceService(
                 rec.Status,
                 rec.EdmInvoiceNo ?? st?.InvoiceNo ?? rec.WolvoxInvoiceNo,   // WOLVOX'tan gönderilince FATURA_NO = EDM no
                 rec.WolvoxInvoiceNo, rec.EdmInvoiceNo, PdfKey(rec, st) is not (null, null),   // WOLVOX'tan gönderilmişse de PDF var
-                states is null ? null : st is not null, st?.EInvoiceStatus));
+                states is null ? null : st is not null && !st.Deleted,                        // kayıt yok ya da SILINDI=1 → WOLVOX'ta silinmiş
+                st?.EInvoiceStatus, SourceKolayFatura, st?.Cancelled == true));
         }
         return (items, warnings);
     }

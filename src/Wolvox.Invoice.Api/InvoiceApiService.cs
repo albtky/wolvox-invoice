@@ -93,8 +93,12 @@ public sealed class InvoiceApiService(
     public SubmissionRecord? Get(string externalId) => store.Get(externalId);
 
     /// <summary>WOLVOX'a yazılmış kayıtlar (önekle; web arayüzü listesi). Yalnızca okuma.</summary>
-    public IReadOnlyList<(SubmissionRecord Record, string? RequestJson)> ListWritten(string prefix, DateTimeOffset from, DateTimeOffset to, int limit) =>
-        store.ListWritten(prefix, from, to, limit);
+    public IReadOnlyList<(SubmissionRecord Record, string? RequestJson)> ListWritten(string prefix, DateTimeOffset from, DateTimeOffset to, int limit,
+        bool includeHidden = false) =>
+        store.ListWritten(prefix, from, to, limit, includeHidden);
+
+    /// <summary>Kaydı Kolay Fatura listelerinden kaldırır (gizler); WOLVOX'taki faturaya dokunmaz.</summary>
+    public bool HideRecord(string externalId, string? by) => store.HideSubmission(externalId, by, DateTimeOffset.Now);
 
     public sealed record Preview(InvoiceResponse Response, decimal? GrandTotal, DvzSummary? Dvz = null);
 
@@ -195,7 +199,7 @@ public sealed class InvoiceApiService(
                 return Fail("NOT_FOUND", "Fatura WOLVOX'ta bulunamadı ya da okunamadı.");
             }
             // Kolay Fatura'dan kesilen fatura kendi e-belge akışıyla yönetilir (çift yükleme olmasın)
-            if (store.ListWritten("", DateTimeOffset.MinValue, DateTimeOffset.MaxValue, 100_000).Any(r => r.Record.WolvoxInvoiceId == invoiceId))
+            if (store.ListWritten("", DateTimeOffset.MinValue, DateTimeOffset.MaxValue, 100_000, includeHidden: true).Any(r => r.Record.WolvoxInvoiceId == invoiceId))
                 return Fail("REVISION_NOT_ALLOWED", "Bu fatura Kolay Fatura'dan kesilmiş; e-belge adımı oradan yönetilir.");
 
             var uuid = Wolvox.Invoice.Adapters.Wolvox.EInvoice.WolvoxEdmSend.Uuid(db.Options.Database, invoiceId, f.GetValueOrDefault("EFATURA_GUID") as string);

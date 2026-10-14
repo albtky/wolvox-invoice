@@ -936,6 +936,46 @@
     return box;
   }
 
+  /**
+   * Çöp kutusu: WOLVOX'ta (Akınsoft) silinmiş ya da iptal edilmiş faturanın Kolay Fatura kaydını listeden kaldırır. Sayfa içi "Emin misiniz?" onayı
+   * (confirm() gömülü tarayıcıda görünmez). Sunucu WOLVOX'taki durumu yeniden doğrular; WOLVOX'taki faturaya ve EDM'ye dokunulmaz.
+   */
+  function trashButton(x) {
+    const ours = x.source !== "WOLVOX" && x.source !== "WOLVOX_UNSENT" && /^WEB-|^API-/.test(x.external_id || "");
+    if (!ours || !(x.in_wolvox === false || x.cancelled)) return null;
+    const box = el("div", { class: "send-draft" });
+    const idle = () => {
+      clear(box).append(el("button", { class: "btn btn-ghost btn-sm btn-trash", type: "button", "aria-label": "Listeden kaldır",
+        title: "WOLVOX'ta silinmiş/iptal edilmiş bu faturayı Kolay Fatura listesinden kaldır", onclick: ask }, icon("trash"), el("span", { text: "Kaldır" })));
+    };
+    const ask = () => {
+      clear(box).append(
+        el("small", { class: "muted", text: "Emin misiniz? Bu fatura Kolay Fatura listesinden kaldırılacak (WOLVOX'ta zaten " + (x.cancelled ? "iptal" : "silinmiş") +
+          "). WOLVOX ve EDM'ye dokunulmaz." }),
+        el("div", { class: "send-draft-actions" },
+          el("button", { class: "btn btn-danger-solid btn-sm", type: "button", onclick: go, text: "Evet, kaldır" }),
+          el("button", { class: "btn btn-ghost btn-sm", type: "button", onclick: idle, text: "Vazgeç" })));
+    };
+    const go = async () => {
+      clear(box).append(el("span", { class: "muted" }, el("span", { class: "spinner" }), " Kaldırılıyor…"));
+      let r;
+      try { r = await api("/invoices/" + encodeURIComponent(x.external_id) + "/delete", { method: "POST", body: {} }); }
+      catch (e) { clear(box); alerts(box, [e.message], "alert-error"); box.append(el("button", { class: "btn btn-ghost btn-sm", type: "button", onclick: idle, text: "Kapat" })); return; }
+      if (!r.ok) {
+        clear(box);
+        alerts(box, r.errors && r.errors.length ? r.errors : ["Kaldırılamadı."], "alert-error");
+        box.append(el("button", { class: "btn btn-ghost btn-sm", type: "button", onclick: idle, text: "Kapat" }));
+        return;
+      }
+      clear(box);
+      alerts(box, ["Kayıt Kolay Fatura listesinden kaldırıldı."], "alert-ok");
+      if (r.edm_note) alerts(box, [r.edm_note], "alert-warn");
+      setTimeout(() => { loadInvoices(); loadRecent(); }, r.edm_note ? 6000 : 1500);
+    };
+    idle();
+    return box;
+  }
+
   async function loadRecent() {
     const box = clear($("recent"));
     let list = [];
@@ -1042,7 +1082,7 @@
           el("td", { class: "num amount" }, el("strong", { text: x.total !== null && x.total !== undefined ? TL(x.total) : "-" }),
             x.document_currency === "USD" ? el("small", { text: x.total_usd !== null && x.total_usd !== undefined ? AMT(x.total_usd, "USD") + " · USD belge" : "USD belge" }) : null),
           el("td", { class: "status" }, badge(label, cls)),
-          el("td", { class: "actions" }, pdfButton(x), sendDraftButton(x)));
+          el("td", { class: "actions" }, pdfButton(x), sendDraftButton(x), trashButton(x)));
       })))));
   }
 

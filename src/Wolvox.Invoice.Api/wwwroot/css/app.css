@@ -139,6 +139,9 @@ a.btn { text-decoration: none; }
 .send-draft { display: inline-block; white-space: normal; max-width: 300px; text-align: left; vertical-align: top; }
 .send-draft .muted { display: block; font-size: .78rem; line-height: 1.3; margin-bottom: .35rem; }
 .send-draft-actions { display: flex; gap: .4rem; flex-wrap: wrap; }
+.btn-trash { color: var(--danger); border-color: var(--danger-100); }
+.btn-trash:hover:not(:disabled) { background: var(--danger-50); }
+.inv-table td.actions .btn + .send-draft, .inv-table td.actions .send-draft + .send-draft { margin-left: .35rem; }
 .send-draft .alert { margin: 0 0 .35rem; font-size: .8rem; padding: .45rem .6rem; }
 .inv-table td.actions .send-draft { margin-left: .35rem; }
 

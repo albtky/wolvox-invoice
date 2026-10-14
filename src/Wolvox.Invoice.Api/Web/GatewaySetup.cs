@@ -102,6 +102,10 @@ public static class GatewaySetup
         g.MapPost("/invoices/{externalId}/edm-retry", async (string externalId, HttpContext ctx, WebInvoiceService svc, CancellationToken ct) =>
             Results.Json(await svc.RetryEdmAsync(externalId, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
 
+        // Çöp kutusu: WOLVOX'ta silinmiş/iptal edilmiş faturanın Kolay Fatura kaydını listelerden kaldır (WOLVOX/EDM'ye dokunmaz)
+        g.MapPost("/invoices/{externalId}/delete", async (string externalId, HttpContext ctx, WebInvoiceService svc, CancellationToken ct) =>
+            Results.Json(await svc.DeleteRecordAsync(externalId, AuditUser(ctx), ClientIp(ctx), ct)));
+
         // EDM'den fatura PDF'i (yalnızca okuma); kullanıcı başına sınır yapay zekâ ile aynı (her istek EDM oturumu açar)
         g.MapGet("/invoices/{externalId}/pdf", async (string externalId, HttpContext ctx, WebInvoiceService svc, CancellationToken ct) =>
             WebSetup.PdfResponse(await svc.PdfAsync(externalId, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");

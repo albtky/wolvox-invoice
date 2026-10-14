@@ -326,6 +326,10 @@ public static class WebSetup
         auth.MapPost("/invoices/{externalId}/edm-retry", async (string externalId, HttpContext ctx, WebInvoiceService svc, CancellationToken ct) =>
             Results.Json(await svc.RetryEdmAsync(externalId, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
 
+        // Çöp kutusu: WOLVOX'ta silinmiş/iptal edilmiş faturanın Kolay Fatura kaydını listelerden kaldır (WOLVOX/EDM'ye dokunmaz)
+        auth.MapPost("/invoices/{externalId}/delete", async (string externalId, HttpContext ctx, WebInvoiceService svc, CancellationToken ct) =>
+            Results.Json(await svc.DeleteRecordAsync(externalId, ctx.User.Identity!.Name!, Ip(ctx), ct))).AddEndpointFilter(Csrf);
+
         auth.MapGet("/invoices/{externalId}/pdf", async (string externalId, HttpContext ctx, WebInvoiceService svc, CancellationToken ct) =>
             PdfResponse(await svc.PdfAsync(externalId, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai");
 

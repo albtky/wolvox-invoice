@@ -303,6 +303,12 @@ if ($method === 'POST' && preg_match('#^/invoices/((?:WEB-[0-9a-f]{32})|(?:API-[
     forward($gateway, 'POST', '/invoices/' . $m[1] . '/edm-retry', $username, $ip, null, '{}');
 }
 
+// Çöp kutusu: WOLVOX'ta silinmiş/iptal edilmiş faturanın Kolay Fatura kaydını listelerden kaldır (CSRF yukarıda POST için zorunlu; .NET WOLVOX'ta yeniden doğrular)
+if ($method === 'POST' && preg_match('#^/invoices/((?:WEB-[0-9a-f]{32})|(?:API-[A-Za-z0-9._-]{1,59}))/delete$#D', $route, $m)) {
+    limit('invdel:' . strtolower($username), 60, 3600);
+    forward($gateway, 'POST', '/invoices/' . $m[1] . '/delete', $username, $ip, null, '{}');
+}
+
 // Periyodik faturalar: güncelle / sil / dönemi atla (plan kimliği 32 hex; CSRF yukarıda POST için zorunlu). Gövde olduğu gibi aktarılır, .NET doğrular.
 if ($method === 'POST' && preg_match('#^/recurring/([0-9a-f]{32})(?:/(delete|skip))?$#D', $route, $m)) {
     limit('recurring:' . strtolower($username), 120, 3600);
