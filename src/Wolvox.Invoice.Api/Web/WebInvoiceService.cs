@@ -604,7 +604,7 @@ public sealed class WebInvoiceService(
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            log.LogWarning("Gelen faturalar okunamadı ({Error}: {Message})", ex.GetType().Name, ex.GetBaseException().Message.Split('\n')[0]);
+            log.LogWarning("Gelen faturalar okunamadı ({Error}: {Message}) zincir: {Chain}", ex.GetType().Name, ex.GetBaseException().Message.Split('\n')[0], ErrorText.Chain(ex));
             users.Audit(user, "incoming", "EDM_ERROR", ip: ip);
             return new InvoiceResponse { ErrorCode = "EDM_ERROR", Errors = { "EDM'ye ulaşılamadı ya da gelen faturalar okunamadı; biraz sonra tekrar deneyin." } };
         }

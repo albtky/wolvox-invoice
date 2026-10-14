@@ -211,7 +211,7 @@ public sealed class InvoiceApiService(
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                log.LogWarning("EDM ETTN sorgusu başarısız: {Id} ({Error}: {Message})", invoiceId, ex.GetType().Name, ex.GetBaseException().Message.Split('\n')[0]);
+                log.LogWarning("EDM ETTN sorgusu başarısız: {Id} zincir: {Chain}", invoiceId, ErrorText.Chain(ex));
                 return Fail("EDM_ERROR", "EDM'ye ulaşılamadı; fatura gönderilmedi. Biraz sonra tekrar deneyin.");
             }
 
@@ -248,7 +248,7 @@ public sealed class InvoiceApiService(
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                log.LogError("WOLVOX faturası EDM'ye yüklenemedi: {Id} {Uuid} ({Error}: {Message})", invoiceId, uuid, ex.GetType().Name, ex.GetBaseException().Message.Split('\n')[0]);
+                log.LogError("WOLVOX faturası EDM'ye yüklenemedi: {Id} {Uuid} zincir: {Chain}", invoiceId, uuid, ErrorText.Chain(ex));
                 return Fail("EDM_ERROR", "EDM'ye taslak yüklenemedi ya da WOLVOX'a yazılamadı. EDM'de bu ETTN ile kayıt oluşmuş olabilir; tekrar denerseniz önce EDM'de aranır (çift belge oluşmaz).", uuid);
             }
         }
@@ -480,7 +480,7 @@ public sealed class InvoiceApiService(
         {
             store.MarkEInvoice(externalId, InvoiceStatus.EInvoicePending, null, false, "EDM_ERROR");
             store.Audit(requestId, externalId, "edm", "FAILED", "EDM_ERROR", null, ex.GetType().Name);
-            log.LogError("e-belge EDM adımı başarısız: {ExternalId} {Uuid} {Error}", externalId, uuid, ex.GetType().Name);
+            log.LogError("e-belge EDM adımı başarısız: {ExternalId} {Uuid} {Chain}", externalId, uuid, ErrorText.Chain(ex));
             warnings.Add($"e-belge EDM adımı başarısız ({ex.GetType().Name}: {ex.Message.Split('\n')[0]}). Fatura WOLVOX'ta yazılı; UUID {uuid} ile EDM'de kontrol edilmeli.");
             return (InvoiceStatus.EInvoicePending, new { Uuid = uuid, InvoiceNo = (string?)null, Draft = true, WrittenBack = false }, warnings);
         }
