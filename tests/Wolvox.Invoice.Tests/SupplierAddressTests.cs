@@ -147,6 +147,34 @@ public class SupplierAddressTests
     }
 
     [Fact]
+    public void SatirAdiYalnizKodsa_AciklamaAdOlur_SeriNoUBLAlanlarindanGelir()
+    {
+        // Gerçek örnek (TDV…945): Item/Name = satıcı kodu, ad Item/Description'da, seri ItemInstance/SerialID ve satır notunda
+        var xml = Encoding.UTF8.GetBytes("""
+            <Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
+                     xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+                     xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
+              <cbc:InvoiceTypeCode>SATIS</cbc:InvoiceTypeCode><cbc:DocumentCurrencyCode>TRY</cbc:DocumentCurrencyCode>
+              <cac:InvoiceLine><cbc:ID>1</cbc:ID><cbc:Note>SeriNo: GMV-E300-202608-263 Miktar:1</cbc:Note>
+                <cbc:InvoicedQuantity unitCode="C62">1</cbc:InvoicedQuantity><cbc:LineExtensionAmount currencyID="TRY">4750.00</cbc:LineExtensionAmount>
+                <cac:Item><cbc:Description>GAMMA SCREENS 300X225 MOTORLU PROJEKSİYON PERDESİ</cbc:Description><cbc:Name>SS-0082</cbc:Name>
+                  <cac:SellersItemIdentification><cbc:ID>SS-0082</cbc:ID></cac:SellersItemIdentification>
+                  <cac:ItemInstance><cbc:SerialID>GMV-E300-202608-263</cbc:SerialID></cac:ItemInstance></cac:Item>
+                <cac:Price><cbc:PriceAmount currencyID="TRY">4750.0000</cbc:PriceAmount></cac:Price></cac:InvoiceLine>
+            </Invoice>
+            """);
+        var l = IncomingInvoiceParser.Parse(xml).Lines.Single();
+        Assert.Equal("SS-0082", l.Name);
+        Assert.Equal("GAMMA SCREENS 300X225 MOTORLU PROJEKSİYON PERDESİ", l.DisplayName);
+        Assert.Equal("GMV-E300-202608-263", l.Serial);
+        // satır adı gerçek adsa açıklamaya dokunulmaz
+        Assert.Equal("Monitör 27", (l with { Name = "Monitör 27", SellerCode = "M1", Description = "ayrıntı" }).DisplayName);
+        // seri: UBL alanı + satır notu aynı numarayı verir, tek satır yazılır
+        var map = Wolvox.Invoice.Api.Web.IncomingPurchaseMapper.SerialNumberNote;
+        Assert.Equal("SN: GMV-E300-202608-263", map(["SN: " + l.Serial, l.Name, l.Description, l.Note]));
+    }
+
+    [Fact]
     public void HtmlIcerigi_DuzMetinVeZipten()
     {
         var html = Encoding.UTF8.GetBytes("<html>ŞİŞLİ</html>");

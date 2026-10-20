@@ -20,7 +20,20 @@ public sealed record IncomingSupplier(string? TaxOffice, string? Address, string
 /// <summary>Gelen e-fatura satırı. Fiyat ve tutarlar belge para biriminde, KDV hariç.</summary>
 public sealed record IncomingLine(
     int No, string? SellerCode, string? BuyerCode, string? Name, decimal Quantity, string? UnitCode,
-    decimal Price, decimal LineAmount, decimal VatPercent, decimal VatAmount);
+    decimal Price, decimal LineAmount, decimal VatPercent, decimal VatAmount,
+    string? Description = null, string? Serial = null, string? Note = null)
+{
+    /// <summary>
+    /// Ekranda ve stok aramasında kullanılan ürün adı. Bazı gönderenlerde Item/Name yalnızca satıcı kodudur (SS-0082), gerçek ad
+    /// Item/Description'dadır: ad satıcı koduyla aynı ya da tek sözcük ve açıklama daha uzunsa açıklama kullanılır.
+    /// </summary>
+    public string? DisplayName =>
+        string.IsNullOrWhiteSpace(Description) ? Name
+        : string.IsNullOrWhiteSpace(Name) ? Description
+        : string.Equals(Name.Trim(), SellerCode?.Trim(), StringComparison.OrdinalIgnoreCase)
+          || (!Name.Trim().Contains(' ') && Description.Trim().Length > Name.Trim().Length && Description.Trim().Contains(' ')) ? Description.Trim()
+        : Name;
+}
 
 /// <summary>
 /// Gelen e-fatura UBL'ini okur (yalnızca okuma; EDM'den gelen XML). Alış faturası olarak doğrulanmış durum: SATIS tipi, TRY ya da USD,
@@ -111,7 +124,10 @@ public static class IncomingInvoiceParser
                 Dec(ln.Element(Cac + "Price")?.Element(Cbc + "PriceAmount")),
                 Dec(ln.Element(Cbc + "LineExtensionAmount")),
                 vat is null ? 0m : Dec(vat.Element(Cbc + "Percent")),
-                vat is null ? 0m : Dec(vat.Element(Cbc + "TaxAmount"))));
+                vat is null ? 0m : Dec(vat.Element(Cbc + "TaxAmount")),
+                Txt(item?.Element(Cbc + "Description")),
+                Txt(item?.Element(Cac + "ItemInstance")?.Element(Cbc + "SerialID")),
+                Txt(ln.Element(Cbc + "Note"))));
         }
         if (lines.Count == 0) unsupported.Add("Faturada satır yok.");
 

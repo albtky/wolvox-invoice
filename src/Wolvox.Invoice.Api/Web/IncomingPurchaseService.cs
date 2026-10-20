@@ -139,7 +139,9 @@ public static class IncomingPurchaseMapper
         }
         if (errors.Count > 0) return (null, errors, warnings);
         // Satır adında "SN: …" varsa seri numaraları fatura notuna (FATURA.ACIKLAMA_2) satır satır yazılır
-        var serialNote = SerialNumberNote(lines.Select(x => x.Line.Name));
+        // Kaynaklar: UBL seri alanı (ItemInstance/SerialID), satır notu ("SeriNo: …"), satır adı ve açıklaması
+        var serialNote = SerialNumberNote(lines.SelectMany(x => new[]
+            { x.Line.Serial is { } sn ? "SN: " + sn : null, x.Line.Name, x.Line.Description, x.Line.Note }));
         return (new InvoiceRequest
         {
             ExternalId = externalId,
@@ -399,9 +401,15 @@ public sealed class IncomingPurchaseService(
             var candidates = new List<object>();
             if (stock is null)
             {
-                var q = l.Name ?? l.SellerCode;
-                if (q is not null)
-                    candidates.AddRange((await directory.SearchStocksAsync(q, 5, ct)).Select(h => WebInvoiceService.StockDto(h.Entry, h.Suggested)));
+                // Önce ürün adıyla (Item/Name yalnızca kod olabilir), sonra satıcı koduyla; aynı stok bir kez
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var queries = new[] { l.DisplayName, l.SellerCode }.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                for (var qi = 0; qi < queries.Count; qi++)
+                    foreach (var h in await directory.SearchStocksAsync(queries[qi]!, 5, ct))
+                    {
+                        if (qi > 0 && h.Suggested) continue;   // ikinci aramada (kod) benzerlik önerisi alakasız çıkar
+                        if (candidates.Count < 6 && seen.Add(h.Entry.Code)) candidates.Add(WebInvoiceService.StockDto(h.Entry, h.Suggested));
+                    }
                 flags.Add("Stok seçilmedi");
             }
             else
@@ -415,7 +423,7 @@ public sealed class IncomingPurchaseService(
             }
             e.Lines.Add(new
             {
-                l.No, l.SellerCode, l.BuyerCode, l.Name, l.Quantity, l.UnitCode, UnitName = IncomingInvoiceParser.UnitName(l.UnitCode),
+                l.No, l.SellerCode, l.BuyerCode, Name = l.DisplayName, l.Quantity, l.UnitCode, UnitName = IncomingInvoiceParser.UnitName(l.UnitCode),
                 l.Price, l.LineAmount, l.VatPercent, l.VatAmount,
                 Selected = stock is null ? null : WebInvoiceService.StockDto(stock), Source = source, Candidates = candidates, Flags = flags,
                 Rememberable = key is not null,
