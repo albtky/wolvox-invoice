@@ -1292,7 +1292,7 @@
   }
 
   /** Cari ekle / Stok ekle formunu e-faturadaki bilgiyle doldurup açar (kayıttan sonra Gelen Faturalar'a dönülünce önizleme yenilenir). */
-  function prefillCard(hash, fields) {
+  function prefillCard(hash, fields, after) {
     location.hash = hash;
     setTimeout(() => {
       for (const [id, v] of Object.entries(fields)) {
@@ -1302,6 +1302,7 @@
         f.value = String(v);
         f.dispatchEvent(new Event(f.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
       }
+      if (after) after();
     }, 0);
   }
 
@@ -1330,8 +1331,16 @@
     } else {
       supBox = el("div", { class: "gp-box gp-box-warn" }, el("small", { text: "WOLVOX tedarikçi carisi" }),
         el("strong", { class: "error-text", text: "Bu VKN/TCKN ile cari yok" }),
-        el("button", { class: "btn-link", type: "button", text: "Cari ekle ile aç",
-          onclick: () => prefillCard("#cari-ekle", { "cc-name": inv.supplier_name, "cc-tax": inv.supplier_tax_id }) }));
+        el("button", { class: "btn-link", type: "button", text: "Cari ekle ile aç (e-faturadaki bilgilerle)",
+          title: "Ünvan, vergi no, vergi dairesi, adres, il ve ilçe e-faturadan forma yazılır; kontrol edip kaydedin",
+          onclick: () => prefillCard("#cari-ekle", {
+            "cc-name": (inv.supplier_name || "").slice(0, 250), "cc-tax": inv.supplier_tax_id, "cc-office": inv.supplier_tax_office,
+            "cc-address": inv.supplier_address, "cc-city": inv.supplier_city, "cc-district": inv.supplier_district,
+          }, () => {
+            // Gelen e-faturanın göndereni GİB e-Fatura mükellefidir (TİCARİ/TEMEL/KAMU profil): cari de e-Fatura açılsın
+            if (["TICARIFATURA", "TEMELFATURA", "KAMU"].includes(inv.profile)) { segSet("cc-einv", "e-Fatura"); cardChanged("cc"); }
+          }) }),
+        el("small", { class: "muted", text: "Satıcının ünvanı, vergi dairesi, adresi, ili ve ilçesi e-faturadan alınır; kaydetmeden önce kontrol edin." }));
     }
     const dollarSupplier = !!(sup.selected && sup.selected.currency === "$");
     let rateBoxEl = null;
@@ -1865,6 +1874,9 @@
         actions.append(el("button", { class: "btn btn-primary", type: "button", onclick: () => useCard(kind, r.code) },
           icon("doc"), el("span", { text: kind === "cc" ? "Bu cariye fatura kes" : "Faturaya ekle" })));
       }
+      if (r.written && purchase.uuid)   // Gelen Faturalar'dan "Cari ekle ile aç" ile gelindiyse alışa işleme ekranına dönülür (yeni kart eşlemeye girer)
+        actions.append(el("button", { class: "btn btn-primary", type: "button", onclick: () => { location.hash = "#gelen-faturalar"; } },
+          icon("arrow-left"), el("span", { text: "Alışa işlemeye dön" })));
       if (hasDraftContent() && !state.submitted)   // devam eden fatura varsa kartı kullanmadan da dönülebilir (bilgiler korunur)
         actions.append(el("button", { class: "btn btn-ghost", type: "button", onclick: returnToInvoice }, icon("arrow-left"), el("span", { text: "Faturaya dön" })));
       actions.append(el("button", { class: "btn btn-ghost", type: "button", onclick: () => resetCard(kind) },

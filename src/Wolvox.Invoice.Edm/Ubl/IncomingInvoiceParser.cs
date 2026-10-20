@@ -8,7 +8,14 @@ public sealed record IncomingInvoice(
     string? Uuid, string? InvoiceNo, DateOnly? IssueDate, string? Profile, string? TypeCode, string Currency, decimal? ExchangeRate,
     string? SupplierTaxId, string? SupplierScheme, string? SupplierName,
     decimal LineExtension, decimal TaxExclusive, decimal TaxInclusive, decimal Allowance, decimal Payable, decimal VatTotal,
-    IReadOnlyList<IncomingLine> Lines, IReadOnlyList<string> Unsupported);
+    IReadOnlyList<IncomingLine> Lines, IReadOnlyList<string> Unsupported,
+    IncomingSupplier? Supplier = null);
+
+/// <summary>
+/// Satıcının e-faturadaki iletişim/vergi bilgileri (WOLVOX'ta cari yoksa "Cari ekle" formunu doldurmak için; yalnızca okuma).
+/// Adres: mahalle + cadde + bina adı + "No: bina no" + "Kapı: oda". İl = CityName, ilçe = CitySubdivisionName.
+/// </summary>
+public sealed record IncomingSupplier(string? TaxOffice, string? Address, string? City, string? District);
 
 /// <summary>Gelen e-fatura satırı. Fiyat ve tutarlar belge para biriminde, KDV hariç.</summary>
 public sealed record IncomingLine(
@@ -58,6 +65,15 @@ public static class IncomingInvoiceParser
         var name = Txt(party?.Element(Cac + "PartyName")?.Element(Cbc + "Name"))
                    ?? (person is null ? null : string.Join(' ', new[] { Txt(person.Element(Cbc + "FirstName")), Txt(person.Element(Cbc + "FamilyName")) }.Where(x => x is not null)));
 
+        var addr = party?.Element(Cac + "PostalAddress");
+        string? A(string n) => Txt(addr?.Element(Cbc + n));
+        var addressParts = new[] { A("District"), A("StreetName"), A("BuildingName"),
+            A("BuildingNumber") is { } bn ? "No: " + bn : null, A("Room") is { } rm ? "Kapı: " + rm : null }.Where(x => x is not null);
+        var supplier = new IncomingSupplier(
+            Txt(party?.Element(Cac + "PartyTaxScheme")?.Element(Cac + "TaxScheme")?.Element(Cbc + "Name")),
+            string.Join(' ', addressParts) is { Length: > 0 } adr ? adr : null,
+            A("CityName"), A("CitySubdivisionName"));
+
         if (root.Elements(Cac + "WithholdingTaxTotal").Any()) unsupported.Add("Tevkifatlı fatura (doğrulanmadı).");
         if (root.Elements(Cac + "AllowanceCharge").Any(a => Dec(a.Element(Cbc + "Amount")) != 0)) unsupported.Add("Fatura altı iskonto/masraf (doğrulanmadı).");
 
@@ -96,7 +112,7 @@ public static class IncomingInvoiceParser
             Txt(root.Element(Cbc + "ProfileID")), typeCode, currency, rate, taxId, scheme, name,
             Dec(tot?.Element(Cbc + "LineExtensionAmount")), Dec(tot?.Element(Cbc + "TaxExclusiveAmount")), Dec(tot?.Element(Cbc + "TaxInclusiveAmount")),
             Dec(tot?.Element(Cbc + "AllowanceTotalAmount")), Dec(tot?.Element(Cbc + "PayableAmount")), vatTotal,
-            lines, unsupported.Distinct().ToList());
+            lines, unsupported.Distinct().ToList(), supplier);
     }
 
     private static string? TaxCode(XElement subtotal) =>

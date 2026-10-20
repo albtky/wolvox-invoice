@@ -449,6 +449,10 @@ public sealed class IncomingPurchaseService(
         return e;
     }
 
+    /// <summary>Boş → null; fazlası kırpılır (cari kartı alan uzunlukları: ünvan/vergi dairesi/adres 250, il/ilçe 25).</summary>
+    public static string? Clip(string? s, int max) =>
+        string.IsNullOrWhiteSpace(s) ? null : s.Trim() is var t && t.Length > max ? t[..max].TrimEnd() : s.Trim();
+
     private object Dto(Evaluation e, int saved)
     {
         var inv = e.Invoice;
@@ -458,6 +462,9 @@ public sealed class IncomingPurchaseService(
             {
                 Uuid = e.Uuid, inv.InvoiceNo, inv.IssueDate, inv.Profile, inv.TypeCode, inv.Currency, inv.ExchangeRate,
                 inv.SupplierTaxId, inv.SupplierScheme, inv.SupplierName,
+                // WOLVOX'ta tedarikçi cari yoksa "Cari ekle" formunu doldurmak için (cari kartı alan uzunluklarına kırpılır)
+                SupplierTaxOffice = Clip(inv.Supplier?.TaxOffice, 250), SupplierAddress = Clip(inv.Supplier?.Address, 250),
+                SupplierCity = Clip(inv.Supplier?.City, 25), SupplierDistrict = Clip(inv.Supplier?.District, 25),
                 Totals = new { Net = inv.TaxExclusive, Vat = inv.VatTotal, Total = inv.Payable },
             },
             Supplier = new
