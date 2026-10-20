@@ -59,6 +59,33 @@ public static class IncomingPurchaseMapper
         : TurkishSearch.Normalize(l.Name) is { Length: > 0 } n ? "AD:" + n
         : null;
 
+    private static readonly System.Text.RegularExpressions.Regex SerialRx = new(
+        @"(?<![\p{L}\d])(?:S/N|SN|S\.N\.?|Seri\s*No)\s*(?<sep>[:：]?)\s*(?<v>[\p{L}\d][\p{L}\d\-_/.]*(?:\s*[,;]\s*[\p{L}\d][\p{L}\d\-_/.]*)*)",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Ürün adındaki "SN: CF6T016300730" gibi seri numaralarını çıkarır ("SN:", "S/N", "Seri No"; iki nokta yoksa değer en az bir rakam içermeli).
+    /// Kaynak adlar e-faturadaki satır adlarıdır; her seri numarası "SN: …" satırı olarak, yinelenenler atlanarak, alt alta döner. Yoksa null.
+    /// </summary>
+    public static string? SerialNumberNote(IEnumerable<string?> names)
+    {
+        var found = new List<string>();
+        foreach (var name in names)
+        {
+            if (string.IsNullOrWhiteSpace(name)) continue;
+            foreach (System.Text.RegularExpressions.Match m in SerialRx.Matches(name))
+            {
+                foreach (var part in m.Groups["v"].Value.Split(',', ';').Select(p => p.Trim().TrimEnd('.', '-', '/')))
+                {
+                    if (part.Length == 0 || found.Contains(part, StringComparer.OrdinalIgnoreCase)) continue;
+                    if (m.Groups["sep"].Value.Length == 0 && !part.Any(char.IsDigit)) continue;   // "SN kasa" gibi sözcük
+                    found.Add(part);
+                }
+            }
+        }
+        return found.Count == 0 ? null : string.Join("\n", found.Select(s => "SN: " + s));
+    }
+
     /// <summary>Satır ↔ seçilen stok kartı.</summary>
     public sealed record LineChoice(IncomingLine Line, WolvoxDirectory.StockEntry Stock);
 
@@ -111,6 +138,8 @@ public static class IncomingPurchaseMapper
             });
         }
         if (errors.Count > 0) return (null, errors, warnings);
+        // Satır adında "SN: …" varsa seri numaraları fatura notuna (FATURA.ACIKLAMA_2) satır satır yazılır
+        var serialNote = SerialNumberNote(lines.Select(x => x.Line.Name));
         return (new InvoiceRequest
         {
             ExternalId = externalId,
@@ -122,6 +151,7 @@ public static class IncomingPurchaseMapper
                 SupplierInvoiceNo = inv.InvoiceNo,
                 InvoiceDate = inv.IssueDate,
                 ExchangeRate = dollarSupplier ? rate : null,
+                Description = serialNote,
             },
             Items = items,
         }, errors, warnings);

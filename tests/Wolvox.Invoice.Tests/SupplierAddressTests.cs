@@ -135,6 +135,18 @@ public class SupplierAddressTests
     }
 
     [Fact]
+    public void SeriNumarasi_UrunAdindanFaturaNotuna()
+    {
+        const string monitor = "111279-MONİTÖR MSI 27 MAG 274QPF E20 2560x1440 (WQHD) 16:9 FLAT RAPID IPS 200Hz 0.5MS (Min.) FREESYNC PREMIUM PIVOT GAMING MONITOR - SN: CF6T016300730";
+        var map = Wolvox.Invoice.Api.Web.IncomingPurchaseMapper.SerialNumberNote;
+        Assert.Equal("SN: CF6T016300730", map([monitor]));
+        Assert.Equal("SN: A1\nSN: B2", map(["Laptop S/N A1", null, "Telefon Seri No: B2", "Laptop S/N A1"]));      // yinelenen atlanır
+        Assert.Equal("SN: X1\nSN: X2", map(["Tablet SN: X1, X2"]));                                           // virgüllü liste
+        Assert.Null(map(["Kasa SNACK paketi", "Klavye", "SN kasa"]));                                          // sözcük, seri no değil
+        Assert.Null(map([]));
+    }
+
+    [Fact]
     public void HtmlIcerigi_DuzMetinVeZipten()
     {
         var html = Encoding.UTF8.GetBytes("<html>ŞİŞLİ</html>");
