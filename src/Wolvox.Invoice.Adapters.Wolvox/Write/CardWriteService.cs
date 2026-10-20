@@ -101,19 +101,26 @@ public sealed class CardWriteService(WolvoxReadOnlyDb db)
     /// Cari kartı planı. e-belge türü: VKN/TCKN GİB e-Fatura listesinde (EFATURA_FIRMA) ise e-Fatura; değilse e-Arşiv
     /// (yerel liste eksik olabilir: kullanıcı e-Fatura seçebilir, uyarılır). Listede olan cari e-Arşiv açılamaz (EInvoiceTypeCheck ile aynı kural).
     /// </summary>
-    public async Task<CardPlan> PlanCustomerAsync(NormalizedCustomerCard card, long counterId, DateTime now, string user, CancellationToken ct = default)
+    public async Task<CardPlan> PlanCustomerAsync(NormalizedCustomerCard card, long counterId, DateTime now, string user, CancellationToken ct = default,
+        bool? gibLive = null)
     {
         var errors = new List<string>();
         var warnings = new List<string>();
         var counter = await ReadCounterAsync(counterId, "CR", ct);
         var settings = await ReadSettingsAsync(ct);
         var reader = new WolvoxWriteContextReader(db);
-        var listed = await reader.IsInEInvoiceRegistryAsync(new[] { card.TaxNumber, card.TcNumber }, ct);
+        // Yerel liste (EFATURA_FIRMA) WOLVOX'un son güncellemesinde kalır (007'de eski); EDM'nin canlı GİB sorgusu (gibLive) varsa o da sayılır
+        var localListed = await reader.IsInEInvoiceRegistryAsync(new[] { card.TaxNumber, card.TcNumber }, ct);
+        var listed = localListed || gibLive == true;
+        if (!localListed && gibLive == true)
+            warnings.Add("GİB'de e-Fatura mükellefi (EDM canlı sorgu); WOLVOX'taki yerel liste eski olduğundan listede yok.");
         var usage = card.EInvoiceUsage ?? (listed ? 1 : 2);
         if (listed && usage == 2)
             errors.Add("Bu vergi numarası GİB e-Fatura listesinde: cari e-Fatura olarak açılmalı.");
         else if (!listed && usage == 1)
-            warnings.Add("Vergi numarası WOLVOX'taki GİB e-Fatura listesinde yok; e-Fatura seçtiniz (liste eksik olabilir). Emin değilseniz e-Arşiv seçin.");
+            warnings.Add(gibLive == false
+                ? "Vergi numarası GİB'de e-Fatura mükellefi görünmüyor (EDM canlı sorgu); e-Fatura seçtiniz. Emin değilseniz e-Arşiv seçin."
+                : "Vergi numarası WOLVOX'taki GİB e-Fatura listesinde yok; e-Fatura seçtiniz (liste eksik olabilir). Emin değilseniz e-Arşiv seçin.");
         foreach (var (code, name) in await FindCustomersAsync(card.TaxNumber, card.TcNumber, ct))
             errors.Add($"Bu vergi numarasıyla cari zaten var: {code} {name}");
 

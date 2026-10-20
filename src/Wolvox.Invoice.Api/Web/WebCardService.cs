@@ -32,7 +32,54 @@ public sealed class WebCardService(
     public sealed record CardResult(
         string? ErrorCode, List<string> Errors, List<string> Warnings,
         string? Code = null, long? Id = null, bool Written = false, bool DryRun = false,
-        string? EInvoice = null, bool? GibListed = null, object? Card = null, object? Verification = null);
+        string? EInvoice = null, bool? GibListed = null, object? Card = null, object? Verification = null,
+        string? GibSource = null);   // GIB: EDM'nin canlı GİB sorgusuyla doğrulandı · YEREL: yalnızca WOLVOX'taki liste (EDM'ye ulaşılamadı)
+
+    // GİB mükellef sorgusu sonucu kısa süre saklanır (önizleme + kayıt + düzeltip yeniden deneme EDM'ye art arda oturum açmasın)
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (bool Listed, DateTime Until)> GibCache = new();
+    private static readonly TimeSpan GibCacheTtl = TimeSpan.FromMinutes(10), GibTimeout = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// EDM'nin canlı GİB e-Fatura mükellef sorgusu (CheckUser, salt okunur). WOLVOX'taki yerel liste (EFATURA_FIRMA) eski olabilir (007'de 2023'ten kalma):
+    /// yeni mükellef orada görünmez ve cari yanlışlıkla e-Arşiv açılırdı. EDM tanımsız/ulaşılamaz/yavaşsa null (yerel listeye düşülür) ve not eklenir.
+    /// </summary>
+    private async Task<bool?> GibLiveAsync(string? taxNumber, string? tcNumber, List<string> notes, CancellationToken ct)
+    {
+        var id = taxNumber ?? tcNumber;
+        if (string.IsNullOrWhiteSpace(id)) return null;
+        if (GibCache.TryGetValue(id, out var hit) && hit.Until > DateTime.UtcNow) return hit.Listed;
+        Wolvox.Invoice.Edm.EdmOptions edm;
+        try { edm = Wolvox.Invoice.Edm.EdmOptions.FromEnv(env); }
+        catch (InvalidOperationException)
+        {
+            notes.Add("GİB'den canlı doğrulanamadı (bu şirkette EDM bağlantısı tanımlı değil); WOLVOX'taki yerel listeye göre karar verildi (liste eski olabilir).");
+            return null;
+        }
+        var work = Task.Run(async () =>
+        {
+            await using var client = await Wolvox.Invoice.Edm.EdmReadClient.LoginAsync(edm);
+            return Wolvox.Invoice.Edm.EdmReadClient.IsActiveInvoiceUser(await client.CheckUserAsync(id), id, DateTime.Now);
+        }, ct);
+        try
+        {
+            if (await Task.WhenAny(work, Task.Delay(GibTimeout, ct)) != work)
+            {
+                _ = work.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);   // geç biten istek yutulur
+                log.LogWarning("GİB canlı sorgusu {Seconds} sn içinde yanıt vermedi", GibTimeout.TotalSeconds);
+                notes.Add("GİB'den canlı doğrulanamadı (EDM yanıt vermedi); WOLVOX'taki yerel listeye göre karar verildi (liste eski olabilir).");
+                return null;
+            }
+            var listed = await work;
+            GibCache[id] = (listed, DateTime.UtcNow + GibCacheTtl);
+            return listed;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log.LogWarning("GİB canlı sorgusu başarısız zincir: {Chain}", ErrorText.Chain(ex));
+            notes.Add("GİB'den canlı doğrulanamadı (EDM'ye ulaşılamadı); WOLVOX'taki yerel listeye göre karar verildi (liste eski olabilir).");
+            return null;
+        }
+    }
 
     private static CardResult Fail(string code, List<string> errors, List<string>? warnings = null) => new(code, errors, warnings ?? new());
 
@@ -49,8 +96,12 @@ public sealed class WebCardService(
         try
         {
             if (write) directory.Invalidate();   // başka bir oturumun az önce açtığı kart da görülsün
-            var built = await cards.PlanCustomerAsync(card, CustomerCounter, DateTime.Now, WriteUser, ct);
+            var gibNotes = new List<string>();
+            var gibLive = await GibLiveAsync(card.TaxNumber, card.TcNumber, gibNotes, ct);
+            var gibSource = gibLive is null ? "YEREL" : "GIB";
+            var built = await cards.PlanCustomerAsync(card, CustomerCounter, DateTime.Now, WriteUser, ct, gibLive);
             var warnings = built.Warnings;
+            warnings.AddRange(gibNotes);
             var sameName = (await directory.SearchCustomersAsync(card.Name, 20, ct))
                 .Where(h => !h.Suggested && TurkishSearch.Normalize(h.Entry.Name) == TurkishSearch.Normalize(card.Name)).Select(h => h.Entry.Code).ToList();
             if (sameName.Count > 0) warnings.Add($"Aynı adda cari var ({string.Join(", ", sameName)}); vergi numarası farklı.");
@@ -64,11 +115,11 @@ public sealed class WebCardService(
             {
                 if (write) users.Audit(user, "card_customer", "REJECTED", ip: ip, detail: built.Errors[0]);
                 return new CardResult(built.Errors.Any(e => e.Contains("zaten var", StringComparison.Ordinal)) ? "DUPLICATE" : "DOCUMENT_TYPE_MISMATCH",
-                    built.Errors, warnings, built.NextCode, EInvoice: eInvoice, GibListed: built.GibListed, Card: summary);
+                    built.Errors, warnings, built.NextCode, EInvoice: eInvoice, GibListed: built.GibListed, Card: summary, GibSource: gibSource);
             }
             if (!write)
-                return new CardResult(null, new(), warnings, built.NextCode, DryRun: !WriteEnabled, EInvoice: eInvoice, GibListed: built.GibListed, Card: summary);
-            return await WriteAsync(built, "card_customer", user!, ip, warnings, eInvoice, built.GibListed, summary, ct);
+                return new CardResult(null, new(), warnings, built.NextCode, DryRun: !WriteEnabled, EInvoice: eInvoice, GibListed: built.GibListed, Card: summary, GibSource: gibSource);
+            return (await WriteAsync(built, "card_customer", user!, ip, warnings, eInvoice, built.GibListed, summary, ct)) with { GibSource = gibSource };
         }
         finally { if (write) _writeLock.Release(); }
     }

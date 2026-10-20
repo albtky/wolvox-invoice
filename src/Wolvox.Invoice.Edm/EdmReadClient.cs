@@ -36,6 +36,29 @@ public sealed class EdmReadClient : IAsyncDisposable
         return c;
     }
 
+    /// <summary>
+    /// GİB e-Fatura mükellef sorgusu (EDM <c>CheckUser</c>, salt okunur): VKN/TCKN'nin GİB'de kayıtlı e-Fatura kullanıcısı (posta kutusu etiketi)
+    /// olup olmadığı. Dönen kayıtlar kimliğin etiketleridir; boş dizi = mükellef değil. WOLVOX'taki yerel liste (EFATURA_FIRMA) zamanla eskir.
+    /// </summary>
+    public async Task<GIBUSER[]> CheckUserAsync(string identifier)
+    {
+        var resp = await _client.CheckUserAsync(new CheckUserRequest
+        {
+            REQUEST_HEADER = Header(_session!),
+            USER = new GIBUSER { IDENTIFIER = identifier },
+        });
+        return resp.CheckUserResponse ?? Array.Empty<GIBUSER>();
+    }
+
+    /// <summary>
+    /// <see cref="CheckUserAsync"/> sonucu e-Fatura mükellefi mi: gelen kayıtlardan biri bu kimliğe ait, fatura belge türüne açık (DOCUMENTTYPE boş ya da
+    /// "Invoice") ve etiketi kaldırılmamış (ALIAS_REMOVAL_TIME boş / henüz gelmemiş) olmalı.
+    /// </summary>
+    public static bool IsActiveInvoiceUser(IEnumerable<GIBUSER> users, string identifier, DateTime now) =>
+        users.Any(u => string.Equals(u.IDENTIFIER?.Trim(), identifier, StringComparison.Ordinal)
+            && (string.IsNullOrWhiteSpace(u.DOCUMENTTYPE) || u.DOCUMENTTYPE.Contains("Invoice", StringComparison.OrdinalIgnoreCase))
+            && !(DateTime.TryParse(u.ALIAS_REMOVAL_TIME, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var removed) && removed <= now));
+
     /// <summary>Giden faturayı ID (GİB no) veya UUID ile okur.</summary>
     public async Task<INVOICE[]> GetOutgoingInvoiceAsync(string? id, string? uuid, INVOICE_CONTENT_TYPE content, bool headerOnly = false)
     {

@@ -63,6 +63,23 @@ public class InvoiceListTests
     public void EdmTaslagiSilinmisMi_YalnizcaIptalDurumlari(string? status, bool gone) =>
         Assert.Equal(gone, Wolvox.Invoice.Api.Web.WebInvoiceService.EdmDraftGone(status));
 
+    [Fact]
+    public void GibCanliSorgu_AktifEtiketliFaturaKullanicisi()
+    {
+        var now = new DateTime(2026, 10, 20);
+        Wolvox.Invoice.Edm.Generated.GIBUSER U(string id, string? doc = null, string? removed = null) => new() { IDENTIFIER = id, DOCUMENTTYPE = doc, ALIAS_REMOVAL_TIME = removed };
+        bool Active(string id, params Wolvox.Invoice.Edm.Generated.GIBUSER[] users) => Wolvox.Invoice.Edm.EdmReadClient.IsActiveInvoiceUser(users, id, now);
+
+        Assert.False(Active("111"));                                                      // boş yanıt: mükellef değil
+        Assert.True(Active("29134321904", U("29134321904")));                             // belge türü boş (EDM'nin gerçek yanıtı)
+        Assert.True(Active("29134321904", U("29134321904", "Invoice")));
+        Assert.False(Active("29134321904", U("29134321904", "DespatchAdvice")));          // yalnızca irsaliye
+        Assert.False(Active("29134321904", U("99999999999")));                            // başka kimlik
+        Assert.False(Active("29134321904", U("29134321904", null, "2025-01-01T00:00:00"))); // etiket kaldırılmış
+        Assert.True(Active("29134321904", U("29134321904", null, "2030-01-01T00:00:00")));  // kaldırma ileride
+        Assert.True(Active("29134321904", U("29134321904", null, "2025-01-01T00:00:00"), U("29134321904"))); // biri hâlâ aktif
+    }
+
     private static SubmissionRecord Rec(string? edmUuid = null, string? edmNo = null) =>
         new("WEB-a", "h", edmUuid is null ? InvoiceStatus.Created : InvoiceStatus.Completed, null, 16044, "008712",
             DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, edmUuid, edmNo);

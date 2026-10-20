@@ -1700,7 +1700,8 @@
     const c = r.card || {};
     if (r.code) rows.push(["Kod", r.written ? r.code : r.code + " (sıradaki; kesin kodu kayıtta WOLVOX verir)"]);
     if (kind === "cc") {
-      if (r.e_invoice) rows.push(["e-Belge", r.e_invoice + (r.gib_listed ? " · GİB e-Fatura listesinde" : "")]);
+      if (r.e_invoice) rows.push(["e-Belge", r.e_invoice + (r.gib_listed ? " · GİB e-Fatura listesinde" : "")
+        + (r.gib_source === "GIB" ? " · GİB'den canlı doğrulandı" : r.gib_source === "YEREL" ? " · yalnızca WOLVOX listesine göre (GİB'den doğrulanamadı)" : "")]);
       if (c.tax_office) rows.push(["Vergi dairesi", c.tax_office]);
       if (c.city) rows.push(["İl / ilçe", c.city + " / " + (c.district || "")]);
       if (c.phone) rows.push(["Telefon", c.phone]);

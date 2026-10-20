@@ -260,6 +260,18 @@ try
                 }
                 return 0;
             }
+        case "edm-check-user":
+            // GİB e-Fatura mükellef sorgusu (EDM CheckUser, salt okunur): VKN/TCKN. Etiketler (alias) yazdırılır; unvan yazdırılmaz.
+            if (args.Length < 2) { Console.Error.WriteLine("edm-check-user <VKN/TCKN>"); return 2; }
+            {
+                var o = Wolvox.Invoice.Edm.EdmOptions.FromEnv(env);
+                await using var edm = await Wolvox.Invoice.Edm.EdmReadClient.LoginAsync(o);
+                var users = await edm.CheckUserAsync(args[1]);
+                Console.WriteLine($"{users.Length} kayıt; aktif e-Fatura mükellefi: {(Wolvox.Invoice.Edm.EdmReadClient.IsActiveInvoiceUser(users, args[1], DateTime.Now) ? "EVET" : "hayır")}");
+                foreach (var u in users)
+                    Console.WriteLine($"  kimlik={u.IDENTIFIER} etiket={u.ALIAS} tür={u.TYPE} belge={u.DOCUMENTTYPE} kayıt={u.REGISTER_TIME} etiket-başı={u.ALIAS_CREATION_TIME} etiket-sonu={u.ALIAS_REMOVAL_TIME}");
+                return 0;
+            }
         case "edm-incoming-get":
             // Gelen faturanın UBL'i (ya da --pdf) → docs/diff/edm/in/ (gerçek veri, git dışı). Okundu bilgisi değişmez.
             if (args.Length < 2) { Console.Error.WriteLine("edm-incoming-get <UUID> [--pdf]"); return 2; }
