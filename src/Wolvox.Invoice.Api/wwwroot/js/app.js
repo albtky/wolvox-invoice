@@ -386,11 +386,83 @@
     $("date-hint").textContent = "Bugün ya da en fazla " + state.me.max_backdate_days + " gün geriye.";
     $("app").hidden = false;
     renderCardMode();
+    const restored = restoreDraft();   // yarım kalan fatura (varsa) geri yüklenir
     renderAll();
+    if (restored && state.step === 4) loadPreview();
     loadRecent();
     refreshRecurringBadge();   // zamanı gelen periyodik fatura sayısı (üst çubuk rozeti + ana sayfa bandı)
     route();
   }
+
+  // ---------- devam eden fatura taslağı (tarayıcıda, şirket başına) ----------
+  // Cari ekle / Stok ekle'ye gidip dönünce, sayfa yenilenince ya da şirket değiştirip geri gelinince fatura kaldığı yerden devam eder.
+  // sessionStorage: yalnızca bu sekmede (sekme kapanınca silinir; paylaşılan bilgisayarda kalmaz) ve sunucuya gitmez.
+  const DRAFT_PREFIX = "kf-draft:", DRAFT_MAX_AGE_MS = 12 * 3600 * 1000;
+  const draftKey = () => DRAFT_PREFIX + (companyCode || "default");
+  const hasDraftContent = () => !!(state.customer || state.lines.length || (state.note && state.note.trim()));
+  let draftTimer = null;
+
+  function draftSnapshot() {
+    return {
+      v: 1, at: Date.now(), clientId: state.clientId, step: state.step, customer: state.customer,
+      lines: state.lines.map((l) => ({ stock: l.stock, description: l.description, quantity: l.quantity, price: l.price, includesVat: l.includesVat, vatRate: l.vatRate })),
+      date: state.date, note: state.note, closed: state.closed, priceCurrency: state.priceCurrency, docCurrency: state.docCurrency,
+      rate: state.rate, sendToEdm: state.sendToEdm, recurring: state.recurring,
+    };
+  }
+
+  function saveDraft() {
+    try {
+      if (!state.me || state.submitted || !hasDraftContent()) { sessionStorage.removeItem(draftKey()); return; }
+      sessionStorage.setItem(draftKey(), JSON.stringify(draftSnapshot()));
+    } catch { /* gizli pencere / depolama dolu: taslak yalnızca bellekte kalır */ }
+  }
+  function saveDraftSoon() { clearTimeout(draftTimer); draftTimer = setTimeout(saveDraft, 300); }
+  function clearDraft() { clearTimeout(draftTimer); try { sessionStorage.removeItem(draftKey()); } catch { /* yoksay */ } }
+
+  /** Kayıtlı taslak varsa sihirbaza yükler (init'te, alanlar hazırken). Geri yüklendiyse true. */
+  function restoreDraft() {
+    let d = null;
+    try { d = JSON.parse(sessionStorage.getItem(draftKey()) || "null"); } catch { d = null; }
+    if (!d || d.v !== 1 || Date.now() - d.at > DRAFT_MAX_AGE_MS || !Array.isArray(d.lines)) { if (d) clearDraft(); return false; }
+    state.clientId = /^[0-9a-f]{32}$/.test(d.clientId || "") ? d.clientId : newClientId();
+    state.customer = d.customer || null;
+    state.lines = d.lines.map((l) => newLine(l.stock || null, { quantity: l.quantity, price: l.price, includesVat: !!l.includesVat,
+      vatRate: Number(l.vatRate), description: l.description || null }));
+    const today = state.me.today, minDate = $("inv-date").min;
+    state.date = d.date && d.date <= today && (!minDate || d.date >= minDate) ? d.date : today;
+    $("inv-date").value = state.date;
+    state.note = d.note || ""; $("inv-note").value = state.note;
+    state.closed = !!d.closed; $("inv-closed").checked = state.closed;
+    state.priceCurrency = d.priceCurrency === "USD" ? "USD" : "TRY";
+    state.docCurrency = d.docCurrency === "USD" || d.docCurrency === "TRY" ? d.docCurrency : null;
+    state.rate = d.rate > 0 ? d.rate : null;
+    state.sendToEdm = d.sendToEdm !== false;
+    state.recurring = d.recurring && d.recurring.id ? d.recurring : null;
+    state.preview = null; state.submitted = false;
+    state.step = d.step >= 1 && d.step <= 4 ? d.step : 1;
+    if (!state.customer) state.step = 1;
+    if (tracksUsd() || usesUsd()) ensureRate();
+    if (!hasDraftContent()) return false;
+    $("draft-restored").hidden = false;
+    $("draft-restored-text").textContent = "Yarım kalan fatura geri yüklendi: " + (state.customer ? state.customer.name : "cari seçilmedi") +
+      " · " + state.lines.length + " kalem. Kaldığınız adımdan devam edebilirsiniz.";
+    return true;
+  }
+
+  /** Cari ekle / Stok ekle sayfalarının üstünde: devam eden fatura varsa "Faturaya dön". */
+  function renderCardDraftBanners() {
+    for (const kind of ["cc", "sc"]) {
+      const box = clear($(kind + "-draft"));
+      box.hidden = !hasDraftContent() || state.submitted;
+      if (box.hidden) continue;
+      box.append(
+        el("div", {}, el("strong", { text: "Devam eden bir fatura var" }),
+          el("span", { text: (state.customer ? state.customer.name : "cari henüz seçilmedi") + " · " + state.lines.length + " kalem. Kartı ekleyip ya da eklemeden faturaya dönebilirsiniz; girdiğiniz bilgiler korunur." })),
+        el("button", { class: "btn btn-primary btn-sm", type: "button", onclick: returnToInvoice }, icon("arrow-left"), el("span", { text: "Faturaya dön" })));
+    }
+  }
+  function returnToInvoice() { location.hash = ""; }
 
   // ---------- adımlar ----------
   function stepError(step) {
@@ -438,6 +510,7 @@
     $("submit-btn").hidden = state.step !== 4 || state.submitted;
     renderSummary();
     renderOptions();
+    saveDraftSoon();   // devam eden fatura tarayıcıda saklanır (kart ekleme / yenileme sonrası kaldığı yerden devam)
   }
 
   function renderSummary() {
@@ -805,6 +878,8 @@
     $("customer-q").value = ""; $("stock-q").value = "";
     clear($("preview")); clear($("result")); clear($("ai-warnings")); clear($("stock-results")); $("ai-status").textContent = ""; $("step-error").textContent = "";
     $("ai-status").className = "ai-status"; $("doc-chip").hidden = true;
+    $("draft-restored").hidden = true;
+    clearDraft();
     renderAll();
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
@@ -1790,6 +1865,8 @@
         actions.append(el("button", { class: "btn btn-primary", type: "button", onclick: () => useCard(kind, r.code) },
           icon("doc"), el("span", { text: kind === "cc" ? "Bu cariye fatura kes" : "Faturaya ekle" })));
       }
+      if (hasDraftContent() && !state.submitted)   // devam eden fatura varsa kartı kullanmadan da dönülebilir (bilgiler korunur)
+        actions.append(el("button", { class: "btn btn-ghost", type: "button", onclick: returnToInvoice }, icon("arrow-left"), el("span", { text: "Faturaya dön" })));
       actions.append(el("button", { class: "btn btn-ghost", type: "button", onclick: () => resetCard(kind) },
         icon("plus"), el("span", { text: kind === "cc" ? "Yeni cari" : "Yeni stok" })));
       out.append(el("section", { class: "card card-done" },
@@ -1812,7 +1889,13 @@
       const hit = (list || []).find((x) => x.code === code);
       if (!hit) throw new Error("Yeni kart aramada henüz görünmüyor; birazdan tekrar deneyin.");
       if (kind === "cc") pickCustomer(hit);
-      else { state.lines.push(newLine(hit)); state.preview = null; renderAll(); }
+      else {
+        // Yapay zekâ ya da elle eklenmiş ürünü henüz seçilmemiş bir satır varsa yeni kart o satıra yerleşir (adet/fiyat korunur); yoksa yeni satır
+        const open = state.lines.find((l) => !l.stock);
+        if (open) { open.stock = hit; open.candidates = []; open.flags = []; if (hit.vat_rate !== null && hit.vat_rate !== undefined) open.vatRate = Number(hit.vat_rate); }
+        else state.lines.push(newLine(hit));
+        state.preview = null; renderAll();
+      }
       resetCard(kind);
       location.hash = "";
       if (kind === "cc" || state.customer) goto(2);   // stok eklendi ama cari seçilmemişse 1. adımda kalır
@@ -2335,6 +2418,7 @@
     }
     $("nav-customer").classList.toggle("active", view === "customer-card-view");
     $("nav-stock").classList.toggle("active", view === "stock-card-view");
+    if (view === "customer-card-view" || view === "stock-card-view") renderCardDraftBanners();   // devam eden fatura varsa "Faturaya dön"
     if (view === "stock-card-view") scLoadRate();   // $ seçili açılır: TL'den çevirme kuru hazır olsun
     const invoices = view === "invoices-view";
     if (invoices) {
@@ -2348,8 +2432,22 @@
   $("customer-q").addEventListener("input", (e) => searchCustomers(e.target.value));
   $("stock-q").addEventListener("input", (e) => searchStocks(e.target.value));
   $("inv-date").addEventListener("change", (e) => { state.date = e.target.value || null; state.preview = null; renderSteps(); });
-  $("inv-note").addEventListener("input", (e) => { state.note = e.target.value; state.preview = null; });
-  $("inv-closed").addEventListener("change", (e) => { state.closed = e.target.checked; state.preview = null; renderSummary(); });
+  $("inv-note").addEventListener("input", (e) => { state.note = e.target.value; state.preview = null; saveDraftSoon(); });
+  // Logo sayfayı yenilemez (devam eden fatura kaybolmasın); sihirbaza döner
+  document.querySelector(".brand-logo").addEventListener("click", (e) => { e.preventDefault(); if (location.hash) location.hash = ""; else window.scrollTo({ top: 0, behavior: "smooth" }); });
+  // Fatura sırasında kart bulunamazsa: aranan metinle Yeni cari / Yeni stok formunu aç (fatura bilgileri korunur, kartı ekleyince faturaya dönülür)
+  $("add-customer-link").addEventListener("click", () => {
+    const q = $("customer-q").value.trim();
+    if ($("cc-form").hidden) resetCard("cc");
+    prefillCard("#cari-ekle", /^\d{10,11}$/.test(q) ? { "cc-tax": q } : q ? { "cc-name": q } : {});
+  });
+  $("add-stock-link").addEventListener("click", () => {
+    const q = $("stock-q").value.trim();
+    if ($("sc-form").hidden) resetCard("sc");
+    prefillCard("#stok-ekle", q ? { "sc-name": q } : {});
+  });
+  $("draft-discard").addEventListener("click", reset);
+  $("inv-closed").addEventListener("change", (e) => { state.closed = e.target.checked; state.preview = null; renderSummary(); saveDraftSoon(); });
   $("prev-btn").addEventListener("click", () => goto(Math.max(1, state.step - 1)));
   $("next-btn").addEventListener("click", () => goto(Math.min(4, state.step + 1)));
   $("submit-btn").addEventListener("click", submit);

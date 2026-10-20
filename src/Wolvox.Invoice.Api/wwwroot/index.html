@@ -46,7 +46,8 @@
 
   <header class="topbar">
     <div class="topbar-inner">
-      <a class="brand-logo" href="./" aria-label="Kolay Fatura ana sayfa">
+      <!-- "#" (sayfa yenilenmez): devam eden fatura kaybolmasın; yenileme gerekirse taslak tarayıcıda saklıdır -->
+      <a class="brand-logo" href="#" aria-label="Kolay Fatura ana sayfa">
         <img src="img/kolay-fatura-logo.png" alt="Kolay Fatura" width="169" height="40">
       </a>
       <div id="env-badges" class="badges"></div>
@@ -83,6 +84,11 @@
       <button id="new-btn" class="btn btn-primary btn-lg" type="button"><svg class="i"><use href="#i-plus"/></svg><span>Yeni fatura</span></button>
     </div>
     <!-- Periyodik fatura hatırlatması (zamanı gelen plan varsa) ve plandan hazırlanan fatura bilgisi -->
+    <!-- Yarım kalmış fatura tarayıcıdan geri yüklendi (sayfa yenilendi / şirket değişti / başka sayfaya gidildi) -->
+    <div id="draft-restored" class="alert alert-info" hidden>
+      <div id="draft-restored-text"></div>
+      <button id="draft-discard" class="btn btn-ghost btn-sm" type="button">Taslağı sil</button>
+    </div>
     <a id="recurring-banner" class="alert alert-warn recurring-banner" href="#periyodik" hidden><div id="recurring-banner-text"></div></a>
     <div id="recurring-active" class="alert alert-info" hidden>
       <div id="recurring-active-text"></div>
@@ -171,6 +177,7 @@
           <div id="customer-search-box">
             <input id="customer-q" type="search" placeholder="Cari ara…" autocomplete="off" aria-label="Cari ara">
             <div id="customer-results" class="results"></div>
+            <button id="add-customer-link" class="btn-link add-card-link" type="button">Listede yok mu? Yeni cari ekle (fatura kaldığı yerden devam eder)</button>
           </div>
         </section>
 
@@ -187,6 +194,7 @@
           <div class="add-line">
             <input id="stock-q" type="search" placeholder="Ürün ekle: ad, stok kodu ya da barkod" autocomplete="off" aria-label="Ürün ara">
             <div id="stock-results" class="results"></div>
+            <button id="add-stock-link" class="btn-link add-card-link" type="button">Listede yok mu? Yeni stok kartı ekle (fatura kaldığı yerden devam eder)</button>
           </div>
         </section>
 
@@ -569,6 +577,7 @@
         <p>WOLVOX'ta yeni cari kartı açın; cari kodunu WOLVOX verir.</p>
       </div>
     </div>
+    <div id="cc-draft" class="alert alert-info draft-return" hidden></div>
     <div class="card-mode" id="cc-mode"></div>
     <form id="cc-form" class="card card-form" novalidate autocomplete="off">
       <div class="card-head">
@@ -625,6 +634,7 @@
         <p>WOLVOX'ta yeni stok kartı açın; stok kodunu WOLVOX verir.</p>
       </div>
     </div>
+    <div id="sc-draft" class="alert alert-info draft-return" hidden></div>
     <div class="card-mode" id="sc-mode"></div>
     <form id="sc-form" class="card card-form" novalidate autocomplete="off">
       <div class="card-head">
