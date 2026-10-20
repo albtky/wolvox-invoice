@@ -465,6 +465,8 @@ public sealed class IncomingPurchaseService(
                 // WOLVOX'ta tedarikçi cari yoksa "Cari ekle" formunu doldurmak için (cari kartı alan uzunluklarına kırpılır)
                 SupplierTaxOffice = Clip(inv.Supplier?.TaxOffice, 250), SupplierAddress = Clip(inv.Supplier?.Address, 250),
                 SupplierCity = Clip(inv.Supplier?.City, 25), SupplierDistrict = Clip(inv.Supplier?.District, 25),
+                SupplierPhone = Wolvox.Invoice.Core.Cards.CardValidator.PhoneOrNull(inv.Supplier?.Phone),      // biçimi geçersizse boş (form geçersiz kalmasın)
+                SupplierEmail = Wolvox.Invoice.Core.Cards.CardValidator.EmailOrNull(inv.Supplier?.Email),
                 Totals = new { Net = inv.TaxExclusive, Vat = inv.VatTotal, Total = inv.Payable },
             },
             Supplier = new

@@ -15,7 +15,7 @@ public sealed record IncomingInvoice(
 /// Satıcının e-faturadaki iletişim/vergi bilgileri (WOLVOX'ta cari yoksa "Cari ekle" formunu doldurmak için; yalnızca okuma).
 /// Adres: mahalle + cadde + bina adı + "No: bina no" + "Kapı: oda". İl = CityName, ilçe = CitySubdivisionName.
 /// </summary>
-public sealed record IncomingSupplier(string? TaxOffice, string? Address, string? City, string? District);
+public sealed record IncomingSupplier(string? TaxOffice, string? Address, string? City, string? District, string? Phone = null, string? Email = null);
 
 /// <summary>Gelen e-fatura satırı. Fiyat ve tutarlar belge para biriminde, KDV hariç.</summary>
 public sealed record IncomingLine(
@@ -72,7 +72,8 @@ public static class IncomingInvoiceParser
         var supplier = new IncomingSupplier(
             Txt(party?.Element(Cac + "PartyTaxScheme")?.Element(Cac + "TaxScheme")?.Element(Cbc + "Name")),
             string.Join(' ', addressParts) is { Length: > 0 } adr ? adr : null,
-            A("CityName"), A("CitySubdivisionName"));
+            A("CityName"), A("CitySubdivisionName"),
+            Txt(party?.Element(Cac + "Contact")?.Element(Cbc + "Telephone")), Txt(party?.Element(Cac + "Contact")?.Element(Cbc + "ElectronicMail")));
 
         if (root.Elements(Cac + "WithholdingTaxTotal").Any()) unsupported.Add("Tevkifatlı fatura (doğrulanmadı).");
         if (root.Elements(Cac + "AllowanceCharge").Any(a => Dec(a.Element(Cbc + "Amount")) != 0)) unsupported.Add("Fatura altı iskonto/masraf (doğrulanmadı).");

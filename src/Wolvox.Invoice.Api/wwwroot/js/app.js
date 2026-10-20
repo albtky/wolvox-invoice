@@ -1332,15 +1332,16 @@
       supBox = el("div", { class: "gp-box gp-box-warn" }, el("small", { text: "WOLVOX tedarikçi carisi" }),
         el("strong", { class: "error-text", text: "Bu VKN/TCKN ile cari yok" }),
         el("button", { class: "btn-link", type: "button", text: "Cari ekle ile aç (e-faturadaki bilgilerle)",
-          title: "Ünvan, vergi no, vergi dairesi, adres, il ve ilçe e-faturadan forma yazılır; kontrol edip kaydedin",
+          title: "Ünvan, vergi no, vergi dairesi, adres, il, ilçe, telefon ve e-posta e-faturadan forma yazılır; kontrol edip kaydedin",
           onclick: () => prefillCard("#cari-ekle", {
             "cc-name": (inv.supplier_name || "").slice(0, 250), "cc-tax": inv.supplier_tax_id, "cc-office": inv.supplier_tax_office,
             "cc-address": inv.supplier_address, "cc-city": inv.supplier_city, "cc-district": inv.supplier_district,
+            "cc-phone": inv.supplier_phone, "cc-email": inv.supplier_email,
           }, () => {
             // Gelen e-faturanın göndereni GİB e-Fatura mükellefidir (TİCARİ/TEMEL/KAMU profil): cari de e-Fatura açılsın
             if (["TICARIFATURA", "TEMELFATURA", "KAMU"].includes(inv.profile)) { segSet("cc-einv", "e-Fatura"); cardChanged("cc"); }
           }) }),
-        el("small", { class: "muted", text: "Satıcının ünvanı, vergi dairesi, adresi, ili ve ilçesi e-faturadan alınır; kaydetmeden önce kontrol edin." }));
+        el("small", { class: "muted", text: "Satıcının ünvanı, vergi dairesi, adresi, ili, ilçesi, telefonu ve e-postası e-faturadan alınır; kaydetmeden önce kontrol edin." }));
     }
     const dollarSupplier = !!(sup.selected && sup.selected.currency === "$");
     let rateBoxEl = null;
