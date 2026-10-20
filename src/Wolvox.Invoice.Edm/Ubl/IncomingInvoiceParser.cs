@@ -62,10 +62,18 @@ public static class IncomingInvoiceParser
             if (s is "VKN" or "TCKN") { taxId = Txt(id); scheme = s; break; }
         }
         var person = party?.Element(Cac + "Person");
-        var name = Txt(party?.Element(Cac + "PartyName")?.Element(Cbc + "Name"))
-                   ?? (person is null ? null : string.Join(' ', new[] { Txt(person.Element(Cbc + "FirstName")), Txt(person.Element(Cbc + "FamilyName")) }.Where(x => x is not null)));
+        var personName = person is null ? null
+            : string.Join(' ', new[] { Txt(person.Element(Cbc + "FirstName")), Txt(person.Element(Cbc + "FamilyName")) }.Where(x => x is not null)) is { Length: > 0 } pn ? pn : null;
+        var name = Txt(party?.Element(Cac + "PartyName")?.Element(Cbc + "Name")) ?? personName
+                   ?? Txt(party?.Element(Cac + "PartyLegalEntity")?.Element(Cbc + "RegistrationName"));   // ünvan PartyName'de yoksa tescil unvanı
 
-        var addr = party?.Element(Cac + "PostalAddress");
+        // Bilgi çoğu faturada Party altında; bazılarında imzalayan taraf (Signature/SignatoryParty, aynı VKN/TCKN) ya da tescil adresi (PartyLegalEntity) altında
+        var signatory = root.Elements(Cac + "Signature").Select(s => s.Element(Cac + "SignatoryParty"))
+            .FirstOrDefault(sp => sp is not null && taxId is not null
+                && sp.Elements(Cac + "PartyIdentification").Any(pi => Txt(pi.Element(Cbc + "ID")) == taxId));
+        bool HasAddress(XElement? a) => a is not null && new[] { "StreetName", "CityName", "CitySubdivisionName", "District" }.Any(n => Txt(a.Element(Cbc + n)) is not null);
+        var addr = new[] { party?.Element(Cac + "PostalAddress"), party?.Element(Cac + "PartyLegalEntity")?.Element(Cac + "RegistrationAddress"),
+            signatory?.Element(Cac + "PostalAddress") }.FirstOrDefault(HasAddress);
         string? A(string n) => Txt(addr?.Element(Cbc + n));
         var addressParts = new[] { A("District"), A("StreetName"), A("BuildingName"),
             A("BuildingNumber") is { } bn ? "No: " + bn : null, A("Room") is { } rm ? "Kapı: " + rm : null }.Where(x => x is not null);
@@ -73,7 +81,8 @@ public static class IncomingInvoiceParser
             Txt(party?.Element(Cac + "PartyTaxScheme")?.Element(Cac + "TaxScheme")?.Element(Cbc + "Name")),
             string.Join(' ', addressParts) is { Length: > 0 } adr ? adr : null,
             A("CityName"), A("CitySubdivisionName"),
-            Txt(party?.Element(Cac + "Contact")?.Element(Cbc + "Telephone")), Txt(party?.Element(Cac + "Contact")?.Element(Cbc + "ElectronicMail")));
+            Txt(party?.Element(Cac + "Contact")?.Element(Cbc + "Telephone")) ?? Txt(signatory?.Element(Cac + "Contact")?.Element(Cbc + "Telephone")),
+            Txt(party?.Element(Cac + "Contact")?.Element(Cbc + "ElectronicMail")) ?? Txt(signatory?.Element(Cac + "Contact")?.Element(Cbc + "ElectronicMail")));
 
         if (root.Elements(Cac + "WithholdingTaxTotal").Any()) unsupported.Add("Tevkifatlı fatura (doğrulanmadı).");
         if (root.Elements(Cac + "AllowanceCharge").Any(a => Dec(a.Element(Cbc + "Amount")) != 0)) unsupported.Add("Fatura altı iskonto/masraf (doğrulanmadı).");

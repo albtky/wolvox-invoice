@@ -42,12 +42,66 @@ public class IncomingSupplierTests
         Assert.Equal("Muhasebe@Ornek.com.tr", s.Email);           // ham değer; forma giderken küçük harfe çevrilir
     }
 
+    [Fact]
+    public void SaticiBilgileri_PartyAltindaYoksaImzalayanTarafVeTescilAdresindenAlinir()
+    {
+        var xml = Encoding.UTF8.GetBytes("""
+            <Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
+                     xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+                     xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
+              <cbc:ProfileID>TICARIFATURA</cbc:ProfileID><cbc:InvoiceTypeCode>SATIS</cbc:InvoiceTypeCode><cbc:DocumentCurrencyCode>TRY</cbc:DocumentCurrencyCode>
+              <cac:Signature>
+                <cac:SignatoryParty>
+                  <cac:PartyIdentification><cbc:ID schemeID="VKN">1234567890</cbc:ID></cac:PartyIdentification>
+                  <cac:PostalAddress><cbc:StreetName>İmza Sk.</cbc:StreetName><cbc:CitySubdivisionName>Gebze</cbc:CitySubdivisionName><cbc:CityName>Kocaeli</cbc:CityName></cac:PostalAddress>
+                  <cac:Contact><cbc:Telephone>02623334455</cbc:Telephone><cbc:ElectronicMail>imza@ornek.com</cbc:ElectronicMail></cac:Contact>
+                </cac:SignatoryParty>
+              </cac:Signature>
+              <cac:AccountingSupplierParty><cac:Party>
+                <cac:PartyIdentification><cbc:ID schemeID="VKN">1234567890</cbc:ID></cac:PartyIdentification>
+                <cac:PartyLegalEntity><cbc:RegistrationName>TESCİL ÜNVANI A.Ş.</cbc:RegistrationName></cac:PartyLegalEntity>
+              </cac:Party></cac:AccountingSupplierParty>
+            </Invoice>
+            """);
+        var inv = IncomingInvoiceParser.Parse(xml);
+        Assert.Equal("TESCİL ÜNVANI A.Ş.", inv.SupplierName);                 // PartyName yok → tescil ünvanı
+        Assert.Equal("İmza Sk.", inv.Supplier!.Address);                       // Party adresi yok → imzalayan taraf (aynı VKN)
+        Assert.Equal("Kocaeli", inv.Supplier.City);
+        Assert.Equal("Gebze", inv.Supplier.District);
+        Assert.Equal("02623334455", inv.Supplier.Phone);
+        Assert.Equal("imza@ornek.com", inv.Supplier.Email);
+    }
+
+    [Fact]
+    public void SaticiBilgileri_BaskaFirmaninImzalayanTarafiKullanilmaz()
+    {
+        var xml = Encoding.UTF8.GetBytes("""
+            <Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
+                     xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+                     xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
+              <cbc:InvoiceTypeCode>SATIS</cbc:InvoiceTypeCode><cbc:DocumentCurrencyCode>TRY</cbc:DocumentCurrencyCode>
+              <cac:Signature><cac:SignatoryParty>
+                <cac:PartyIdentification><cbc:ID schemeID="VKN">9999999999</cbc:ID></cac:PartyIdentification>
+                <cac:Contact><cbc:Telephone>02621112233</cbc:Telephone></cac:Contact>
+              </cac:SignatoryParty></cac:Signature>
+              <cac:AccountingSupplierParty><cac:Party>
+                <cac:PartyIdentification><cbc:ID schemeID="VKN">1234567890</cbc:ID></cac:PartyIdentification>
+                <cac:PartyName><cbc:Name>SATICI A.Ş.</cbc:Name></cac:PartyName>
+              </cac:Party></cac:AccountingSupplierParty>
+            </Invoice>
+            """);
+        var s = IncomingInvoiceParser.Parse(xml).Supplier!;
+        Assert.Null(s.Phone);                                                  // imzalayan başka VKN: satıcının bilgisi değil
+    }
+
     [Theory]
     [InlineData("2623333333", "02623333333")]
     [InlineData("0262 333 33 33", "02623333333")]
     [InlineData("+90 532 123 45 67", "05321234567")]
     [InlineData("905321234567", "05321234567")]
-    [InlineData("333 33 33", null)]                  // alan kodu yok: 10 haneden az → forma yazılmaz
+    [InlineData("333 33 33", "3333333")]             // alan kodu eksik (7-9 hane): yazılır, kullanıcı formda alan kodunu ekler
+    [InlineData("444 12 34", "4441234")]
+    [InlineData("12 34", null)]                      // 7 haneden kısa: anlamlı değil
     [InlineData("", null)]
     [InlineData(null, null)]
     public void TelefonOnerisi_NormallesirGecersizseBos(string? raw, string? expected) =>
@@ -58,7 +112,8 @@ public class IncomingSupplierTests
     [InlineData("  a@b.co ", "a@b.co")]
     [InlineData("gecersiz", null)]
     [InlineData("a@b", null)]
-    [InlineData("iki@adres.com;uc@adres.com", null)]  // birden çok adres: form geçersiz kalmasın
+    [InlineData("iki@adres.com;uc@adres.com", "iki@adres.com")]   // birden çok adres: ilk geçerli olan
+    [InlineData("gecersiz; Ikinci@Adres.com", "ikinci@adres.com")]
     [InlineData("cok.uzun.bir.eposta.adresi.cari.alanini.asiyor.cunku.altmis@ornek.com.tr", null)]   // E_MAIL 60 karakter
     [InlineData(null, null)]
     public void EpostaOnerisi_KucukHarfGecersizseBos(string? raw, string? expected) =>

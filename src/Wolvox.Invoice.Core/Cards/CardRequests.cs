@@ -83,13 +83,20 @@ public static partial class CardValidator
         return d.Length == 0 ? null : d;
     }
 
-    /// <summary>Cari formuna önerilecek telefon: normalleştirilir (+90/baştaki 0 atılır), 10-20 hane değilse null; ekranda "0" + 10 hane.</summary>
+    /// <summary>
+    /// Cari formuna önerilecek telefon: normalleştirilir (+90/baştaki 0 atılır); ekranda "0" + 10 hane. 7-9 haneli (alan kodu eksik) numara da yazılır:
+    /// kullanıcı formda alan kodunu ekler (form 10 hane ister). 7 haneden kısa ya da 20'den uzunsa null.
+    /// </summary>
     public static string? PhoneOrNull(string? raw) =>
-        Phone(raw) is { Length: >= 10 and <= PhoneMax } p ? (p.Length == 10 ? "0" + p : p) : null;
+        Phone(raw) is { Length: >= 7 and <= PhoneMax } p ? (p.Length == 10 ? "0" + p : p) : null;
 
-    /// <summary>Cari formuna önerilecek e-posta: küçük harf, en fazla 60 karakter ve biçimi geçerliyse; değilse null (form geçersiz kalmasın).</summary>
+    /// <summary>
+    /// Cari formuna önerilecek e-posta: küçük harf, en fazla 60 karakter ve biçimi geçerli olmalı. Birden çok adres varsa (; , ya da boşlukla)
+    /// ilk geçerli olan alınır; yoksa null (form geçersiz kalmasın).
+    /// </summary>
     public static string? EmailOrNull(string? raw) =>
-        Clean(raw).ToLowerInvariant() is { Length: > 0 } e && e.Length <= EmailMax && EmailPattern().IsMatch(e) ? e : null;
+        Clean(raw).ToLowerInvariant().Split(new[] { ';', ',', ' ' }, StringSplitOptions.RemoveEmptyEntries)
+            .FirstOrDefault(e => e.Length <= EmailMax && EmailPattern().IsMatch(e));
 
     public static (NormalizedCustomerCard? Card, List<string> Errors) Customer(CustomerCardRequest r)
     {
