@@ -310,6 +310,8 @@ public sealed class IncomingPurchaseService(
         else
         {
             e.SupplierCandidates = await directory.CustomersByTaxIdAsync(inv.SupplierTaxId, ct);
+            // Cari yoksa "Cari ekle" formu e-faturadan dolacak: UBL'de boş kalan alanlar EDM'nin HTML (PDF) görünümünden tamamlanır
+            if (e.SupplierCandidates.Count == 0) { inv = await SupplementSupplierAsync(uuid, inv, ct); e.Invoice = inv; }
             e.Supplier = !string.IsNullOrWhiteSpace(d.CustomerCode) ? e.SupplierCandidates.FirstOrDefault(c => c.Code == d.CustomerCode.Trim())
                 : e.SupplierCandidates.Count == 1 ? e.SupplierCandidates[0] : null;
             if (e.SupplierCandidates.Count == 0)
@@ -528,6 +530,50 @@ public sealed class IncomingPurchaseService(
     }
 
     /// <summary>EDM içeriği doğrudan XML ya da içinde XML olan ZIP olabilir.</summary>
+    // HTML tamamlaması bir fatura için en çok bir kez denenir (önbellek süresince); EDM'ye boşuna oturum açılmasın
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, bool> HtmlTried = new();
+
+    /// <summary>
+    /// UBL'den okunamayan satıcı alanlarını (vergi dairesi, adres, il, ilçe, telefon, e-posta) EDM'nin HTML görünümünden (PDF ile aynı şablon)
+    /// tamamlar. Yalnızca cari yokken ve eksik alan varken çağrılır; UBL'deki dolu değer asla ezilmez. Hata olursa UBL'dekiyle devam edilir.
+    /// </summary>
+    private async Task<IncomingInvoice> SupplementSupplierAsync(Guid uuid, IncomingInvoice inv, CancellationToken ct)
+    {
+        if (!IncomingHtmlSupplierParser.HasGaps(inv.Supplier) || !HtmlTried.TryAdd(uuid, true)) return inv;
+        if (HtmlTried.Count > 200) HtmlTried.Clear();
+        try
+        {
+            var o = Wolvox.Invoice.Edm.EdmOptions.FromEnv(env);
+            await using var edm = await Wolvox.Invoice.Edm.EdmReadClient.LoginAsync(o);
+            var doc = (await edm.GetIncomingInvoiceAsync(null, uuid.ToString().ToUpperInvariant(), Wolvox.Invoice.Edm.Generated.INVOICE_CONTENT_TYPE.HTML)).FirstOrDefault();
+            if (ExtractHtml(doc?.CONTENT?.Value) is not { } html) return inv;
+            var merged = IncomingHtmlSupplierParser.Fill(inv.Supplier, IncomingHtmlSupplierParser.Parse(html));
+            var result = inv with { Supplier = merged };
+            if (Cache.ContainsKey(uuid)) Cache[uuid] = (DateTime.UtcNow, result);   // sonraki açılışta yeniden sorulmasın
+            return result;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log.LogWarning("Gelen fatura HTML görünümünden satıcı bilgisi tamamlanamadı zincir: {Chain}", ErrorText.Chain(ex));
+            return inv;
+        }
+    }
+
+    /// <summary>GetInvoice HTML içeriği: düz HTML ya da ZIP içindeki ilk .html/.htm; UTF-8.</summary>
+    public static string? ExtractHtml(byte[]? content)
+    {
+        if (content is not { Length: > 4 }) return null;
+        if (content[0] == (byte)'P' && content[1] == (byte)'K')
+        {
+            using var zip = new System.IO.Compression.ZipArchive(new MemoryStream(content));
+            var entry = zip.Entries.FirstOrDefault(e => e.FullName.EndsWith(".html", StringComparison.OrdinalIgnoreCase) || e.FullName.EndsWith(".htm", StringComparison.OrdinalIgnoreCase));
+            if (entry is null) return null;
+            using var s = new StreamReader(entry.Open(), System.Text.Encoding.UTF8);
+            return s.ReadToEnd();
+        }
+        return System.Text.Encoding.UTF8.GetString(content);
+    }
+
     public static byte[]? ExtractXml(byte[]? content)
     {
         if (content is not { Length: > 4 }) return null;

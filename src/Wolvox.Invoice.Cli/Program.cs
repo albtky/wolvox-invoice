@@ -274,17 +274,20 @@ try
             }
         case "edm-incoming-get":
             // Gelen faturanın UBL'i (ya da --pdf) → docs/diff/edm/in/ (gerçek veri, git dışı). Okundu bilgisi değişmez.
-            if (args.Length < 2) { Console.Error.WriteLine("edm-incoming-get <UUID> [--pdf]"); return 2; }
+            if (args.Length < 2) { Console.Error.WriteLine("edm-incoming-get <UUID> [--pdf | --html]"); return 2; }
             {
                 var o = Wolvox.Invoice.Edm.EdmOptions.FromEnv(env);
                 var pdf = args.Contains("--pdf");
+                var html = args.Contains("--html");   // EDM'nin XSLT görünümü (PDF'in kaynağı): metin olarak okunabilir
                 await using var edm = await Wolvox.Invoice.Edm.EdmReadClient.LoginAsync(o);
                 var inv = (await edm.GetIncomingInvoiceAsync(null, args[1],
-                    pdf ? Wolvox.Invoice.Edm.Generated.INVOICE_CONTENT_TYPE.PDF : Wolvox.Invoice.Edm.Generated.INVOICE_CONTENT_TYPE.XML)).FirstOrDefault();
+                    pdf ? Wolvox.Invoice.Edm.Generated.INVOICE_CONTENT_TYPE.PDF
+                    : html ? Wolvox.Invoice.Edm.Generated.INVOICE_CONTENT_TYPE.HTML
+                    : Wolvox.Invoice.Edm.Generated.INVOICE_CONTENT_TYPE.XML)).FirstOrDefault();
                 if (inv?.CONTENT?.Value is not { Length: > 0 } content) { Console.Error.WriteLine("Fatura ya da içerik bulunamadı."); return 1; }
                 var dir = Path.Combine(CliRoot.Dir, "docs", "diff", "edm", "in");
                 Directory.CreateDirectory(dir);
-                var path = Path.Combine(dir, $"{inv.ID ?? args[1]}{(pdf ? ".pdf" : ".xml")}");
+                var path = Path.Combine(dir, $"{inv.ID ?? args[1]}{(pdf ? ".pdf" : html ? ".html" : ".xml")}");
                 await File.WriteAllBytesAsync(path, content);
                 Console.WriteLine($"Yazıldı: {path} ({content.Length} bayt)");
                 return 0;

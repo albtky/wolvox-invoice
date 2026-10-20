@@ -75,12 +75,14 @@ public static class IncomingInvoiceParser
         var addr = new[] { party?.Element(Cac + "PostalAddress"), party?.Element(Cac + "PartyLegalEntity")?.Element(Cac + "RegistrationAddress"),
             signatory?.Element(Cac + "PostalAddress") }.FirstOrDefault(HasAddress);
         string? A(string n) => Txt(addr?.Element(Cbc + n));
-        var addressParts = new[] { A("District"), A("StreetName"), A("BuildingName"),
+        // CitySubdivisionName bazı gönderenlerde "MAHALLE / İLÇE", CityName "İLÇE/ İL" gelir: mahalle adrese, ilçe ilçeye
+        var (mahalle, district, cityName) = SupplierAddress.Split(A("CitySubdivisionName"), A("CityName"));
+        var addressParts = new[] { mahalle, A("District") == mahalle ? null : A("District"), A("StreetName"), A("BuildingName"),
             A("BuildingNumber") is { } bn ? "No: " + bn : null, A("Room") is { } rm ? "Kapı: " + rm : null }.Where(x => x is not null);
         var supplier = new IncomingSupplier(
             Txt(party?.Element(Cac + "PartyTaxScheme")?.Element(Cac + "TaxScheme")?.Element(Cbc + "Name")),
             string.Join(' ', addressParts) is { Length: > 0 } adr ? adr : null,
-            A("CityName"), A("CitySubdivisionName"),
+            cityName, district,
             Txt(party?.Element(Cac + "Contact")?.Element(Cbc + "Telephone")) ?? Txt(signatory?.Element(Cac + "Contact")?.Element(Cbc + "Telephone")),
             Txt(party?.Element(Cac + "Contact")?.Element(Cbc + "ElectronicMail")) ?? Txt(signatory?.Element(Cac + "Contact")?.Element(Cbc + "ElectronicMail")));
 
