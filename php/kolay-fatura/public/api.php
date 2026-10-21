@@ -220,8 +220,11 @@ $gateway = new Gateway($config, $company === '' ? null : $company);
 
 // Ayarlar sayfası (hesabım, posta sunucusu, kullanıcılar): PHP'ye özgü; yalnızca mali müşavir ayarı (/settings/accountant) şirket başına geçide aktarılır
 if ($route === '/settings' || str_starts_with($route, '/settings/')) {
-    Admin::handle($method, $route, $user, $config, $users, $ip, 'body', 'limit',
-        static fn(string $m, string $path, ?string $raw): never => forward($gateway, $m, $path, $username, $ip, null, $raw));
+    // Sade işlev (arrow fn + never dönüş tipi PHP sürümüne göre derleme hatası verebilir; hosting sürümü bilinmiyor)
+    $accountantForward = static function (string $m, string $path, ?string $raw) use ($gateway, $username, $ip) {
+        forward($gateway, $m, $path, $username, $ip, null, $raw);
+    };
+    Admin::handle($method, $route, $user, $config, $users, $ip, 'body', 'limit', $accountantForward);
 }
 
 /** Geçide aktar; geçidin 401/403'ü (anahtar/IP yapılandırması) tarayıcıya oturum hatası gibi görünmesin. */
