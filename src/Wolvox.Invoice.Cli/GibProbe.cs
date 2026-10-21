@@ -102,7 +102,12 @@ internal static class GibProbe
                     if (rows is null) continue;
                     Console.WriteLine($"    Satır sayısı: {rows.Value.GetArrayLength()}");
                     if (rows.Value.GetArrayLength() > 0)
+                    {
                         Console.WriteLine("    İlk satırın alanları (ad:tip:dolu mu — değerler yazılmaz): " + FieldSummary(rows.Value[0]));
+                        // Satır belge değil, GİB'in mesaj kaydıysa ("error" alanı) metnini göster (teşhis; 6+ haneli sayılar maskelenir)
+                        if (rows.Value[0].ValueKind == JsonValueKind.Object && rows.Value[0].TryGetProperty("error", out var msg) && msg.ValueKind == JsonValueKind.String)
+                            Console.WriteLine("    GİB mesajı: " + Mask(msg.GetString() ?? ""));
+                    }
                     found = true;
                     break;
                 }
