@@ -792,6 +792,19 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
 .st-row-msg:empty { display: none; }
 .st-user-form { border-top: 1px solid var(--border); padding-top: 1rem; }
 .st-user-form h3 { margin-bottom: .8rem; }
+/* Authenticator kurulumu: QR her temada siyah-beyaz (okunabilirlik) */
+.st-totp { border-top: 1px solid var(--border); margin-top: 1rem; padding-top: 1rem; }
+.st-totp h3 { margin-bottom: .5rem; }
+.st-totp-body { display: flex; flex-direction: column; gap: .8rem; }
+.st-totp-msg:empty { display: none; }
+.st-totp .st-pw-row { flex-wrap: wrap; }
+.st-totp .st-pw-row input { flex: 1 1 9rem; min-width: 8rem; }
+.st-totp-steps { margin: 0; padding-left: 1.2rem; display: flex; flex-direction: column; gap: .25rem; }
+.qr-box { display: flex; gap: 1.2rem; align-items: center; flex-wrap: wrap; }
+.qr-frame { width: 220px; max-width: 100%; border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; background: #fff; line-height: 0; }
+.qr-svg { display: block; width: 100%; height: auto; }
+.qr-key { display: flex; flex-direction: column; gap: .3rem; min-width: 0; }
+.qr-key code { font-size: 1rem; letter-spacing: .06em; overflow-wrap: anywhere; user-select: all; }
 @media (max-width: 900px) {
   .st-user { grid-template-columns: minmax(0, 1fr); }
   .st-user-actions { justify-content: flex-start; }

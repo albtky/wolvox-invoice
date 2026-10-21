@@ -26,6 +26,10 @@ final class Admin
         if ($method !== 'POST') {
             Http::error('NOT_FOUND', 'Bulunamadı.', 404);
         }
+        // Authenticator kurulumu: herkes yalnızca KENDİ hesabı için (yönetici yetkisi gerekmez)
+        if ($route === '/settings/totp/start' || $route === '/settings/totp/confirm') {
+            self::totp($route, $user, $config, $users, $ip, $body, $limit);
+        }
         if (!$isAdmin) {
             Http::error('FORBIDDEN', 'Bu işlem için yönetici yetkisi gerekir.', 403);
         }
@@ -52,6 +56,59 @@ final class Admin
             self::updateUser((int)$m[1], $b, $user, $config, $users, $ip);
         }
         Http::error('NOT_FOUND', 'Bulunamadı.', 404);
+    }
+
+    /** Authenticator'ın geçici kurulum anahtarının oturumda tutulma süresi ve izin verilen yanlış kod sayısı. */
+    public const TOTP_PENDING_SECONDS = 600;
+    public const TOTP_PENDING_TRIES = 5;
+
+    /**
+     * Kendi hesabına Authenticator ekleme (ya da yeniden tanıtma), iki adım:
+     *  1) start: şifre yeniden doğrulanır, sunucu yeni anahtar üretir ve OTURUMDA bekletir (henüz hesaba yazılmaz) → anahtar + otpauth adresi (QR için).
+     *  2) confirm: kullanıcı telefondaki 6 haneli kodu girer; doğruysa anahtar hesaba yazılır (aynı kod girişte yeniden kullanılamaz). Yanlış kodlar sınırlıdır.
+     * Anahtarı istemci seçemez; yarım kalan kurulum eski Authenticator'ı bozmaz.
+     */
+    private static function totp(string $route, array $user, Config $config, UserStore $users, string $ip, callable $body, callable $limit): never
+    {
+        $name = (string)$user['username'];
+        $limit('totp:' . strtolower($name), 30, 3600);
+        [$b] = $body();
+        if ($route === '/settings/totp/start') {
+            $pw = $b['current_password'] ?? null;
+            if (!is_string($pw) || $pw === '' || !$users->confirmPassword((int)$user['id'], $pw)) {
+                $users->audit($name, 'totp_enroll', 'BAD_PASSWORD', null, $ip);
+                Http::error('BAD_PASSWORD', 'Şifreniz hatalı.', 403);
+            }
+            $secret = Totp::newSecret();
+            $_SESSION['totp_pending'] = ['secret' => $secret, 'user' => (int)$user['id'], 'at' => time(), 'tries' => 0];
+            $users->audit($name, 'totp_enroll', 'STARTED', null, $ip);
+            Http::json(['secret' => $secret, 'uri' => Totp::provisioningUri($config->totpIssuer, $name, $secret),
+                'issuer' => $config->totpIssuer, 'account' => $name, 'expires_in' => self::TOTP_PENDING_SECONDS]);
+        }
+        $pending = $_SESSION['totp_pending'] ?? null;
+        if (!is_array($pending) || (int)($pending['user'] ?? 0) !== (int)$user['id'] || time() - (int)($pending['at'] ?? 0) > self::TOTP_PENDING_SECONDS) {
+            unset($_SESSION['totp_pending']);
+            Http::json(['error_code' => 'TOTP_EXPIRED', 'errors' => ['Kurulum süresi doldu ya da başlatılmadı; QR kodunu yeniden oluşturun.']], 400);
+        }
+        if ((int)($pending['tries'] ?? 0) >= self::TOTP_PENDING_TRIES) {
+            unset($_SESSION['totp_pending']);
+            $users->audit($name, 'totp_enroll', 'TOO_MANY_TRIES', null, $ip);
+            Http::json(['error_code' => 'TOTP_EXPIRED', 'errors' => ['Çok fazla yanlış kod girildi; QR kodunu yeniden oluşturun.']], 400);
+        }
+        $code = is_string($b['code'] ?? null) ? $b['code'] : null;
+        $step = Totp::verify((string)$pending['secret'], $code, time(), 0);
+        if ($step === null) {
+            $_SESSION['totp_pending']['tries'] = (int)$pending['tries'] + 1;
+            $users->audit($name, 'totp_enroll', 'BAD_CODE', null, $ip);
+            Http::json(['error_code' => 'BAD_CODE', 'errors' => ['Kod hatalı. Telefondaki uygulamada bu hesabın güncel 6 haneli kodunu girin.']], 400);
+        }
+        $users->setTotp($name, (string)$pending['secret'], $step);   // güvenlik damgası yenilenir: diğer oturumlar kapanır
+        if (($fresh = $users->findById((int)$user['id'])) !== null) {
+            $_SESSION['stamp'] = $fresh['security_stamp'];                // bu oturum açık kalır
+        }
+        unset($_SESSION['totp_pending']);
+        $users->audit($name, 'totp_enroll', 'OK', null, $ip);
+        Http::json(['enabled' => true]);
     }
 
     /** @return array<string, mixed> */

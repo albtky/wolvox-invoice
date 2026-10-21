@@ -99,6 +99,18 @@ check('Kilit 15 dk sonra açılır', $store->login('muhasebe', 'Uzun-ve-guclu-si
     Totp::code(Totp::base32Decode($totpSecret), Totp::stepAt($now + 901)), true, $reason, $now + 901) !== null);
 $store->setPassword('muhasebe', 'Baska-guclu-sifre-77');
 check('Şifre değişince damga yenilenir', $store->find('muhasebe')['security_stamp'] !== $stampBefore);
+// Ayarlar'dan Authenticator kurulumu (Admin::totp): doğrulayan kodun adımı saklanır → aynı kod girişte yeniden kullanılamaz, sonraki kod geçer
+$enroll = UserStore::openInMemory();
+$enroll->create('yenikullanici', null, 'Uzun-ve-guclu-sifre-42', null, 'yeni@ornek.com');
+$newSecret = Totp::newSecret();
+$enrollStep = Totp::verify($newSecret, Totp::code(Totp::base32Decode($newSecret), Totp::stepAt($now)), $now, 0);
+$enroll->setTotp('yenikullanici', $newSecret, (int)$enrollStep);
+$enrolled = $enroll->find('yenikullanici');
+check('Kurulum: anahtar yazıldı, adım saklandı', $enrolled['totp_secret'] === $newSecret && (int)$enrolled['totp_last_step'] === Totp::stepAt($now));
+check('Kurulum: doğrulayan kod girişte yeniden kullanılamaz',
+    $enroll->login('yenikullanici', 'Uzun-ve-guclu-sifre-42', Totp::code(Totp::base32Decode($newSecret), Totp::stepAt($now)), true, $reason, $now) === null && $reason === 'BAD_CODE');
+check('Kurulum: sonraki kod geçer',
+    $enroll->login('yenikullanici', 'Uzun-ve-guclu-sifre-42', Totp::code(Totp::base32Decode($newSecret), Totp::stepAt($now) + 1), true, $reason, $now + 30) !== null);
 $store->setActive('muhasebe', false);
 check('Pasif kullanıcı giremez', $store->login('muhasebe', 'Baska-guclu-sifre-77', null, false, $reason, $now + 2000) === null && $reason === 'INACTIVE');
 $store->audit('muhasebe', 'login', 'OK', null, '127.0.0.1');

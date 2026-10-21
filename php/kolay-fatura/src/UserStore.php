@@ -244,9 +244,10 @@ final class UserStore
     }
 
     /** İki adımlı doğrulama anahtarını değiştirir (null: kaldırır). */
-    public function setTotp(string $username, ?string $secret): void
+    public function setTotp(string $username, ?string $secret, int $lastStep = 0): void
     {
-        $this->update($username, 'totp_secret = ?, totp_last_step = 0', [$secret]);
+        // $lastStep: kurulumu doğrulayan kodun adımı; aynı kod girişte yeniden kullanılamasın
+        $this->update($username, 'totp_secret = ?, totp_last_step = ?', [$secret, $lastStep]);
     }
 
     public function unlock(string $username): void

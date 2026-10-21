@@ -2266,7 +2266,111 @@
         badge("Authenticator " + (m.totp ? "tanımlı" : "yok"), m.totp ? "badge-ok" : ""),
         badge("WhatsApp " + (m.whatsapp ? "tanımlı" : "yok"), m.whatsapp ? "badge-ok" : ""),
         badge("E-posta: " + (m.email ? me.email : "tanımlı değil"), m.email ? "badge-ok" : "badge-warn")),
-      ...(m.email ? [] : [el("div", { class: "alert alert-warn" }, el("div", {}, "Hesabınızda e-posta adresi yok; e-posta ile giriş kodu alamazsınız. Bir yönetici ekleyebilir."))]));
+      ...(m.email ? [] : [el("div", { class: "alert alert-warn" }, el("div", {}, "Hesabınızda e-posta adresi yok; e-posta ile giriş kodu alamazsınız. Bir yönetici ekleyebilir."))]),
+      totpSection(m.totp));
+  }
+
+  // ----- Authenticator'ı telefona tanıtma: şifre → QR (ve elle girilecek anahtar) → telefondaki kodla doğrulama -----
+  const SVG_NS = "http://www.w3.org/2000/svg";
+
+  /** otpauth adresinden QR kodu (SVG). Kütüphane: js/vendor/qrcode.js (MIT); okunabilirlik için beyaz zemin + 4 modül boşluk. */
+  function qrSvg(text) {
+    const qr = qrcode(0, "M");
+    qr.addData(text, "Byte");
+    qr.make();
+    const n = qr.getModuleCount(), margin = 4, size = n + margin * 2;
+    let path = "";
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (qr.isDark(y, x)) path += "M" + (x + margin) + " " + (y + margin) + "h1v1h-1z";
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 " + size + " " + size);
+    svg.setAttribute("class", "qr-svg");
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", "Authenticator QR kodu");
+    svg.setAttribute("shape-rendering", "crispEdges");
+    const bg = document.createElementNS(SVG_NS, "rect");
+    for (const [k, v] of [["width", size], ["height", size], ["fill", "#ffffff"]]) bg.setAttribute(k, v);
+    const dark = document.createElementNS(SVG_NS, "path");
+    dark.setAttribute("d", path); dark.setAttribute("fill", "#000000");
+    svg.append(bg, dark);
+    return svg;
+  }
+
+  function totpSection(has) {
+    const wrap = el("div", { class: "st-totp" });
+    const msg = el("div", { class: "st-totp-msg", "aria-live": "polite" });
+    const body = el("div", { class: "st-totp-body" });
+    const fail = (list) => { clear(msg); alerts(msg, list, "alert-error"); };
+
+    function showStart() {
+      clear(body); clear(msg);
+      const pw = el("input", { type: "password", autocomplete: "current-password", placeholder: "Şifreniz", "aria-label": "Şifreniz", maxlength: "200" });
+      const go = el("button", { class: "btn btn-secondary", type: "button", text: has ? "Authenticator'ı yeniden tanıt" : "Authenticator ekle" });
+      const run = async () => {
+        if (!pw.value) { fail(["Önce şifrenizi girin."]); pw.focus(); return; }
+        go.disabled = true;
+        let r;
+        try { r = await api("/settings/totp/start", { method: "POST", body: { current_password: pw.value } }); }
+        catch (e) { go.disabled = false; fail([e.message]); return; }
+        pw.value = "";
+        go.disabled = false;
+        if (r.error_code) { fail(r.errors || ["Başlatılamadı."]); return; }
+        showQr(r);
+      };
+      go.addEventListener("click", run);
+      pw.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); run(); } });
+      body.append(
+        el("p", { class: "muted", text: has
+          ? "Authenticator tanımlı. Telefonunuzu değiştirdiyseniz yeniden tanıtabilirsiniz; eski kayıt, doğrulama bitince geçersiz olur."
+          : "Telefonunuzdaki Authenticator uygulamasıyla (Google Authenticator, Microsoft Authenticator vb.) giriş kodu alabilirsiniz. Başlamak için şifrenizi girin." }),
+        el("div", { class: "row st-pw-row" }, pw, go));
+    }
+
+    function showQr(r) {
+      clear(body); clear(msg);
+      let uri;
+      try { uri = qrSvg(r.uri); } catch { uri = null; }
+      const key = r.secret.replace(/(.{4})/g, "$1 ").trim();
+      const code = el("input", { inputmode: "numeric", autocomplete: "one-time-code", maxlength: "7", placeholder: "6 haneli kod", "aria-label": "Authenticator kodu" });
+      const ok = el("button", { class: "btn btn-primary", type: "button", text: "Doğrula ve etkinleştir" });
+      const cancel = el("button", { class: "btn btn-secondary", type: "button", text: "Vazgeç", onclick: showStart });
+      const verify = async () => {
+        if (!/^\d{3}\s?\d{3}$/.test(code.value.trim())) { fail(["6 haneli kodu girin."]); code.focus(); return; }
+        ok.disabled = true;
+        let v;
+        try { v = await api("/settings/totp/confirm", { method: "POST", body: { code: code.value.trim() } }); }
+        catch (e) { ok.disabled = false; fail([e.message]); return; }
+        ok.disabled = false;
+        if (v.error_code) {
+          fail(v.errors || ["Doğrulanamadı."]);
+          if (v.error_code === "TOTP_EXPIRED") showStart();   // süre doldu / çok yanlış kod: yeniden başlat
+          else { code.value = ""; code.focus(); }
+          return;
+        }
+        has = true;
+        await loadSettings();
+        // loadSettings hesabı yeniden çizdi: başarı iletisi yeni bölümün ileti alanına (yeniden tanıtma başlayınca temizlenir)
+        const done = document.querySelector("#st-account .st-totp-msg");
+        if (done) alerts(done, ["Authenticator etkinleştirildi. Bundan sonra girişte \"Authenticator\" yöntemiyle telefondaki kodu kullanabilirsiniz."], "alert-ok");
+      };
+      ok.addEventListener("click", verify);
+      code.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); verify(); } });
+      body.append(
+        el("ol", { class: "st-totp-steps" },
+          el("li", { text: "Telefonunuzda Authenticator uygulamasını açın, \"hesap ekle\" → \"QR kodu tara\" deyin." }),
+          el("li", { text: "Aşağıdaki QR kodunu okutun (okutamıyorsanız anahtarı elle girin: zaman tabanlı)." }),
+          el("li", { text: "Uygulamada görünen 6 haneli kodu aşağıya yazıp doğrulayın." })),
+        el("div", { class: "qr-box" },
+          uri ? el("div", { class: "qr-frame" }, uri) : el("div", { class: "alert alert-warn" }, el("div", {}, "QR kodu oluşturulamadı; anahtarı elle girin.")),
+          el("div", { class: "qr-key" }, el("small", { text: "Elle giriş anahtarı" }), el("code", { text: key }),
+            el("small", { class: "muted", text: "Hesap: " + r.account + " · " + r.issuer }))),
+        el("div", { class: "row st-pw-row" }, code, ok, cancel),
+        el("small", { class: "muted", text: "QR kodu ve anahtar yalnızca sizin içindir; kimseyle paylaşmayın. " + Math.round((r.expires_in || 600) / 60) + " dakika içinde doğrulayın." }));
+      code.focus();
+    }
+
+    wrap.append(el("h3", { text: "Authenticator (telefon uygulaması)" }), body, msg);
+    showStart();
+    return wrap;
   }
 
   function setTransport(t) {
