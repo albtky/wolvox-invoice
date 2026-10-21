@@ -80,17 +80,31 @@ internal static class GibProbe
             // Sayfa adı (pageName) belgelenmemiş: sunucu tanımadığı adda "Genel Sistem Hatası: NullPointerException" verir → olası adlar sırayla denenir (salt okunur sorgular)
             var pages = Opt("--page") is { Length: > 0 and <= 40 } pg && Regex.IsMatch(pg, "^[A-Z_]+$")
                 ? new[] { pg } : new[] { "RG_ALICI_TASLAKLAR", "RG_TASLAKLAR", "RG_BASITTASLAKLAR" };
+            // İstek gövdesi (jp) da belgelenmemiş: NullPointerException eksik parametre belirtisi olabilir → sade ve "table/hangiTip" eklenmiş varyantlar
+            var fromS = from.ToString("dd/MM/yyyy"); var toS = to.ToString("dd/MM/yyyy");
+            var bodies = new (string Name, string Jp)[]
+            {
+                ("sade", jp),
+                ("table", JsonSerializer.Serialize(new { baslangic = fromS, bitis = toS, table = Array.Empty<object>() })),
+                ("hangiTip+table", JsonSerializer.Serialize(new { baslangic = fromS, bitis = toS, hangiTip = "5000/30000", table = Array.Empty<object>() })),
+            };
+            var found = false;
             foreach (var page in pages)
             {
-                var list = await DispatchAsync(http, baseUrl, token, "EARSIV_PORTAL_ADIMA_KESILEN_BELGELERI_GETIR", page, jp);
-                Console.WriteLine($"[3] Adıma düzenlenen belgeler (sayfa {page}): HTTP {list.Status} · yanıt: {Describe(list.Root, list.Raw)}");
-                var failed = list.Root is { ValueKind: JsonValueKind.Object } er && er.TryGetProperty("error", out _);
-                var rows = list.Root is { } lr && !failed ? FindRows(lr) : null;
-                if (rows is null) continue;
-                Console.WriteLine($"    Satır sayısı: {rows.Value.GetArrayLength()}");
-                if (rows.Value.GetArrayLength() > 0)
-                    Console.WriteLine("    İlk satırın alanları (ad:tip:dolu mu — değerler yazılmaz): " + FieldSummary(rows.Value[0]));
-                break;   // çalışan sayfa bulundu
+                foreach (var (bodyName, bodyJp) in bodies)
+                {
+                    var list = await DispatchAsync(http, baseUrl, token, "EARSIV_PORTAL_ADIMA_KESILEN_BELGELERI_GETIR", page, bodyJp);
+                    var failed = list.Root is { ValueKind: JsonValueKind.Object } er && er.TryGetProperty("error", out _);
+                    Console.WriteLine($"[3] Adıma düzenlenen belgeler (sayfa {page}, gövde {bodyName}): HTTP {list.Status} · {(failed ? "HATA" : "yanıt")}: {Describe(list.Root, list.Raw)}");
+                    var rows = list.Root is { } lr && !failed ? FindRows(lr) : null;
+                    if (rows is null) continue;
+                    Console.WriteLine($"    Satır sayısı: {rows.Value.GetArrayLength()}");
+                    if (rows.Value.GetArrayLength() > 0)
+                        Console.WriteLine("    İlk satırın alanları (ad:tip:dolu mu — değerler yazılmaz): " + FieldSummary(rows.Value[0]));
+                    found = true;
+                    break;
+                }
+                if (found) break;   // çalışan sayfa + gövde bulundu
             }
         }
         finally
