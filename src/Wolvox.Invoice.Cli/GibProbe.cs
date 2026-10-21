@@ -20,11 +20,12 @@ internal static class GibProbe
         var user = Opt("--user");
         if (string.IsNullOrWhiteSpace(user))
         {
-            Console.Error.WriteLine("Kullanım: gib-probe --user <GİB kullanıcı kodu> [--expect-vkn <şirket VKN/TCKN>] [--days 30]\n" +
+            Console.Error.WriteLine("Kullanım: gib-probe --user <GİB kullanıcı kodu> [--expect-vkn <şirket VKN/TCKN>] [--days 7 (en çok 7)]\n" +
                                     "Parola: GIB_PASSWORD ortam değişkeni ya da çalışırken ekrandan (görünmez) girilir; komut satırına yazılmaz.");
             return 2;
         }
-        var days = int.TryParse(Opt("--days"), out var d) && d is > 0 and <= 93 ? d : 30;
+        // GİB "Adıma Düzenlenen Belgeler" bir sorguda en çok 7 gün kabul eder ("Seçilen tarih aralığı 7 günden fazla olamaz!"); uzun aralık 7'şer günlük parçalarla çekilmelidir
+        var days = int.TryParse(Opt("--days"), out var d) && d is > 0 and <= 7 ? d : 7;
         var expect = Opt("--expect-vkn")?.Trim();
         var baseUrl = (Opt("--base") ?? DefaultBase).TrimEnd('/');
         if (baseUrl != DefaultBase && !(Uri.TryCreate(baseUrl, UriKind.Absolute, out var bu) && bu.IsLoopback))
