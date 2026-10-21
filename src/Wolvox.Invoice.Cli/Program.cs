@@ -29,6 +29,7 @@ if (args.Length == 0 || args[0] is "-h" or "--help")
           capture-card-defaults --cari <id,..> --stok <id,..>   Kart tablolarının 0/'' profilini ekle (config/)
           card-write-test cari|stok <istek.json> --confirm <ad> WEB test DB'sine TEK kart yaz (izin gerekir)
           edm-get <GİB no> [--uuid <uuid>] [--pdf]          EDM'den giden faturayı OKU (XML/PDF → docs/diff/edm/)
+          gib-probe --user <GİB kod> [--expect-vkn <VKN>] [--days 30]   GİB e-Arşiv Portal "Adıma Düzenlenen Belgeler" salt okunur deneme (parola GIB_PASSWORD/ekrandan; .env gerekmez)
           web-user list | add <ad> [--name "Ad Soyad"] [--no-2fa] | password <ad> | disable <ad> | enable <ad>
                    | unlock <ad> | reset-2fa <ad>               Web arayüzü kullanıcıları (şifre ekrandan, gizli)
                    | whatsapp <ad> <numara|--remove>            PHP girişinde WhatsApp kodu numarası
@@ -36,6 +37,9 @@ if (args.Length == 0 || args[0] is "-h" or "--help")
         """);
     return 0;
 }
+
+// GİB e-Arşiv Portal denemesi: .env/WOLVOX gerektirmez, salt okunur, kendi bilgisayarda çalıştırılır (Faz 2 doğrulaması)
+if (args[0] == "gib-probe") return await GibProbe.RunAsync(args);
 
 var target = GetOption(args, "--target") ?? "test";
 var envPath = EnvFile.Find(Directory.GetCurrentDirectory())
