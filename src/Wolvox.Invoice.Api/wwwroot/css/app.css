@@ -794,7 +794,9 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
 .st-user-form h3 { margin-bottom: .8rem; }
 /* Ayarlar sekmeleri (Hesap ve yönetim | Mali müşavir) */
 .st-tabs { margin-bottom: 1rem; max-width: 100%; flex-wrap: wrap; }
-#st-pane-accountant .field-block { display: flex; flex-direction: column; gap: .55rem; }
+/* Getirilecek belgeler: alanların altında tam genişlikte, soldan sağa (sığmayan alt satıra) */
+.st-acc-opts-block { grid-column: 1 / -1; }
+.st-acc-opts { display: flex; flex-wrap: wrap; gap: .5rem 1.6rem; }
 /* Authenticator kurulumu: QR her temada siyah-beyaz (okunabilirlik) */
 .st-totp { border-top: 1px solid var(--border); margin-top: 1rem; padding-top: 1rem; }
 .st-totp h3 { margin-bottom: .5rem; }
