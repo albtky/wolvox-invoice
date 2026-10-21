@@ -90,6 +90,7 @@ public sealed partial class SubmissionStore : IDisposable
             );
             """);
         InitRecurring();   // periyodik fatura planları (SubmissionStore.Recurring.cs)
+        InitAccountant();  // mali müşavir (GİB) bilgileri (SubmissionStore.Accountant.cs)
     }
 
     /// <summary>Tedarikçinin (VKN/TCKN) hatırlanan ürün eşlemeleri: ürün anahtarı → WOLVOX stok kodu.</summary>

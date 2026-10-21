@@ -792,6 +792,9 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
 .st-row-msg:empty { display: none; }
 .st-user-form { border-top: 1px solid var(--border); padding-top: 1rem; }
 .st-user-form h3 { margin-bottom: .8rem; }
+/* Ayarlar sekmeleri (Hesap ve yönetim | Mali müşavir) */
+.st-tabs { margin-bottom: 1rem; max-width: 100%; flex-wrap: wrap; }
+#st-pane-accountant .field-block { display: flex; flex-direction: column; gap: .55rem; }
 /* Authenticator kurulumu: QR her temada siyah-beyaz (okunabilirlik) */
 .st-totp { border-top: 1px solid var(--border); margin-top: 1rem; padding-top: 1rem; }
 .st-totp h3 { margin-bottom: .5rem; }
@@ -827,7 +830,7 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
 .add-card-link { display: inline-block; margin-top: .6rem; font-size: .86rem; }
 .rc-picked { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; margin-bottom: .4rem; }
 .rc-picked:empty { display: none; }
-.check-line { display: flex; align-items: center; gap: .55rem; font-weight: 600; color: var(--text-2); }
+.check-line { display: flex; flex-direction: row; align-items: center; gap: .55rem; font-weight: 600; color: var(--text-2); }
 .check-line input { width: auto; }
 .btn-danger-solid { background: var(--danger); border-color: var(--danger); color: #fff; }
 .btn-danger-solid:hover:not(:disabled) { background: #b91c1c; }

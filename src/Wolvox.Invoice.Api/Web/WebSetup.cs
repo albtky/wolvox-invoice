@@ -37,6 +37,7 @@ public static class WebSetup
         s.AddScoped<WebInvoiceService>();
         s.AddScoped<IncomingPurchaseService>();
         s.AddScoped<RecurringService>();   // periyodik faturalar (plan + hatırlatma; WOLVOX'a yazmaz)
+        s.AddScoped<AccountantService>();  // mali müşavir (GİB) ayarı: şirket başına, şifreli parola (yalnızca PHP Ayarlar sayfası, geçit)
         s.AddScoped<InvoiceReportService>();   // Rapor ekranı + Zirve Excel dökümü (salt okunur)   // gelen e-fatura → alış faturası önizlemesi (yazım yok)
         s.AddHttpClient(TcmbRates.ClientName, c =>
         {

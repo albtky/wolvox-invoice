@@ -323,7 +323,12 @@
       </div>
     </div>
     <div id="st-warnings"></div>
+    <div class="seg st-tabs" id="st-tabs" role="tablist" aria-label="Ayarlar bölümleri" hidden>
+      <button type="button" role="tab" data-v="general" class="active">Hesap ve yönetim</button>
+      <button type="button" role="tab" data-v="accountant">Mali müşavir</button>
+    </div>
 
+    <div id="st-pane-general">
     <section class="card" id="st-account"></section>
 
     <div id="st-admin" hidden>
@@ -410,6 +415,55 @@
           </div>
         </form>
       </section>
+    </div>
+    </div>
+
+    <!-- Mali müşavir (GİB e-belge): şirket başına (üstteki şirket seçicideki şirket); yalnızca yönetici -->
+    <div id="st-pane-accountant" hidden>
+      <form id="st-acc-form" class="card card-form" novalidate autocomplete="off">
+        <div class="card-head">
+          <span class="icon-tile" aria-hidden="true"><svg class="i"><use href="#i-shield"/></svg></span>
+          <div><h2>Mali müşavir bilgileri</h2><p id="st-acc-company">GİB'den gelen e-Arşiv ve diğer e-belgeleri çekmek için bu şirketin mali müşavir kimliği.</p></div>
+        </div>
+        <div class="form-grid">
+          <label><span class="lbl">Mali müşavir VKN/TCKN <span class="req" aria-hidden="true">*</span></span>
+            <input id="st-acc-vkn" inputmode="numeric" maxlength="11" autocomplete="off">
+          </label>
+          <label><span class="lbl">Mali müşavir ad / soyad <span class="req" aria-hidden="true">*</span></span>
+            <input id="st-acc-name" maxlength="100" autocomplete="off">
+          </label>
+          <label><span class="lbl">Telefon</span>
+            <input id="st-acc-phone" type="tel" inputmode="tel" maxlength="30" placeholder="0532 123 45 67" autocomplete="off">
+          </label>
+          <label><span class="lbl">E-posta</span>
+            <input id="st-acc-email" type="email" inputmode="email" maxlength="254" autocomplete="off" autocapitalize="off">
+          </label>
+          <label><span class="lbl">GİB kullanıcı kodu <span class="req" aria-hidden="true">*</span></span>
+            <input id="st-acc-user" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false">
+          </label>
+          <label><span class="lbl">GİB parola <span class="req" aria-hidden="true">*</span></span>
+            <input id="st-acc-pw" type="password" maxlength="128" autocomplete="new-password">
+            <span class="field-hint" id="st-acc-pw-hint">Şifrelenerek saklanır; ekranda gösterilmez ve hiçbir yanıtta dönmez.</span>
+          </label>
+          <div class="span2 field-block">
+            <span class="field-label">Getirilecek belgeler</span>
+            <label class="check-line"><input id="st-acc-o1" type="checkbox"><span>Diğer entegratördeki e-faturalarımı getir</span></label>
+            <label class="check-line"><input id="st-acc-o2" type="checkbox"><span>Gelen e-Arşiv belgelerini getir</span></label>
+            <label class="check-line"><input id="st-acc-o3" type="checkbox"><span>Gelen e-SMM belgelerini getir</span></label>
+            <label class="check-line"><input id="st-acc-o4" type="checkbox"><span>Gelen e-MM belgelerini getir</span></label>
+            <label class="check-line"><input id="st-acc-o5" type="checkbox"><span>Gelen e-ÖKC belgelerini getir</span></label>
+          </div>
+          <label class="span2"><span class="lbl">Yönetici şifreniz <span class="req" aria-hidden="true">*</span></span>
+            <input id="st-acc-admin-pw" type="password" autocomplete="current-password" maxlength="256">
+            <span class="field-hint">Mali müşavir bilgisi değiştirilirken şifreniz yeniden doğrulanır.</span>
+          </label>
+        </div>
+        <div id="st-acc-msg"></div>
+        <div class="form-actions">
+          <button id="st-acc-delete" class="btn btn-ghost btn-lg" type="button" hidden><svg class="i"><use href="#i-trash"/></svg><span>Kaydı sil</span></button>
+          <button id="st-acc-save" class="btn btn-success btn-lg" type="submit"><svg class="i"><use href="#i-check"/></svg><span>Kaydet</span></button>
+        </div>
+      </form>
     </div>
    </div>
 

@@ -138,6 +138,13 @@ public static class GatewaySetup
         g.MapPost("/recurring/{id}/skip", (string id, HttpContext ctx, RecurringService svc) =>
             Results.Json(svc.Skip(id, AuditUser(ctx), ClientIp(ctx))));
 
+        // Mali müşavir (GİB) ayarı: şirket başına; parola şifreli saklanır ve hiçbir yanıtta dönmez (yalnızca PHP Ayarlar sayfası kullanır)
+        g.MapGet("/settings/accountant", (AccountantService svc) => Results.Json(svc.Get()));
+        g.MapPost("/settings/accountant", (AccountantInput i, HttpContext ctx, AccountantService svc) =>
+            Results.Json(svc.Save(i, AuditUser(ctx), ClientIp(ctx))));
+        g.MapPost("/settings/accountant/delete", (HttpContext ctx, AccountantService svc) =>
+            Results.Json(svc.Delete(AuditUser(ctx), ClientIp(ctx))));
+
         // Cari ekle / Stok ekle (web arayüzüyle aynı servis; kayıt WriteGuard + WOLVOX_ALLOW_CARD_WRITE)
         g.MapPost("/cards/customers/preview", async (CustomerCardRequest r, WebCardService svc, CancellationToken ct) =>
             Results.Json(await svc.PreviewCustomerAsync(r, ct)));

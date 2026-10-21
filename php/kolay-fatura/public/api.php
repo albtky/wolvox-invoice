@@ -211,17 +211,18 @@ if ($method === 'POST' && $route === '/logout') {
     Http::json(['ok' => true]);
 }
 
-// Ayarlar sayfası (hesabım, posta sunucusu, kullanıcılar): PHP'ye özgü, geçide gitmez; şirket seçiminden bağımsız
-if ($route === '/settings' || str_starts_with($route, '/settings/')) {
-    Admin::handle($method, $route, $user, $config, $users, $ip, 'body', 'limit');
-}
-
 // Şirket seçimi: tarayıcı X-Company gönderir (001, 007 …); yalnızca biçimi doğrulanır, geçerli şirketleri geçit bilir (bilinmeyen → 400)
 $company = trim((string)($_SERVER['HTTP_X_COMPANY'] ?? ''));
 if ($company !== '' && !preg_match(Gateway::COMPANY_PATTERN, $company)) {
     Http::error('UNKNOWN_COMPANY', 'Bilinmeyen şirket.', 400);
 }
 $gateway = new Gateway($config, $company === '' ? null : $company);
+
+// Ayarlar sayfası (hesabım, posta sunucusu, kullanıcılar): PHP'ye özgü; yalnızca mali müşavir ayarı (/settings/accountant) şirket başına geçide aktarılır
+if ($route === '/settings' || str_starts_with($route, '/settings/')) {
+    Admin::handle($method, $route, $user, $config, $users, $ip, 'body', 'limit',
+        static fn(string $m, string $path, ?string $raw): never => forward($gateway, $m, $path, $username, $ip, null, $raw));
+}
 
 /** Geçide aktar; geçidin 401/403'ü (anahtar/IP yapılandırması) tarayıcıya oturum hatası gibi görünmesin. */
 function forward(Gateway $gateway, string $method, string $path, string $user, string $ip, ?array $query = null, ?string $body = null): never

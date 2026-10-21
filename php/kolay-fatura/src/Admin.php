@@ -17,11 +17,15 @@ final class Admin
      * @param callable(string, int, int): void $limit deneme sınırı
      */
     public static function handle(string $method, string $route, array $user, Config $config, UserStore $users, string $ip,
-        callable $body, callable $limit): never
+        callable $body, callable $limit, ?callable $forward = null): never
     {
         $isAdmin = $config->isAdmin($user);
         if ($method === 'GET' && $route === '/settings') {
             Http::json(self::overview($user, $isAdmin, $config, $users));
+        }
+        // Mali müşavir (GİB) ayarı: şirket başına .NET servisinde tutulur; PHP yalnızca yönetici + şifre doğrulamasıyla aktarır
+        if (($route === '/settings/accountant' || $route === '/settings/accountant/delete') && $forward !== null) {
+            self::accountant($method, $route, $user, $isAdmin, $users, $ip, $body, $limit, $forward);
         }
         if ($method !== 'POST') {
             Http::error('NOT_FOUND', 'Bulunamadı.', 404);
@@ -56,6 +60,37 @@ final class Admin
             self::updateUser((int)$m[1], $b, $user, $config, $users, $ip);
         }
         Http::error('NOT_FOUND', 'Bulunamadı.', 404);
+    }
+
+    /**
+     * GET /settings/accountant (görüntüle; parola dönmez) · POST /settings/accountant (kaydet) · POST /settings/accountant/delete.
+     * Yalnızca yönetici. Değiştiren işlem yöneticinin şifresini yeniden ister (GİB parolası gibi bir sırrı yazdığı için); şifre geçide gitmez.
+     * Şirket seçimi X-Company ile geçide taşınır (001 ve 007 ayrı kayıt).
+     * @param callable(string, string, ?string): never $forward
+     */
+    private static function accountant(string $method, string $route, array $user, bool $isAdmin, UserStore $users, string $ip,
+        callable $body, callable $limit, callable $forward): never
+    {
+        if (!$isAdmin) {
+            Http::error('FORBIDDEN', 'Bu işlem için yönetici yetkisi gerekir.', 403);
+        }
+        $name = (string)$user['username'];
+        $limit('accountant:' . strtolower($name), 60, 3600);
+        if ($method === 'GET' && $route === '/settings/accountant') {
+            $forward('GET', '/settings/accountant', null);
+        }
+        if ($method !== 'POST') {
+            Http::error('NOT_FOUND', 'Bulunamadı.', 404);
+        }
+        [$b] = $body();
+        $pw = $b['current_password'] ?? null;
+        if (!is_string($pw) || $pw === '' || !$users->confirmPassword((int)$user['id'], $pw)) {
+            $users->audit($name, 'settings_auth', 'BAD_PASSWORD', null, $ip, $route);
+            Http::error('BAD_PASSWORD', 'Yönetici şifresi hatalı.', 403);
+        }
+        unset($b['current_password']);   // .NET bilinmeyen alanı reddeder; şifre geçide gitmez
+        $users->audit($name, $route === '/settings/accountant' ? 'settings_accountant' : 'settings_accountant_delete', 'FORWARDED', null, $ip);
+        $forward('POST', $route, json_encode($b === [] ? new \stdClass() : $b, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}');
     }
 
     /** Authenticator'ın geçici kurulum anahtarının oturumda tutulma süresi ve izin verilen yanlış kod sayısı. */

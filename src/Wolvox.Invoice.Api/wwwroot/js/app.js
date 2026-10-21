@@ -2251,7 +2251,92 @@
     st.data = r;
     renderAccount();
     $("st-admin").hidden = !r.me.is_admin;
-    if (r.me.is_admin) { renderMailForm(); renderUsers(); }
+    $("st-tabs").hidden = !r.me.is_admin;
+    if (r.me.is_admin) { renderMailForm(); renderUsers(); } else st.tab = "general";
+    setSettingsTab(st.tab || "general");
+  }
+
+  // ----- Sekmeler: Hesap ve yönetim | Mali müşavir (şirket başına; yalnızca yönetici) -----
+  function setSettingsTab(t) {
+    st.tab = t;
+    segSet("st-tabs", t);
+    $("st-pane-general").hidden = t !== "general";
+    $("st-pane-accountant").hidden = t !== "accountant";
+    if (t === "accountant") loadAccountant();
+  }
+
+  const ACC_OPTS = [["st-acc-o1", "other_integrator"], ["st-acc-o2", "e_arsiv"], ["st-acc-o3", "e_smm"], ["st-acc-o4", "e_mm"], ["st-acc-o5", "e_okc"]];
+  let accDeleteArmed = null;
+
+  async function loadAccountant() {
+    const box = clear($("st-acc-msg"));
+    let r;
+    try { r = await api("/settings/accountant"); }
+    catch (e) { alerts(box, [e.message], "alert-error"); return; }
+    if (r.error_code) { alerts(box, r.errors || ["Mali müşavir bilgisi okunamadı."], "alert-error"); return; }
+    const co = state.me.company;
+    $("st-acc-company").textContent = (co ? "Şirket: " + co.code + " · " + co.name + ". " : "")
+      + "Bu bilgi yalnızca bu şirket için geçerlidir; diğer şirket için üstteki şirket seçiciden şirketi değiştirip ayrıca girin.";
+    $("st-acc-vkn").value = r.vkn || ""; $("st-acc-name").value = r.full_name || "";
+    $("st-acc-phone").value = r.phone || ""; $("st-acc-email").value = r.email || "";
+    $("st-acc-user").value = r.gib_user || ""; $("st-acc-pw").value = "";
+    $("st-acc-pw").placeholder = r.password_set ? "•••••••• (kayıtlı; değiştirmek için yazın)" : "";
+    for (const [id, key] of ACC_OPTS) $(id).checked = r[key] !== false;
+    $("st-acc-delete").hidden = !r.configured;
+    $("st-acc-delete").querySelector("span").textContent = "Kaydı sil";
+    accDeleteArmed = null;
+  }
+
+  async function saveAccountant(ev) {
+    ev.preventDefault();
+    const box = clear($("st-acc-msg")), btn = $("st-acc-save"), adminPw = $("st-acc-admin-pw").value;
+    if (!adminPw) { alerts(box, ["Önce yönetici şifrenizi girin."], "alert-error"); $("st-acc-admin-pw").focus(); return; }
+    const body = {
+      vkn: $("st-acc-vkn").value.trim(), full_name: $("st-acc-name").value.trim(), phone: $("st-acc-phone").value.trim() || null,
+      email: $("st-acc-email").value.trim() || null, gib_user: $("st-acc-user").value.trim(), gib_password: $("st-acc-pw").value || null,
+      current_password: adminPw,
+    };
+    for (const [id, key] of ACC_OPTS) body[key] = $(id).checked;
+    btn.disabled = true;
+    let r;
+    try { r = await api("/settings/accountant", { method: "POST", body }); }
+    catch (e) { btn.disabled = false; alerts(box, [e.message], "alert-error"); return; }
+    btn.disabled = false;
+    if (r.error_code) {
+      alerts(box, r.errors || ["Kaydedilemedi."], "alert-error");
+      if (r.error_code === "BAD_PASSWORD") $("st-acc-admin-pw").value = "";
+      return;
+    }
+    $("st-acc-admin-pw").value = "";
+    await loadAccountant();
+    alerts(clear($("st-acc-msg")), ["Mali müşavir bilgisi kaydedildi. GİB parolası şifrelenerek saklandı."], "alert-ok");
+  }
+
+  /** Silme: sayfa içi iki adımlı onay (gömülü tarayıcıda confirm() görünmez); ikinci tıklama 6 sn içinde yapılmalı. */
+  async function deleteAccountant() {
+    const box = clear($("st-acc-msg")), btn = $("st-acc-delete"), label = btn.querySelector("span");
+    if (!accDeleteArmed) {
+      accDeleteArmed = setTimeout(() => { accDeleteArmed = null; label.textContent = "Kaydı sil"; }, 6000);
+      label.textContent = "Emin misiniz? Silmek için tekrar basın";
+      return;
+    }
+    clearTimeout(accDeleteArmed); accDeleteArmed = null;
+    const adminPw = $("st-acc-admin-pw").value;
+    if (!adminPw) { label.textContent = "Kaydı sil"; alerts(box, ["Silmek için yönetici şifrenizi girin."], "alert-error"); $("st-acc-admin-pw").focus(); return; }
+    btn.disabled = true;
+    let r;
+    try { r = await api("/settings/accountant/delete", { method: "POST", body: { current_password: adminPw } }); }
+    catch (e) { btn.disabled = false; alerts(box, [e.message], "alert-error"); return; }
+    btn.disabled = false;
+    if (r.error_code) {
+      alerts(box, r.errors || ["Silinemedi."], "alert-error");
+      if (r.error_code === "BAD_PASSWORD") $("st-acc-admin-pw").value = "";
+      label.textContent = "Kaydı sil";
+      return;
+    }
+    $("st-acc-admin-pw").value = "";
+    await loadAccountant();
+    alerts(clear($("st-acc-msg")), ["Mali müşavir kaydı silindi."], "alert-ok");
   }
 
   function renderAccount() {
@@ -2612,6 +2697,9 @@
   for (const b of document.querySelectorAll("#sc-cur button")) b.addEventListener("click", () => scSetCurrency(b.dataset.v));
   $("sc-rate").addEventListener("change", scRateChanged);
   $("st-mail-form").addEventListener("submit", saveMail);
+  for (const b of document.querySelectorAll("#st-tabs button")) b.addEventListener("click", () => setSettingsTab(b.dataset.v));
+  $("st-acc-form").addEventListener("submit", saveAccountant);
+  $("st-acc-delete").addEventListener("click", deleteAccountant);
   $("st-mail-test").addEventListener("click", testMail);
   for (const b of document.querySelectorAll("#st-mail-transport button")) b.addEventListener("click", () => setTransport(b.dataset.v));
   $("st-user-form").addEventListener("submit", createUser);
