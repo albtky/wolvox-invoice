@@ -2273,7 +2273,7 @@
   // ----- Authenticator'ı telefona tanıtma: şifre → QR (ve elle girilecek anahtar) → telefondaki kodla doğrulama -----
   const SVG_NS = "http://www.w3.org/2000/svg";
 
-  /** otpauth adresinden QR kodu (SVG). Kütüphane: js/vendor/qrcode.js (MIT); okunabilirlik için beyaz zemin + 4 modül boşluk. */
+  /** otpauth adresinden QR kodu (SVG). Kütüphane: js/lib/qrcode.js (MIT); okunabilirlik için beyaz zemin + 4 modül boşluk. */
   function qrSvg(text) {
     const qr = qrcode(0, "M");
     qr.addData(text, "Byte");
