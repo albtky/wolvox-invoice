@@ -84,6 +84,8 @@ internal static class GibProbe
             var fromS = from.ToString("dd/MM/yyyy"); var toS = to.ToString("dd/MM/yyyy");
             var bodies = new (string Name, string Jp)[]
             {
+                // Açık kaynak istemcilerde (SERDAR-AKIN/gib-earsiv-mcp-server) "adıma kesilen belgeler": RG_ALICI_TASLAKLAR + bu gövde
+                ("hourlySearchInterval+table", JsonSerializer.Serialize(new { baslangic = fromS, bitis = toS, hourlySearchInterval = "NONE", table = Array.Empty<object>() })),
                 ("sade", jp),
                 ("table", JsonSerializer.Serialize(new { baslangic = fromS, bitis = toS, table = Array.Empty<object>() })),
                 ("hangiTip+table", JsonSerializer.Serialize(new { baslangic = fromS, bitis = toS, hangiTip = "5000/30000", table = Array.Empty<object>() })),
