@@ -1,0 +1,186 @@
+using System.Globalization;
+using Microsoft.Data.Sqlite;
+using Wolvox.Invoice.Core.StockCount;
+
+namespace Wolvox.Invoice.Core.Idempotency;
+
+/// <summary>
+/// Stok sayım oturumları (barkod okutma + adet): entegrasyonun kendi SQLite deposunda, şirket başına. WOLVOX'a hiçbir şey yazmaz.
+/// Adetler TEXT (decimal, invariant) saklanır; ikili kayan nokta yok.
+/// </summary>
+public sealed partial class SubmissionStore
+{
+    private void InitStockCount()
+    {
+        Exec("""
+            CREATE TABLE IF NOT EXISTS stock_count_sessions (
+                id         TEXT PRIMARY KEY,
+                title      TEXT NOT NULL,
+                depo       TEXT NOT NULL,
+                status     TEXT NOT NULL,
+                created_by TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS stock_count_items (
+                session_id TEXT NOT NULL,
+                stock_id   INTEGER NOT NULL,
+                stock_code TEXT NOT NULL,
+                stock_name TEXT,
+                barcode    TEXT,
+                counted    TEXT NOT NULL,
+                scans      INTEGER NOT NULL,
+                updated_at TEXT NOT NULL,
+                updated_by TEXT,
+                PRIMARY KEY (session_id, stock_id)
+            );
+            """);
+    }
+
+    private static string Dec(decimal v) => v.ToString(CultureInfo.InvariantCulture);
+    private static decimal ParseDec(string s) => decimal.Parse(s, CultureInfo.InvariantCulture);
+    private static string Ts(DateTimeOffset t) => t.ToString("O", CultureInfo.InvariantCulture);
+    private static DateTimeOffset ParseTs(string s) => DateTimeOffset.Parse(s, CultureInfo.InvariantCulture);
+
+    public void InsertStockCountSession(StockCountSession s)
+    {
+        lock (_gate)
+            Exec("INSERT INTO stock_count_sessions(id, title, depo, status, created_by, created_at, updated_at) VALUES ($id, $t, $d, $s, $cb, $ca, $ua)",
+                null, ("$id", s.Id), ("$t", s.Title), ("$d", s.Depo), ("$s", s.Status), ("$cb", s.CreatedBy), ("$ca", Ts(s.CreatedAt)), ("$ua", Ts(s.UpdatedAt)));
+    }
+
+    private const string SessionSelect = """
+        SELECT s.id, s.title, s.depo, s.status, s.created_by, s.created_at, s.updated_at,
+               (SELECT COUNT(*) FROM stock_count_items i WHERE i.session_id = s.id),
+               COALESCE((SELECT SUM(CAST(i.counted AS REAL)) FROM stock_count_items i WHERE i.session_id = s.id), 0)
+        FROM stock_count_sessions s
+        """;
+
+    private static StockCountSession ReadSession(SqliteDataReader r) => new(
+        r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4), ParseTs(r.GetString(5)), ParseTs(r.GetString(6)),
+        r.GetInt32(7), (decimal)r.GetDouble(8));
+
+    /// <summary>Tüm oturumlar, en yeni önce.</summary>
+    public IReadOnlyList<StockCountSession> ListStockCountSessions()
+    {
+        lock (_gate)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = SessionSelect + " ORDER BY s.created_at DESC";
+            using var r = cmd.ExecuteReader();
+            var list = new List<StockCountSession>();
+            while (r.Read()) list.Add(ReadSession(r));
+            return list;
+        }
+    }
+
+    public StockCountSession? GetStockCountSession(string id)
+    {
+        lock (_gate)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = SessionSelect + " WHERE s.id = $id";
+            cmd.Parameters.AddWithValue("$id", id);
+            using var r = cmd.ExecuteReader();
+            return r.Read() ? ReadSession(r) : null;
+        }
+    }
+
+    public IReadOnlyList<StockCountItem> ListStockCountItems(string sessionId)
+    {
+        lock (_gate)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT session_id, stock_id, stock_code, stock_name, barcode, counted, scans, updated_at, updated_by
+                FROM stock_count_items WHERE session_id = $id ORDER BY updated_at DESC, stock_code
+                """;
+            cmd.Parameters.AddWithValue("$id", sessionId);
+            using var r = cmd.ExecuteReader();
+            var list = new List<StockCountItem>();
+            while (r.Read())
+                list.Add(new StockCountItem(r.GetString(0), r.GetInt64(1), r.GetString(2), r.IsDBNull(3) ? null : r.GetString(3),
+                    r.IsDBNull(4) ? null : r.GetString(4), ParseDec(r.GetString(5)), r.GetInt32(6), ParseTs(r.GetString(7)),
+                    r.IsDBNull(8) ? null : r.GetString(8)));
+            return list;
+        }
+    }
+
+    /// <summary>
+    /// Okutma/adet: <paramref name="add"/> ise mevcut adede eklenir (okutma sayısı +1), değilse adet doğrudan ayarlanır.
+    /// Oturum açık değilse null (hiçbir şey değişmez). Yeni toplam adedi ve okutma sayısını döndürür.
+    /// </summary>
+    public (decimal Counted, int Scans)? UpsertStockCountItem(string sessionId, long stockId, string stockCode, string? stockName,
+        string? barcode, decimal quantity, bool add, string? user)
+    {
+        lock (_gate)
+        {
+            using var tx = _conn.BeginTransaction();
+            using (var chk = _conn.CreateCommand())
+            {
+                chk.Transaction = tx;
+                chk.CommandText = "SELECT status FROM stock_count_sessions WHERE id = $id";
+                chk.Parameters.AddWithValue("$id", sessionId);
+                if (chk.ExecuteScalar() as string != StockCountStatus.Open) return null;
+            }
+            decimal counted = quantity; var scans = add ? 1 : 0;
+            using (var get = _conn.CreateCommand())
+            {
+                get.Transaction = tx;
+                get.CommandText = "SELECT counted, scans FROM stock_count_items WHERE session_id = $s AND stock_id = $k";
+                get.Parameters.AddWithValue("$s", sessionId);
+                get.Parameters.AddWithValue("$k", stockId);
+                using var r = get.ExecuteReader();
+                if (r.Read())
+                {
+                    var oldCounted = ParseDec(r.GetString(0)); var oldScans = r.GetInt32(1);
+                    counted = add ? oldCounted + quantity : quantity;
+                    scans = add ? oldScans + 1 : oldScans;
+                }
+            }
+            var now = Ts(DateTimeOffset.Now);
+            Exec("""
+                INSERT INTO stock_count_items(session_id, stock_id, stock_code, stock_name, barcode, counted, scans, updated_at, updated_by)
+                VALUES ($s, $k, $c, $n, $b, $q, $sc, $at, $u)
+                ON CONFLICT(session_id, stock_id) DO UPDATE SET counted = excluded.counted, scans = excluded.scans,
+                    updated_at = excluded.updated_at, updated_by = excluded.updated_by
+                """, tx, ("$s", sessionId), ("$k", stockId), ("$c", stockCode), ("$n", stockName), ("$b", barcode), ("$q", Dec(counted)),
+                ("$sc", scans), ("$at", now), ("$u", user));
+            Exec("UPDATE stock_count_sessions SET updated_at = $at WHERE id = $s", tx, ("$at", now), ("$s", sessionId));
+            tx.Commit();
+            return (counted, scans);
+        }
+    }
+
+    /// <summary>Oturumdan bir stoğu çıkarır (yalnız açık oturum). Çıkarıldıysa true.</summary>
+    public bool RemoveStockCountItem(string sessionId, long stockId)
+    {
+        lock (_gate)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = """
+                DELETE FROM stock_count_items WHERE session_id = $s AND stock_id = $k
+                  AND EXISTS (SELECT 1 FROM stock_count_sessions WHERE id = $s AND status = $open)
+                """;
+            cmd.Parameters.AddWithValue("$s", sessionId);
+            cmd.Parameters.AddWithValue("$k", stockId);
+            cmd.Parameters.AddWithValue("$open", StockCountStatus.Open);
+            return cmd.ExecuteNonQuery() == 1;
+        }
+    }
+
+    /// <summary>Açık oturumu iptal eder (WOLVOX'a bir şey yazılmamıştı). Açık değilse false.</summary>
+    public bool CancelStockCountSession(string sessionId)
+    {
+        lock (_gate)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "UPDATE stock_count_sessions SET status = $c, updated_at = $at WHERE id = $id AND status = $open";
+            cmd.Parameters.AddWithValue("$c", StockCountStatus.Cancelled);
+            cmd.Parameters.AddWithValue("$at", Ts(DateTimeOffset.Now));
+            cmd.Parameters.AddWithValue("$id", sessionId);
+            cmd.Parameters.AddWithValue("$open", StockCountStatus.Open);
+            return cmd.ExecuteNonQuery() == 1;
+        }
+    }
+}

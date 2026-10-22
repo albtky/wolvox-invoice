@@ -11,6 +11,8 @@ declare(strict_types=1);
  *                     · POST /incoming/purchase-preview (gelen e-fatura → alış önizlemesi) · POST /incoming/purchase (alışa işle)
  *                     · GET /reports/invoices?from=&to=&kind= (rapor) · GET /reports/invoices/zirve?… (Zirve Excel, ikili içerik)
  *                     · GET /recurring · GET /recurring/summary · POST /recurring · POST /recurring/<id>[/delete|/skip] (periyodik faturalar)
+ *                     · GET /stockcount/depots · GET|POST /stockcount · GET /stockcount/<id>[/preview] · POST /stockcount/<id>/scan|cancel
+ *                       · POST /stockcount/<id>/items/<stokId>[/delete] (stok sayımı: oturum + barkod + önizleme; WOLVOX salt okunur)
  *                     · POST /cards/customers[/preview] · POST /cards/stocks[/preview] (Cari ekle / Stok ekle: önizleme salt okunur,
  *                       kayıt WOLVOX'a .NET servisinde yazılır; PHP WOLVOX'a bağlanmaz)
  */
@@ -323,6 +325,22 @@ if ($method === 'POST' && preg_match('#^/recurring/([0-9a-f]{32})(?:/(delete|ski
     forward($gateway, 'POST', '/recurring/' . $m[1] . (isset($m[2]) ? '/' . $m[2] : ''), $username, $ip, null, $raw);
 }
 
+// Stok sayımı: oturum kimliği 32 hex, stok BLKODU rakam (CSRF yukarıda POST için zorunlu). WOLVOX salt okunur; stok güncelleme yok. Gövde .NET'te doğrulanır.
+if ($method === 'GET' && preg_match('#^/stockcount/([0-9a-f]{32})(/preview)?$#D', $route, $m)) {
+    limit('stockcount:' . strtolower($username), 3000, 3600);
+    forward($gateway, 'GET', '/stockcount/' . $m[1] . ($m[2] ?? ''), $username, $ip);
+}
+if ($method === 'POST' && preg_match('#^/stockcount/([0-9a-f]{32})/(scan|cancel)$#D', $route, $m)) {
+    limit('stockcount:' . strtolower($username), 3000, 3600);   // el terminali/okuyucu saniyede birkaç okutma yapabilir
+    [, $raw] = body();
+    forward($gateway, 'POST', '/stockcount/' . $m[1] . '/' . $m[2], $username, $ip, null, $raw);
+}
+if ($method === 'POST' && preg_match('#^/stockcount/([0-9a-f]{32})/items/([1-9][0-9]{0,11})(/delete)?$#D', $route, $m)) {
+    limit('stockcount:' . strtolower($username), 3000, 3600);
+    [, $raw] = body();
+    forward($gateway, 'POST', '/stockcount/' . $m[1] . '/items/' . $m[2] . ($m[3] ?? ''), $username, $ip, null, $raw);
+}
+
 // WOLVOX'ta kesilmiş, gönderilmemiş faturayı EDM'ye taslak yükle (WX-<BLKODU>; CSRF yukarıda POST için zorunlu). EDM oturumu açtığı için yapay zekâ sınırıyla aynı.
 if ($method === 'POST' && preg_match('#^/invoices/(WX-[1-9][0-9]{0,11})/edm-draft$#D', $route, $m)) {
     limit('ai:' . strtolower($username), 20, 60);
@@ -418,6 +436,17 @@ switch ("$method $route") {
     case 'GET /recurring/summary':
         // Periyodik faturalar: plan listesi + hatırlatma sayısı (entegrasyonun kendi deposu; EDM'ye gitmez)
         forward($gateway, 'GET', $route, $username, $ip);
+
+    case 'GET /stockcount/depots':
+    case 'GET /stockcount':
+        // Stok sayımı: depolar ve oturum listesi (entegrasyonun kendi deposu + WOLVOX salt okunur)
+        forward($gateway, 'GET', $route, $username, $ip);
+
+    case 'POST /stockcount':
+        // Yeni sayım oturumu (gövde .NET'te doğrulanır)
+        limit('stockcount:' . strtolower($username), 3000, 3600);
+        [, $raw] = body();
+        forward($gateway, 'POST', $route, $username, $ip, null, $raw);
 
     case 'POST /recurring':
         // Yeni plan (gövde .NET'te doğrulanır)

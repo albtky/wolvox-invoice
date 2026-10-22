@@ -37,6 +37,7 @@ public static class WebSetup
         s.AddScoped<WebInvoiceService>();
         s.AddScoped<IncomingPurchaseService>();
         s.AddScoped<RecurringService>();   // periyodik faturalar (plan + hatırlatma; WOLVOX'a yazmaz)
+        s.AddScoped<StockCountService>();  // stok sayımı: oturum + barkod + önizleme (WOLVOX salt okunur; yazma yok)
         s.AddScoped<AccountantService>();  // mali müşavir (GİB) ayarı: şirket başına, şifreli parola (yalnızca PHP Ayarlar sayfası, geçit)
         s.AddScoped<InvoiceReportService>();   // Rapor ekranı + Zirve Excel dökümü (salt okunur)   // gelen e-fatura → alış faturası önizlemesi (yazım yok)
         s.AddHttpClient(TcmbRates.ClientName, c =>
@@ -364,6 +365,23 @@ public static class WebSetup
             Results.Json(svc.Delete(id, ctx.User.Identity!.Name!, Ip(ctx)))).AddEndpointFilter(Csrf);
         auth.MapPost("/recurring/{id}/skip", (string id, HttpContext ctx, RecurringService svc) =>
             Results.Json(svc.Skip(id, ctx.User.Identity!.Name!, Ip(ctx)))).AddEndpointFilter(Csrf);
+
+        // Stok sayımı: oturum + barkod okutma + adet + önizleme (WOLVOX salt okunur; stok güncelleme YOK)
+        auth.MapGet("/stockcount/depots", async (StockCountService svc, CancellationToken ct) => Results.Json(await svc.DepotsAsync(ct)));
+        auth.MapGet("/stockcount", (StockCountService svc) => Results.Json(svc.List()));
+        auth.MapPost("/stockcount", async (StockCountCreateInput i, HttpContext ctx, StockCountService svc, CancellationToken ct) =>
+            Results.Json(await svc.CreateAsync(i, ctx.User.Identity!.Name!, Ip(ctx), ct))).AddEndpointFilter(Csrf);
+        auth.MapGet("/stockcount/{id}", (string id, StockCountService svc) => Results.Json(svc.Get(id)));
+        auth.MapPost("/stockcount/{id}/scan", async (string id, StockCountScanInput i, HttpContext ctx, StockCountService svc, CancellationToken ct) =>
+            Results.Json(await svc.ScanAsync(id, i, ctx.User.Identity!.Name!, Ip(ctx), ct))).AddEndpointFilter(Csrf);
+        auth.MapPost("/stockcount/{id}/items/{stockId:long}", (string id, long stockId, StockCountQuantityInput i, HttpContext ctx, StockCountService svc) =>
+            Results.Json(svc.SetQuantity(id, stockId, i, ctx.User.Identity!.Name!, Ip(ctx)))).AddEndpointFilter(Csrf);
+        auth.MapPost("/stockcount/{id}/items/{stockId:long}/delete", (string id, long stockId, HttpContext ctx, StockCountService svc) =>
+            Results.Json(svc.Remove(id, stockId, ctx.User.Identity!.Name!, Ip(ctx)))).AddEndpointFilter(Csrf);
+        auth.MapPost("/stockcount/{id}/cancel", (string id, HttpContext ctx, StockCountService svc) =>
+            Results.Json(svc.Cancel(id, ctx.User.Identity!.Name!, Ip(ctx)))).AddEndpointFilter(Csrf);
+        auth.MapGet("/stockcount/{id}/preview", async (string id, StockCountService svc, CancellationToken ct) =>
+            Results.Json(await svc.PreviewAsync(id, ct)));
 
         // Cari ekle / Stok ekle: önizleme salt okunur, kayıt WOLVOX'a yazar (WriteGuard + WOLVOX_ALLOW_CARD_WRITE)
         auth.MapPost("/cards/customers/preview", async (CustomerCardRequest r, WebCardService svc, CancellationToken ct) =>

@@ -91,6 +91,15 @@ Doğrulanamayan durum **açık hatayla durur**; şema adı uydurulmaz (proje kur
 - **Kayıt kalitesi:** fiş 32 toplam −3,69e15 (bozuk, 6419 satırında −6,4 birim fiyat gibi uç değerler de var); raporda aşırı değerler işaretlenir.
 - **Açık:** `HESAP` ($/TL) etkisi ve tip 6 anlamı.
 
+## 9. Uygulananlar — sayım oturumu + önizleme (2026-10-23; WOLVOX'a YAZMAZ)
+
+- **Depo:** `SubmissionStore.StockCount.cs` — `stock_count_sessions` / `stock_count_items` (şirket başına SQLite; adetler TEXT/decimal). Oturum durumu `OPEN` / `CANCELLED`; iptal kayıt silmez.
+- **Servis:** `Web/StockCountService.cs` — oturum aç (depo `DEPO` listesinden doğrulanır), barkod/stok kodu okut (kesin eşleşme; varsayılan +1 adet; bulunamazsa `STOCK_NOT_FOUND` + "Stok ekle" yönlendirmesi; çoklu eşleşmede `AMBIGUOUS_STOCK`), adet ayarla, stok çıkar, iptal, önizleme. Adet 0'dan büyük (ayarlamada 0 geçerli), ≤ 1.000.000, ≤ 4 ondalık. İşlem kaydı: `stockcount_create|set_qty|remove|cancel`.
+- **Önizleme** (`StockCountPreviewBuilder`, saf hesap): sistem bakiyesi (yalnız sayım deposu; depo adı boş hareketler sayılmaz), fark = sayılan − sistem, Tip 7 TL maliyeti, farkın TL karşılığı (artı/eksi/net ayrı), **tüm depolar toplamına etkisi + ÇİFT SAYIM RİSKİ uyarısı** (karar 1), maliyeti hesaplanamayan satır ayrı sayılır ve TL toplamına girmez (karar 2), `WriteEnabled=false`.
+- **Uçlar** (web `/web/api/stockcount…` ve PHP geçidi `/gateway/v1/stockcount…`; PHP `api.php` yönlendirir, rate limit saatte 3000): `GET depots|list|{id}|{id}/preview`, `POST create|{id}/scan|{id}/items/{stokId}[/delete]|{id}/cancel`. Servis hem `WebSetup.cs` hem `CompanyRuntime.cs`'e kayıtlı (yalnız birine eklemek tüm geçit yollarını bozar).
+- **Doğrulama:** 474 .NET testi; yalıtılmış örnek (scratchpad'e derlenmiş uygulama, yazma bayrakları kapalı, geçici depo) 001 canlı WOLVOX'u salt okunur kullanarak uçtan uca denendi: oturum aç → barkod/kod okut → bilinmeyen barkod → önizleme (PRD192 2 × 179,7364 = 359,47 TL; ADAD9UNI0001 için maliyet yok) → iptal → kapalı oturumda okutma reddi. **PHP yönlendirmesi çalıştırılmadı** (bu bilgisayarda PHP yok); `php tests/run.php` ve gerçek PHP → geçit denemesi yapılmalı.
+- **Henüz yok:** ekran (telefon kamerası/okuyucu arayüzü), WOLVOX'a sayım yazma (ayrı aşama, açık onay ister).
+
 ## 7. Kullanıcı kararları (2026-10-22)
 
 - **Çok depo:** Çarşıyapı ve Belsa (`DEPO_ADI` değerleri keşifte WOLVOX'tan okunup eşlenecek). Sayım oturumu tek depoya bağlıdır; depo oturum açılırken seçilir.

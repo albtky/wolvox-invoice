@@ -138,6 +138,23 @@ public static class GatewaySetup
         g.MapPost("/recurring/{id}/skip", (string id, HttpContext ctx, RecurringService svc) =>
             Results.Json(svc.Skip(id, AuditUser(ctx), ClientIp(ctx))));
 
+        // Stok sayımı (web arayüzüyle aynı servis; WOLVOX salt okunur, stok güncelleme YOK)
+        g.MapGet("/stockcount/depots", async (StockCountService svc, CancellationToken ct) => Results.Json(await svc.DepotsAsync(ct)));
+        g.MapGet("/stockcount", (StockCountService svc) => Results.Json(svc.List()));
+        g.MapPost("/stockcount", async (StockCountCreateInput i, HttpContext ctx, StockCountService svc, CancellationToken ct) =>
+            Results.Json(await svc.CreateAsync(i, AuditUser(ctx), ClientIp(ctx), ct)));
+        g.MapGet("/stockcount/{id}", (string id, StockCountService svc) => Results.Json(svc.Get(id)));
+        g.MapPost("/stockcount/{id}/scan", async (string id, StockCountScanInput i, HttpContext ctx, StockCountService svc, CancellationToken ct) =>
+            Results.Json(await svc.ScanAsync(id, i, AuditUser(ctx), ClientIp(ctx), ct)));
+        g.MapPost("/stockcount/{id}/items/{stockId:long}", (string id, long stockId, StockCountQuantityInput i, HttpContext ctx, StockCountService svc) =>
+            Results.Json(svc.SetQuantity(id, stockId, i, AuditUser(ctx), ClientIp(ctx))));
+        g.MapPost("/stockcount/{id}/items/{stockId:long}/delete", (string id, long stockId, HttpContext ctx, StockCountService svc) =>
+            Results.Json(svc.Remove(id, stockId, AuditUser(ctx), ClientIp(ctx))));
+        g.MapPost("/stockcount/{id}/cancel", (string id, HttpContext ctx, StockCountService svc) =>
+            Results.Json(svc.Cancel(id, AuditUser(ctx), ClientIp(ctx))));
+        g.MapGet("/stockcount/{id}/preview", async (string id, StockCountService svc, CancellationToken ct) =>
+            Results.Json(await svc.PreviewAsync(id, ct)));
+
         // Mali müşavir (GİB) ayarı: şirket başına; parola şifreli saklanır ve hiçbir yanıtta dönmez (yalnızca PHP Ayarlar sayfası kullanır)
         g.MapGet("/settings/accountant", (AccountantService svc) => Results.Json(svc.Get()));
         g.MapPost("/settings/accountant", (AccountantInput i, HttpContext ctx, AccountantService svc) =>
