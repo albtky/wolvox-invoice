@@ -57,6 +57,7 @@
         <a id="nav-invoices" class="nav-btn" href="#faturalar" title="Kesilen faturalar"><svg class="i"><use href="#i-list"/></svg><span>Faturalar</span></a>
         <a id="nav-incoming" class="nav-btn" href="#gelen-faturalar" title="EDM'ye gelen e-faturalar"><svg class="i"><use href="#i-arrow-down"/></svg><span>Gelen Faturalar</span></a>
         <a id="nav-recurring" class="nav-btn" href="#periyodik" title="Periyodik faturalar: aylık bakım, yıllık hosting, VDS kirası ve hatırlatmalar"><svg class="i"><use href="#i-calendar"/></svg><span>Periyodik</span><b id="nav-recurring-count" class="nav-count" hidden></b></a>
+        <a id="nav-count" class="nav-btn" href="#sayim" title="Stok sayımı: barkod okutarak depo sayımı (WOLVOX'a yazmaz)"><svg class="i"><use href="#i-barcode"/></svg><span>Sayım</span></a>
         <a id="nav-report" class="nav-btn" href="#rapor" title="Satış/alış raporu ve muhasebe (Zirve) dökümü"><svg class="i"><use href="#i-chart"/></svg><span>Rapor</span></a>
       </nav>
       <div class="user-menu">
@@ -735,6 +736,95 @@
       </div>
     </form>
     <div id="sc-result"></div>
+   </div>
+
+   <!-- Stok sayımı: depo seç, barkod okut (kamera / okuyucu / terminal), adet gir, önizle. WOLVOX'a YAZMAZ (stok güncelleme ayrı, onaylı aşama). -->
+   <div id="count-view" hidden>
+    <div class="page-head">
+      <div>
+        <h1>Stok sayımı</h1>
+        <p>Depoyu seçin, ürünleri barkodla okutun, sayılan adetleri girin. Önizleme WOLVOX stoğuyla farkı ve TL karşılığını gösterir; stok bu ekrandan güncellenmez.</p>
+      </div>
+      <button id="ct-new" class="btn btn-primary btn-lg" type="button"><svg class="i"><use href="#i-plus"/></svg><span>Yeni sayım</span></button>
+    </div>
+    <div id="ct-warnings"></div>
+
+    <form id="ct-form" class="card card-form" hidden novalidate autocomplete="off">
+      <div class="card-head">
+        <span class="icon-tile" aria-hidden="true"><svg class="i"><use href="#i-barcode"/></svg></span>
+        <div><h2>Yeni sayım</h2><p>Sayım tek bir depoya yapılır; kısmi sayımda yalnız okuttuğunuz ürünler güncellenir.</p></div>
+        <div class="card-head-end"><button id="ct-form-cancel" class="btn btn-ghost btn-sm" type="button"><svg class="i"><use href="#i-x"/></svg><span>Vazgeç</span></button></div>
+      </div>
+      <div class="form-grid">
+        <label class="span2"><span class="lbl">Depo <span class="req" aria-hidden="true">*</span></span>
+          <select id="ct-depo"></select>
+        </label>
+        <label class="span2"><span class="lbl">Başlık</span>
+          <input id="ct-title" maxlength="100" placeholder="İsteğe bağlı (boşsa depo ve tarih)">
+        </label>
+      </div>
+      <div class="form-actions">
+        <button id="ct-start" class="btn btn-success btn-lg" type="submit"><svg class="i"><use href="#i-check"/></svg><span>Sayımı başlat</span></button>
+      </div>
+    </form>
+
+    <section id="ct-list-card" class="card">
+      <div class="card-head">
+        <span class="icon-tile" aria-hidden="true"><svg class="i"><use href="#i-list"/></svg></span>
+        <div><h2>Sayımlar</h2><p>Açık bir sayıma devam edin ya da yenisini başlatın.</p></div>
+      </div>
+      <div id="ct-list"></div>
+    </section>
+
+    <div id="ct-session" hidden>
+      <section class="card">
+        <div class="card-head">
+          <span class="icon-tile" aria-hidden="true"><svg class="i"><use href="#i-barcode"/></svg></span>
+          <div><h2 id="ct-s-title">Sayım</h2><p id="ct-s-sub"></p></div>
+          <div class="card-head-end ct-head-actions">
+            <button id="ct-back" class="btn btn-ghost btn-sm" type="button"><svg class="i"><use href="#i-list"/></svg><span>Sayımlar</span></button>
+          </div>
+        </div>
+
+        <form id="ct-scan-form" class="ct-scan" autocomplete="off">
+          <label class="ct-code"><span class="lbl">Barkod / stok kodu</span>
+            <input id="ct-code" maxlength="100" enterkeyhint="done" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Okutun ya da yazıp Enter'a basın">
+          </label>
+          <label class="ct-qty"><span class="lbl">Adet</span>
+            <input id="ct-qty" value="1" inputmode="decimal" aria-label="Okutmada eklenecek adet">
+          </label>
+          <button id="ct-add" class="btn btn-primary btn-lg" type="submit"><svg class="i"><use href="#i-plus"/></svg><span>Ekle</span></button>
+          <button id="ct-cam" class="btn btn-ghost btn-lg" type="button"><svg class="i"><use href="#i-barcode"/></svg><span>Kamera</span></button>
+        </form>
+        <label class="check-line ct-kbd"><input id="ct-nokbd" type="checkbox"><span>Ekran klavyesini gizle (okuyucu / el terminali kullanıyorum)</span></label>
+
+        <div id="ct-cam-box" class="ct-cam-box" hidden>
+          <video id="ct-video" class="ct-video" playsinline muted></video>
+          <div class="ct-cam-bar"><small id="ct-cam-msg" class="muted"></small><button id="ct-cam-stop" class="btn btn-ghost btn-sm" type="button"><svg class="i"><use href="#i-x"/></svg><span>Kamerayı kapat</span></button></div>
+        </div>
+
+        <div id="ct-last" class="ct-last" hidden></div>
+      </section>
+
+      <section class="card ct-items-card">
+        <div class="card-head">
+          <span class="icon-tile" aria-hidden="true"><svg class="i"><use href="#i-list"/></svg></span>
+          <div><h2 id="ct-items-title">Okutulanlar</h2><p>Adedi düzeltmek için değiştirip Enter'a basın ya da başka alana geçin.</p></div>
+          <div class="card-head-end ct-head-actions">
+            <button id="ct-preview-btn" class="btn btn-success btn-sm" type="button"><svg class="i"><use href="#i-doc"/></svg><span>Önizle</span></button>
+            <button id="ct-cancel-btn" class="btn btn-ghost btn-sm" type="button"><svg class="i"><use href="#i-trash"/></svg><span>Sayımı iptal et</span></button>
+          </div>
+        </div>
+        <div id="ct-confirm" class="alert alert-warn" hidden>
+          <div>Bu sayım iptal edilsin mi? Okutulan adetler saklanır ama sayım kapanır; WOLVOX'a zaten hiçbir şey yazılmadı.</div>
+          <button id="ct-cancel-yes" class="btn btn-danger-solid btn-sm" type="button">Evet, iptal et</button>
+          <button id="ct-cancel-no" class="btn btn-ghost btn-sm" type="button">Vazgeç</button>
+        </div>
+        <div id="ct-items"></div>
+      </section>
+
+      <section id="ct-preview" class="card" hidden></section>
+    </div>
    </div>
   </main>
 

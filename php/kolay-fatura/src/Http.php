@@ -16,7 +16,7 @@ final class Http
         header('X-Content-Type-Options: nosniff');
         header('X-Frame-Options: DENY');
         header('Referrer-Policy: no-referrer');
-        header('Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()');
+        header('Permissions-Policy: camera=(self), microphone=(), geolocation=(), payment=()');
         header('Cross-Origin-Opener-Policy: same-origin');
         header('X-Robots-Tag: noindex, nofollow');
         if (self::isHttps($c)) {

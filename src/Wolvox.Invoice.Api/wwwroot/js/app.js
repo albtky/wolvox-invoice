@@ -2594,8 +2594,378 @@
     if (!r.mail_active) alerts(box, ["E-posta ile giriş şu an etkin değil: yukarıdaki posta ayarlarını kaydedip etkinleştirmezseniz bu kullanıcı giriş yapamaz."], "alert-warn");
   }
 
+  // ---------- Stok sayımı ----------
+  // Oturum (depo) aç, barkod/stok kodu okut (kamera, USB okuyucu, el terminali: hepsi "yaz + Enter"), adet gir, önizle.
+  // WOLVOX'a yazmaz: önizleme yalnızca fark ve TL karşılığını gösterir; stok güncelleme ayrı, onaylı aşamadır.
+  const ct = { seq: 0, sessions: [], depots: null, session: null, items: [], hot: null, preview: null, busy: false, pending: null, queue: [],
+    cam: { stream: null, timer: null, detector: null, lastCode: "", lastAt: 0 } };
+  const CT_NOKBD = "kf-count-nokbd";
+  const ctKey = () => "kf-count-session:" + (companyCode || "default");
+  const ctQ = (n) => num.format(n);
+  const ctQInput = (n) => String(n).replace(".", ",");
+  const ctWho = (u) => String(u || "").replace(/^php:/, "");
+  const ctWhen = (iso) => iso ? new Date(iso).toLocaleString("tr-TR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+  const ctSigned = (n) => (n > 0 ? "+" : "") + ctQ(n);
+  const ctCls = (n) => (n > 0 ? "ct-pos" : n < 0 ? "ct-neg" : "");
+
+  async function loadCount() {
+    const seq = ++ct.seq;
+    const warn = clear($("ct-warnings")), list = clear($("ct-list"));
+    list.append(el("div", { class: "row muted" }, el("span", { class: "spinner" }), "Sayımlar okunuyor…"));
+    let r;
+    try { r = await api("/stockcount"); }
+    catch (e) { if (seq === ct.seq) { clear(list); alerts(warn, [e.message], "alert-error"); } return; }
+    if (seq !== ct.seq) return;
+    if (r.error_code) { clear(list); alerts(warn, r.errors, "alert-error"); return; }
+    ct.sessions = r.items || [];
+    renderCountList();
+    if (ct.session) {   // açık oturum ekranı sayfaya dönüşte korunur
+      renderCountSession();
+      if (ct.pending) { const p = ct.pending; ct.pending = null; scanCode(p.code, p.qty); }   // "Stok kartı aç"tan dönüş: okutmayı tekrarla
+      return;
+    }
+    let remembered = null;
+    try { remembered = localStorage.getItem(ctKey()); } catch { /* gizli pencere */ }
+    const open = ct.sessions.find((s) => s.id === remembered && s.status === "OPEN");
+    if (open) openCount(open.id);
+    else renderCountSession();
+  }
+
+  function renderCountList() {
+    const list = clear($("ct-list"));
+    if (!ct.sessions.length) { list.append(el("div", { class: "list-empty", text: "Henüz sayım yok. “Yeni sayım” ile bir depo seçip başlayın." })); return; }
+    list.append(el("div", { class: "ct-sessions" }, ct.sessions.map((s) => el("div", { class: "ct-sess" + (s.status === "OPEN" ? "" : " closed") },
+      el("div", { class: "ct-sess-main" },
+        el("strong", { text: s.title }),
+        el("small", { class: "muted", text: s.item_count + " ürün · toplam " + ctQ(s.total_counted) + " adet · " + ctWhen(s.created_at) + " · " + ctWho(s.created_by) })),
+      el("div", { class: "ct-sess-end" }, badge(s.depo, "badge-info"), s.status === "OPEN" ? badge("Açık", "badge-ok") : badge("İptal", ""),
+        el("button", { class: "btn btn-sm " + (s.status === "OPEN" ? "btn-primary" : "btn-ghost"), type: "button", text: s.status === "OPEN" ? "Devam et" : "Görüntüle",
+          onclick: () => openCount(s.id) }))))));
+  }
+
+  async function openCount(id) {
+    const warn = clear($("ct-warnings"));
+    let r;
+    try { r = await api("/stockcount/" + encodeURIComponent(id)); } catch (e) { alerts(warn, [e.message], "alert-error"); return; }
+    if (r.error_code) { alerts(warn, r.errors, "alert-error"); return; }
+    ct.session = r.session; ct.items = r.items || []; ct.preview = null; ct.hot = null;
+    clear($("ct-last")).hidden = true;
+    try { localStorage.setItem(ctKey(), id); } catch { /* gizli pencere */ }
+    renderCountSession();
+    if (ct.session.status === "OPEN") $("ct-code").focus();
+  }
+
+  function leaveCount() {
+    stopCamera();
+    ct.session = null; ct.items = []; ct.preview = null; ct.hot = null; ct.pending = null;
+    try { localStorage.removeItem(ctKey()); } catch { /* gizli pencere */ }
+    clear($("ct-warnings"));
+    renderCountSession();
+    loadCount();
+  }
+
+  function renderCountSession() {
+    const s = ct.session, open = !!s && s.status === "OPEN";
+    $("ct-session").hidden = !s;
+    $("ct-list-card").hidden = !!s;
+    $("ct-new").hidden = !!s;
+    if (!s) return;
+    $("ct-s-title").textContent = s.title;
+    $("ct-s-sub").textContent = s.depo + " deposu · " + (open ? "açık" : "iptal edildi") + " · " + ctWhen(s.created_at) + " · " + ctWho(s.created_by);
+    $("ct-scan-form").hidden = !open; $("ct-nokbd").closest("label").hidden = !open;
+    $("ct-cancel-btn").hidden = !open;
+    if (!open) stopCamera();
+    $("ct-confirm").hidden = true;
+    renderCountItems();
+    renderCountPreview();
+  }
+
+  function renderCountItems() {
+    const open = ct.session && ct.session.status === "OPEN";
+    const total = ct.items.reduce((a, i) => a + i.counted, 0);
+    $("ct-items-title").textContent = "Okutulanlar · " + ct.items.length + " ürün · " + ctQ(total) + " adet";
+    const box = clear($("ct-items"));
+    if (!ct.items.length) { box.append(el("div", { class: "list-empty", text: open ? "Henüz ürün okutulmadı." : "Bu sayımda ürün yok." })); return; }
+    box.append(el("div", { class: "ct-items-list" }, ct.items.map((i) => {
+      const inp = el("input", { value: ctQInput(i.counted), inputmode: "decimal", "aria-label": i.stock_code + " sayılan adet", disabled: !open });
+      inp.addEventListener("change", () => setItemQty(i, inp));
+      inp.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); inp.blur(); } });
+      return el("div", { class: "ct-item" + (ct.hot === i.stock_id ? " hot" : "") },
+        el("div", { class: "ct-item-main" }, el("strong", { text: i.stock_name || i.stock_code }),
+          el("small", { class: "muted", text: i.stock_code + (i.barcode ? " · " + i.barcode : "") + " · " + i.scans + " okutma" })),
+        el("div", { class: "ct-item-end" }, inp,
+          open ? el("button", { class: "btn btn-ghost btn-sm", type: "button", title: "Oturumdan çıkar", "aria-label": i.stock_code + " çıkar", onclick: () => removeItem(i) }, icon("trash")) : null));
+    })));
+  }
+
+  function setLast(kind, nodes) {
+    const box = clear($("ct-last"));
+    box.className = "ct-last" + (kind ? " " + kind : "");
+    box.append(...nodes);
+    box.hidden = false;
+  }
+
+  async function ctPost(path, body) {
+    let r;
+    try { r = await api(path, { method: "POST", body }); }
+    catch (e) { alerts(clear($("ct-warnings")), [e.message], "alert-error"); return null; }
+    return r;
+  }
+
+  async function scanCode(rawCode, qtyText) {
+    const s = ct.session;
+    if (!s || s.status !== "OPEN") return;
+    const code = String(rawCode || "").trim();
+    if (!code) return;
+    const qty = qtyText === undefined || qtyText === "" ? 1 : parseTr(qtyText);
+    if (qty === null || !(qty > 0)) { setLast("err", [el("strong", { text: "Adet geçersiz: 0'dan büyük bir sayı girin." })]); return; }
+    if (ct.busy) { ct.queue.push([code, qtyText]); return; }   // okuyucu hızlı okutursa sıraya al
+    ct.busy = true;
+    try {
+      const r = await ctPost("/stockcount/" + s.id + "/scan", { code, quantity: qty });
+      if (!r) return;
+      if (r.error_code === "STOCK_NOT_FOUND") {
+        beep(false);
+        setLast("err", [el("strong", { text: "Stok bulunamadı: " + code }),
+          el("small", { text: "Kartı olmayan ürün: Stok ekle ile kart açın (barkod hazır gelir); sayıma dönünce aynı okutma otomatik tekrarlanır." }),
+          el("div", { class: "ct-last-actions" }, el("button", { class: "btn btn-primary btn-sm", type: "button", onclick: () => {
+            ct.pending = { code, qty: qtyText };
+            stopCamera();
+            prefillCard("#stok-ekle", { "sc-barcode": code });
+          } }, icon("box-plus"), el("span", { text: "Stok kartı aç" })))]);
+      } else if (r.error_code === "AMBIGUOUS_STOCK") {
+        beep(false);
+        setLast("warn", [el("strong", { text: "Bu barkod birden fazla stoğa ait; birini seçin:" }),
+          el("div", { class: "ct-last-actions" }, (r.candidates || []).map((c) => el("button", { class: "btn btn-ghost btn-sm", type: "button",
+            text: c.code + " · " + (c.name || ""), onclick: () => scanCode(c.code, qtyText) })))]);
+      } else if (r.error_code === "SESSION_CLOSED" || r.error_code === "NOT_FOUND") {
+        alerts(clear($("ct-warnings")), r.errors, "alert-error");
+        await openCount(s.id);
+      } else if (r.error_code) {
+        setLast("err", [el("strong", { text: (r.errors && r.errors[0]) || "Okutulamadı." })]);
+      } else {
+        beep(true);
+        const it = r.item;
+        const next = { session_id: s.id, stock_id: it.id, stock_code: it.code, stock_name: it.name, barcode: it.barcode, counted: r.counted, scans: r.scans };
+        ct.items = [next, ...ct.items.filter((x) => x.stock_id !== it.id)];
+        ct.hot = it.id; ct.preview = null;
+        setLast(r.system_balance < 0 ? "warn" : "", [el("strong", { text: it.name || it.code }),
+          el("small", { class: "muted", text: it.code + (it.barcode ? " · " + it.barcode : "") }),
+          el("div", { class: "ct-last-nums" }, el("span", {}, "Sayılan ", el("b", { text: ctQ(r.counted) })), el("span", {}, "Sistem ", el("b", { text: ctQ(r.system_balance) })),
+            el("span", {}, "Fark ", el("b", { class: ctCls(r.diff), text: ctSigned(r.diff) })))]);
+        renderCountItems(); renderCountPreview();
+      }
+    } finally {
+      ct.busy = false;
+      const q = ct.queue.shift();
+      if (q) scanCode(q[0], q[1]);
+    }
+  }
+
+  async function setItemQty(item, inp) {
+    const q = parseTr(inp.value);
+    if (q === null || q < 0) { inp.value = ctQInput(item.counted); return; }
+    const r = await ctPost("/stockcount/" + ct.session.id + "/items/" + item.stock_id, { quantity: q });
+    if (!r) return;
+    if (r.error_code) { alerts(clear($("ct-warnings")), r.errors, "alert-error"); inp.value = ctQInput(item.counted); return; }
+    ct.items = r.items || []; ct.session = r.session; ct.hot = null; ct.preview = null;
+    renderCountItems(); renderCountPreview();
+  }
+
+  async function removeItem(item) {
+    const r = await ctPost("/stockcount/" + ct.session.id + "/items/" + item.stock_id + "/delete", {});
+    if (!r) return;
+    if (r.error_code) { alerts(clear($("ct-warnings")), r.errors, "alert-error"); return; }
+    ct.items = r.items || []; ct.session = r.session; ct.hot = null; ct.preview = null;
+    renderCountItems(); renderCountPreview();
+  }
+
+  async function cancelCount() {
+    const r = await ctPost("/stockcount/" + ct.session.id + "/cancel", {});
+    if (!r) return;
+    if (r.error_code) { alerts(clear($("ct-warnings")), r.errors, "alert-error"); return; }
+    stopCamera();
+    ct.session = r.session; ct.items = r.items || [];
+    renderCountSession();
+  }
+
+  async function previewCount(btn) {
+    const text = btn.querySelector("span"), old = text.textContent;
+    btn.disabled = true; text.textContent = "Hesaplanıyor…";
+    try {
+      const r = await api("/stockcount/" + ct.session.id + "/preview");
+      if (r.error_code) { alerts(clear($("ct-warnings")), r.errors, "alert-error"); return; }
+      ct.preview = r.preview;
+      renderCountPreview();
+      $("ct-preview").scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (e) { alerts(clear($("ct-warnings")), [e.message], "alert-error"); }
+    finally { btn.disabled = false; text.textContent = old; }
+  }
+
+  function renderCountPreview() {
+    const box = clear($("ct-preview")), p = ct.preview;
+    box.hidden = !p;
+    if (!p) return;
+    const t = p.totals;
+    box.append(el("div", { class: "card-head" }, el("span", { class: "icon-tile", "aria-hidden": "true" }, icon("doc")),
+      el("div", {}, el("h2", { text: "Önizleme · " + p.depo }), el("p", { text: ctWhen(p.as_of) + " itibarıyla; WOLVOX'a yazılmadı." }))));
+    for (const w of p.warnings) box.append(el("div", { class: "alert " + (w.startsWith("ÖNİZLEME") ? "alert-info" : "alert-warn") }, el("div", {}, w)));
+    const card = (label, value, sub) => el("div", { class: "r-card" }, el("small", { text: label }), el("strong", { text: value }), sub ? el("span", { class: "muted", text: sub }) : null);
+    box.append(el("div", { class: "ct-p-cards" },
+      card("Farkın TL karşılığı (net)", TL(t.net_value), t.diff_lines_without_cost ? t.diff_lines_without_cost + " satır maliyetsiz, dahil değil" : "tahmini (Tip 7)"),
+      card("Fazla (artış)", TL(t.increase_value), t.increases + " ürün"),
+      card("Eksik (azalış)", TL(t.decrease_value), t.decreases + " ürün"),
+      card("Tüm depolar toplam stok etkisi", ctSigned(t.total_stock_effect) + " adet", t.double_count_risks ? t.double_count_risks + " satırda çift sayım riski" : "")));
+    const th = (text, cls) => el("th", { class: cls || "", text });
+    const rows = p.lines.map((l) => el("tr", {},
+      el("td", {}, el("strong", { text: l.name || l.code }), el("small", { text: l.code + (l.barcode ? " · " + l.barcode : "") }),
+        l.warnings.map((w) => el("small", { class: "ct-warn", text: "⚠ " + w }))),
+      el("td", { class: "num", text: ctQ(l.counted) }), el("td", { class: "num", text: ctQ(l.system) }),
+      el("td", { class: "num " + ctCls(l.diff), text: ctSigned(l.diff) }),
+      el("td", { class: "num", text: l.unit_cost === null || l.unit_cost === undefined ? "—" : price4.format(l.unit_cost) }),
+      el("td", { class: "num " + ctCls(l.diff_value || 0), text: l.diff_value === null || l.diff_value === undefined ? (l.diff ? "maliyet yok" : "—") : TL(l.diff_value) }),
+      el("td", { class: "num", text: ctQ(l.total_before) + " → " + ctQ(l.total_after) })));
+    box.append(el("div", { class: "ct-p-table-wrap" }, el("table", { class: "ct-p-table" },
+      el("thead", {}, el("tr", {}, th("Ürün"), th("Sayılan", "num"), th("Sistem", "num"), th("Fark", "num"), th("Birim maliyet ₺", "num"), th("Fark ₺", "num"), th("Tüm depolar", "num"))),
+      el("tbody", {}, rows))));
+  }
+
+  // ---- yeni sayım ----
+  async function openCountForm() {
+    const f = $("ct-form"), warn = clear($("ct-warnings"));
+    f.hidden = false;
+    if (!ct.depots) {
+      let r;
+      try { r = await api("/stockcount/depots"); } catch (e) { alerts(warn, [e.message], "alert-error"); return; }
+      if (r.error_code) { alerts(warn, r.errors, "alert-error"); return; }
+      ct.depots = r;
+    }
+    const sel = clear($("ct-depo"));
+    sel.append(el("option", { value: "", text: "Depo seçin…" }), ...ct.depots.items.filter((d) => d && d !== ".").map((d) => el("option", { value: d, text: d })));
+    $("ct-title").value = "";
+    sel.focus();
+  }
+
+  async function startCount(ev) {
+    ev.preventDefault();
+    const warn = clear($("ct-warnings"));
+    const depo = $("ct-depo").value;
+    if (!depo) { alerts(warn, ["Depo seçin."], "alert-error"); return; }
+    const btn = $("ct-start"); btn.disabled = true;
+    try {
+      const r = await api("/stockcount", { method: "POST", body: { depo, title: $("ct-title").value.trim() || null } });
+      if (r.error_code) { alerts(warn, r.errors, "alert-error"); return; }
+      $("ct-form").hidden = true;
+      await openCount(r.session.id);
+    } catch (e) { alerts(warn, [e.message], "alert-error"); }
+    finally { btn.disabled = false; }
+  }
+
+  // ---- geri bildirim: kısa ses + titreşim (kullanıcı hareketinden sonra çalışır; desteklenmezse sessiz) ----
+  let audioCtx = null;
+  function beep(ok) {
+    try { if (navigator.vibrate) navigator.vibrate(ok ? 40 : [80, 60, 80]); } catch { /* destek yok */ }
+    try {
+      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.frequency.value = ok ? 1100 : 220; g.gain.value = 0.08;
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start(); o.stop(audioCtx.currentTime + (ok ? 0.08 : 0.25));
+    } catch { /* destek yok */ }
+  }
+
+  // ---- kamera ile barkod okuma (tarayıcının BarcodeDetector'ı: Chrome/Android, Edge). Desteklemeyen tarayıcıda okuyucu / elle giriş kullanılır. ----
+  function camMsg(text, isError) {
+    const m = $("ct-cam-msg");
+    m.textContent = text;
+    m.className = isError ? "ct-neg" : "muted";
+  }
+
+  async function startCamera() {
+    const box = $("ct-cam-box");
+    box.hidden = false;
+    $("ct-video").hidden = true;   // kamera gerçekten açılana kadar boş siyah kutu görünmesin
+    if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      camMsg("Kamera yalnızca güvenli bağlantıda (https) açılır.", true); return;
+    }
+    if (!("BarcodeDetector" in window)) {
+      camMsg("Bu tarayıcı kamerayla barkod okumayı desteklemiyor (ör. iPhone Safari). Barkod okuyucu / el terminali kullanın ya da kodu yazın.", true); return;
+    }
+    try {
+      const supported = await window.BarcodeDetector.getSupportedFormats();
+      const want = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "itf", "codabar", "qr_code", "data_matrix"].filter((f) => supported.includes(f));
+      ct.cam.detector = new window.BarcodeDetector(want.length ? { formats: want } : undefined);
+      ct.cam.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
+    } catch (e) {
+      stopCamera(true);
+      camMsg(e && e.name === "NotAllowedError" ? "Kamera izni verilmedi. Tarayıcı ayarlarından bu site için kamerayı açın." : "Kamera açılamadı: " + (e && e.message ? e.message : "bilinmeyen hata"), true);
+      return;
+    }
+    const v = $("ct-video");
+    v.hidden = false;
+    v.srcObject = ct.cam.stream;
+    try { await v.play(); } catch { /* kullanıcı hareketi gerekebilir */ }
+    camMsg("Barkodu çerçeveye tutun; okununca otomatik eklenir.", false);
+    const tick = async () => {
+      if (!ct.cam.stream) return;
+      try {
+        if (v.readyState >= 2) {
+          const found = await ct.cam.detector.detect(v);
+          const code = found && found[0] && found[0].rawValue;
+          const now = Date.now();
+          if (code && !(code === ct.cam.lastCode && now - ct.cam.lastAt < 2500)) {   // aynı barkodu arka arkaya saymasın
+            ct.cam.lastCode = code; ct.cam.lastAt = now;
+            await scanCode(code, $("ct-qty").value.trim());
+          } else if (code) ct.cam.lastAt = now;
+        }
+      } catch { /* kare okunamadı: bir sonrakinde dener */ }
+      if (ct.cam.stream) ct.cam.timer = setTimeout(tick, 180);
+    };
+    ct.cam.timer = setTimeout(tick, 300);
+  }
+
+  function stopCamera(keepBox) {
+    clearTimeout(ct.cam.timer); ct.cam.timer = null;
+    if (ct.cam.stream) for (const t of ct.cam.stream.getTracks()) t.stop();
+    ct.cam.stream = null; ct.cam.lastCode = "";
+    const v = $("ct-video"); if (v) v.srcObject = null;
+    if (!keepBox) $("ct-cam-box").hidden = true;
+  }
+
+  function initCount() {
+    let nokbd = false;
+    try { nokbd = localStorage.getItem(CT_NOKBD) === "1"; } catch { /* gizli pencere */ }
+    $("ct-nokbd").checked = nokbd;
+    $("ct-code").inputMode = nokbd ? "none" : "text";
+    $("ct-nokbd").addEventListener("change", (e) => {
+      $("ct-code").inputMode = e.target.checked ? "none" : "text";
+      try { localStorage.setItem(CT_NOKBD, e.target.checked ? "1" : "0"); } catch { /* gizli pencere */ }
+      $("ct-code").focus();
+    });
+    $("ct-scan-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const code = $("ct-code").value, qty = $("ct-qty").value.trim();
+      $("ct-code").value = "";
+      $("ct-qty").value = "1";
+      scanCode(code, qty);
+      $("ct-code").focus();
+    });
+    $("ct-cam").addEventListener("click", () => (ct.cam.stream ? stopCamera() : startCamera()));
+    $("ct-cam-stop").addEventListener("click", () => stopCamera());
+    $("ct-new").addEventListener("click", openCountForm);
+    $("ct-form-cancel").addEventListener("click", () => { $("ct-form").hidden = true; });
+    $("ct-form").addEventListener("submit", startCount);
+    $("ct-back").addEventListener("click", leaveCount);
+    $("ct-preview-btn").addEventListener("click", (e) => previewCount(e.currentTarget));
+    $("ct-cancel-btn").addEventListener("click", () => { $("ct-confirm").hidden = false; });
+    $("ct-cancel-no").addEventListener("click", () => { $("ct-confirm").hidden = true; });
+    $("ct-cancel-yes").addEventListener("click", cancelCount);
+    document.addEventListener("visibilitychange", () => { if (document.hidden) stopCamera(); });   // arka plana geçince kamera kapanır
+  }
+  initCount();
+
   // ---------- görünüm: sihirbaz / Faturalar / Cari ekle / Stok ekle ----------
-  const VIEWS = { "#faturalar": "invoices-view", "#gelen-faturalar": "incoming-view", "#periyodik": "recurring-view", "#ayarlar": "settings-view", "#rapor": "report-view", "#cari-ekle": "customer-card-view", "#stok-ekle": "stock-card-view" };
+  const VIEWS = { "#faturalar": "invoices-view", "#gelen-faturalar": "incoming-view", "#periyodik": "recurring-view", "#ayarlar": "settings-view", "#rapor": "report-view", "#cari-ekle": "customer-card-view", "#stok-ekle": "stock-card-view", "#sayim": "count-view" };
   function route() {
     const view = VIEWS[location.hash] || "wizard-view";
     for (const id of ["wizard-view", ...Object.values(VIEWS)]) $(id).hidden = id !== view;
@@ -2603,6 +2973,8 @@
     $("nav-incoming").classList.toggle("active", view === "incoming-view");
     $("nav-report").classList.toggle("active", view === "report-view");
     $("nav-recurring").classList.toggle("active", view === "recurring-view");
+    $("nav-count").classList.toggle("active", view === "count-view");
+    if (view === "count-view") loadCount(); else stopCamera();   // sayıma her gelişte güncel liste; başka sayfada kamera kapalı
     $("user-link").classList.toggle("active", view === "settings-view");
     // .NET arayüzünde Ayarlar yok: hash elle yazıldıysa sihirbaza dön
     if (view === "settings-view" && !(state.me && state.me.settings)) { location.hash = ""; return; }
