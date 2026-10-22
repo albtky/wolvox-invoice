@@ -253,7 +253,10 @@ public sealed class InvoiceApiService(
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 log.LogError("WOLVOX faturası EDM'ye yüklenemedi: {Id} {Uuid} zincir: {Chain}", invoiceId, uuid, ErrorText.Chain(ex));
-                return Fail("EDM_ERROR", "EDM'ye taslak yüklenemedi ya da WOLVOX'a yazılamadı. EDM'de bu ETTN ile kayıt oluşmuş olabilir; tekrar denerseniz önce EDM'de aranır (çift belge oluşmaz).", uuid);
+                // EDM'nin kendi hata metni (ör. "üretilen fatura numarası daha önce kullanılmış, … yeni seri tanımlamalısınız") kullanıcıya gösterilir; portal akışıyla aynı biçim
+                var detail = ex.Message.Split('\n')[0].Trim();
+                if (detail.Length > 300) detail = detail[..300];
+                return Fail("EDM_ERROR", $"EDM'ye taslak yüklenemedi ya da WOLVOX'a yazılamadı ({ex.GetType().Name}: {detail}). EDM'de bu ETTN ile kayıt oluşmuş olabilir; tekrar denerseniz önce EDM'de aranır (çift belge oluşmaz).", uuid);
             }
         }
         finally
