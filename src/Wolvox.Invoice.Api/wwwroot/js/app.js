@@ -2881,6 +2881,47 @@
     m.className = isError ? "ct-neg" : "muted";
   }
 
+  // Yedek okuyucu (tarayıcıda BarcodeDetector yoksa, ör. iPhone Safari): ZXing (js/lib/zxing-library.min.js, @zxing/library 0.21.3).
+  // Yalnızca gerektiğinde yüklenir; SRI ile doğrulanır (kaynak/sürüm: js/lib/zxing-library-SOURCE.txt).
+  const ZXING_URL = "js/lib/zxing-library.min.js";
+  const ZXING_SRI = "sha384-BzBxP10ZE72aitqj5UMmUsbKFliP/DZqA8Wq+BNNhlIJDGoEd1tpkMYXOg9+n6sB";
+  function loadZxing() {
+    if (window.ZXing) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = ZXING_URL; s.integrity = ZXING_SRI;
+      s.onload = () => (window.ZXing ? resolve() : reject(new Error("Barkod kütüphanesi başlatılamadı.")));
+      s.onerror = () => reject(new Error("Barkod kütüphanesi yüklenemedi."));
+      document.head.append(s);
+    });
+  }
+
+  /** BarcodeDetector.detect(video) ile aynı sözleşme: [{rawValue}] ya da []. Kareyi küçültüp ZXing ile çözer. */
+  function makeZxingDetector() {
+    const Z = window.ZXing;
+    const F = Z.BarcodeFormat;
+    const hints = new Map();
+    hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.CODE_128, F.CODE_39, F.ITF, F.CODABAR, F.QR_CODE, F.DATA_MATRIX]);
+    hints.set(Z.DecodeHintType.TRY_HARDER, true);
+    const reader = new Z.MultiFormatReader();
+    reader.setHints(hints);
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    return {
+      async detect(video) {
+        const w = video.videoWidth, h = video.videoHeight;
+        if (!w || !h) return [];
+        const scale = Math.min(1, 960 / w);
+        canvas.width = Math.round(w * scale); canvas.height = Math.round(h * scale);
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        try {
+          const bitmap = new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(canvas)));
+          return [{ rawValue: reader.decodeWithState(bitmap).getText() }];
+        } catch { return []; }   // barkod bulunamadı (NotFoundException) ya da bozuk kare: normal, bir sonrakini dener
+      },
+    };
+  }
+
   async function startCamera() {
     const box = $("ct-cam-box");
     box.hidden = false;
@@ -2888,13 +2929,18 @@
     if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       camMsg("Kamera yalnızca güvenli bağlantıda (https) açılır.", true); return;
     }
-    if (!("BarcodeDetector" in window)) {
-      camMsg("Bu tarayıcı kamerayla barkod okumayı desteklemiyor (ör. iPhone Safari). Barkod okuyucu / el terminali kullanın ya da kodu yazın.", true); return;
-    }
     try {
-      const supported = await window.BarcodeDetector.getSupportedFormats();
-      const want = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "itf", "codabar", "qr_code", "data_matrix"].filter((f) => supported.includes(f));
-      ct.cam.detector = new window.BarcodeDetector(want.length ? { formats: want } : undefined);
+      if ("BarcodeDetector" in window) {
+        const supported = await window.BarcodeDetector.getSupportedFormats();
+        const want = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "itf", "codabar", "qr_code", "data_matrix"].filter((f) => supported.includes(f));
+        ct.cam.detector = new window.BarcodeDetector(want.length ? { formats: want } : undefined);
+        ct.cam.interval = 180;
+      } else {
+        camMsg("Barkod okuyucu hazırlanıyor…", false);
+        await loadZxing();
+        ct.cam.detector = makeZxingDetector();
+        ct.cam.interval = 250;   // ZXing kareyi kendisi çözer: biraz daha seyrek
+      }
       ct.cam.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
     } catch (e) {
       stopCamera(true);
@@ -2919,7 +2965,7 @@
           } else if (code) ct.cam.lastAt = now;
         }
       } catch { /* kare okunamadı: bir sonrakinde dener */ }
-      if (ct.cam.stream) ct.cam.timer = setTimeout(tick, 180);
+      if (ct.cam.stream) ct.cam.timer = setTimeout(tick, ct.cam.interval || 180);
     };
     ct.cam.timer = setTimeout(tick, 300);
   }

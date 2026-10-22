@@ -1,0 +1,12 @@
+zxing-library.min.js
+  Paket   : @zxing/library 0.21.3 (zxing-js, ZXing'in JavaScript portu)
+  Kaynak  : https://registry.npmjs.org/@zxing/library/-/library-0.21.3.tgz -> package/umd/index.min.js
+            (aynı dosya https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js)
+  Depo    : https://github.com/zxing-js/library
+  Eklendi : 2026-10-23 (iPhone/Safari'de kamerayla barkod okuma yedegi; Chrome/Android'de tarayicinin BarcodeDetector'i kullanilir)
+  SHA-256 : d7cc8f69dd70bdcf3ac00c9ae572bf2acb9f4132ba379c72df842e4db918652d
+  SRI     : sha384-BzBxP10ZE72aitqj5UMmUsbKFliP/DZqA8Wq+BNNhlIJDGoEd1tpkMYXOg9+n6sB
+  Lisans  : zxing-library-LICENSE.txt (Apache License 2.0; paketin LICENSE dosyasi). Dikkat: npm package.json "MIT" yaziyor,
+            paketin kendi LICENSE dosyasi Apache 2.0 - ikisi de izin vericidir, burada paketle gelen LICENSE esas alinir.
+  Dogrulama: dosya npm tarball'indaki ile birebir (SHA-256 karsilastirildi); XMLHttpRequest/fetch/eval/WebSocket/localStorage kullanmaz.
+  Guncelleme: yalnizca surum sabitlenerek, ayni yontemle (tarball ile karsilastir); js/app.js'teki SRI degerini de guncelle.
