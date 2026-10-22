@@ -15,6 +15,9 @@ if (args.Length == 0 || args[0] is "-h" or "--help")
     Console.WriteLine("""
         Kullanım (varsayılan --target test; çok şirketli kurulumda her komuta --company <kod> eklenebilir, ör. --company 007 --target prod):
           check-connection                                 WOLVOX DB'ye salt okunur bağlantı testi
+          stock-find <kod|barkod>                           Stok kartını bul (kesin eşleşme)
+          stock-balance <kod|barkod|BLKODU> [--at <t>]      Depo bazında bakiye + Tip 7 maliyet (salt okunur)
+          stock-cost-verify [--fis <id> | --last <n>] [--details <n>]   WOLVOX sayım fişlerini bizim hesapla karşılaştır (fiyat, bakiye)
           process <invoice.json>                            Doğrula/eşleştir/hesapla, external_id rezerve et (yazmaz)
           plan <invoice.json> --counter <id> [--at <t>] [--user <ad>] [--cash <kasa>]   DRY_RUN yazma planı
           compare-golden <invoice.json> --golden <BLKODU>   Planı WOLVOX'un kestiği faturayla karşılaştır
@@ -66,6 +69,11 @@ try
     {
         case "check-connection":
             return await CheckConnection(db);
+        case "stock-find":
+        case "stock-balance":
+        case "stock-cost-verify":
+        case "stock-movements":
+            return await StockCountCommands.RunAsync(args, db);
         case "process":
             if (args.Length < 2) { Console.Error.WriteLine("process <invoice.json>"); return 2; }
             return await Process(args[1], options, db, envPath);

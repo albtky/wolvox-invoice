@@ -1,0 +1,106 @@
+# Stok Sayım Modülü — Tasarım Taslağı
+
+Durum: **taslak (2026-10-22), kod yok.** Bu dosya dikte edilen isteğin temize çekilmiş hâli ve önerilen tasarımdır. WOLVOX'a yazım henüz hiçbir yerde doğrulanmadı; aşağıdaki "Doğrulanacaklar" bitmeden yazma kodu yazılmaz.
+
+## 1. İstek (temize çekilmiş)
+
+Gelen fatura işleme modülüne benzer yeni bir modül (Kolay Fatura'da yeni sayfa) geliştirilecek. Amaç stok sayımını kolaylaştırmak:
+
+1. Kullanıcı ürünü **barkod okutarak** (el terminali, USB okuyucu ya da telefon kamerası) bulur.
+2. Ürün **stokta yoksa** aynı ekrandan **stok kartı açılır** (mevcut "Stok ekle" akışı kullanılır; barkod hazır gelir).
+3. Kullanıcı sayılan **adedi girer**.
+4. Sayım sonucu **AKINSOFT WOLVOX stoğuna işlenir** (sayım farkı stok hareketi olarak).
+5. İş akışı: önce sayım listesi toplanır ve gözden geçirilir, sonra kullanıcı onayıyla WOLVOX'a işlenir (fatura akışındaki "önizle → onayla" mantığı).
+
+## 2. Akış
+
+```
+Sayım oturumu aç (şirket, depo, tarih, açıklama)
+  └─ Barkod okut ─► STOK_BARKOD / STOK.BARKODU ile eşle
+        ├─ bulundu  ─► ad + sistem bakiyesi göster ─► adet gir ─► satıra ekle
+        └─ bulunamadı ─► "Stok kartı aç" (barkod dolu) ─► adet gir ─► satıra ekle
+  └─ Liste: barkod · stok · sistem bakiyesi · sayılan · fark   (aynı barkod tekrar okutulursa adet toplanır / düzeltilir)
+  └─ Önizle (DRY_RUN planı: hangi stokta kaç fark hareketi) ─► Onayla ─► WOLVOX'a işle
+```
+
+Ürün kuralları:
+- Aynı barkod aynı oturumda iki satır olmaz; tekrar okutma +1 ya da adet güncelleme (kullanıcı ayarı).
+- Sayılmayan stoklara dokunulmaz (kısmi sayım). "Sayılmayanları sıfırla" ayrı, açık onaylı bir seçenek; varsayılan kapalı.
+- Barkod eşleşmesi kesin eşleşmedir (ad ile otomatik seçim yok; fatura modülündeki kural).
+- Oturum taslağı sunucuda saklanır (telefon/terminal kapansa kaybolmaz); onaylanınca kilitlenir, aynı oturum iki kez işlenemez (idempotency).
+
+## 3. WOLVOX şeması (docs/schema/wolvox-schema-raw.txt'ten, yalnızca şema; davranış doğrulanmadı)
+
+| Tablo | Not |
+|---|---|
+| `STOKDEPO_SAYIM` | Ham sayım satırı: `BLSTKODU`, `MIKTARI`, `BIRIMI`, `DEPO_ADI`, `TARIHI`, `DURUMU`, `BLSAYIMKODU`, `SERINO`, `SOURCE_APP` |
+| `STOK_SAYIM_SONUC` | Sayım sonuç fişi (üst): `DEPO_ADI`, `ISLEM_TARIHI`, `ACIKLAMA`, `TOPLAM_TUTAR`, `MALIYET_TIPI`, `GM_ENTEGRASYON`… |
+| `STOK_SAYIM_SONUC_DT` | Sonuç satırı: `BLMASKODU` (üst), `BLSTKODU`, `MIKTARI_ENV` (envanter), `MIKTARI_SAYIM`, `MIKTARI_FARK`, `BIRIM_FIYATI`, `TOPLAM_TUTAR` |
+| `STOKHR` | Stok hareketi; `BLSAYIMKODU` sayım bağlantısı, `DEVIR` bayrağı, `EVRAK_NO`, `DEPO_ADI`, `SOURCE_APP` |
+| `STOK_BARKOD` | Ek barkodlar (`BARKODU`, `BIRIMI`); ana barkod `STOK.BARKODU` |
+
+Mevcut yeniden kullanım: stok kartı yazımı `CardWriteService` (+ `WOLVOX_ALLOW_CARD_WRITE`), yazım koruması `WriteGuard`, onay akışı `InvoiceApiService`/`WebInvoiceService` kalıbı, çok şirketli çalışma (`X-Company`, şirket başına depo).
+
+## 4. Doğrulanacaklar (kod yazılmadan ÖNCE, salt okunur)
+
+WOLVOX sayımı nasıl kaydediyor? Referans olarak kullanıcının WOLVOX'ta yapacağı **küçük bir deneme sayımı** (WEB test DB'de) ya da 001/007'deki mevcut sayım kayıtları (`STOK_SAYIM_SONUC` doluysa) okunur:
+
+1. Sayım sonucu hangi tablolara ne yazıyor (`STOK_SAYIM_SONUC` + `_DT` + `STOKHR` + `STOKDEPO_SAYIM`)? `compare-golden` yöntemiyle alan alan çıkarılır.
+2. Fark hareketi `STOKHR`'de nasıl görünüyor (`TUTAR_TURU`, giriş/çıkış alanları `KPB_GMIK`/`KPB_CMIK`, `EVRAK_NO`, `BLSAYIMKODU`, `DEVIR`)?
+3. Birim fiyatı/maliyet (`MALIYET_TIPI`, `BIRIM_FIYATI`) hangi kurala göre dolduruluyor; `STOK` bakiye alanları tetikleyiciyle mi güncelleniyor?
+4. Depo kavramı: `DEPO_ADI` şirket başına hangi değerler (001/007)?
+5. Seri numaralı / varyantlı / birim çevirmeli stoklar (ilk sürümde açık hata ile reddedilir).
+
+Doğrulanamayan durum **açık hatayla durur**; şema adı uydurulmaz (proje kuralı).
+
+## 5. Güvenlik ve yazma
+
+- Yazma yolu: yalnızca sunucudaki API servisi, `WriteGuard` arkasında; yeni bayrak **`WOLVOX_ALLOW_STOCKCOUNT_WRITE`** (varsayılan false). Production'a Claude yazmaz; ilk deneme WEB test DB'de, kullanıcı yedeği + onayıyla.
+- Kart açma mevcut `WOLVOX_ALLOW_CARD_WRITE` bayrağına tabidir.
+- Sayım fişi geri alınamaz hareket üretir → önizleme zorunlu, onay sayfa içinde (gömülü tarayıcıda `confirm()` yok).
+- Kullanıcı/zaman/oturum kimliği `web_audit`'e yazılır.
+
+## 6. Önerilen aşamalar
+
+1. **Keşif** (salt okunur): §4'teki sorular, referans sayımla `docs/wolvox-invoice-write-model.md` §17 olarak yazılır.
+2. **Sayım oturumu + barkod okutma** (WOLVOX'a yazmadan): oturum deposu (`submissions.db`), barkod arama uçları, fark önizlemesi, telefon dostu ekran (kamera barkodu: tarayıcı `BarcodeDetector`, yoksa USB/terminal okuyucu klavye girişi).
+3. **Stok kartı aç entegrasyonu** (mevcut Stok ekle'yi barkodla aç).
+4. **WOLVOX'a işleme**: plan + `compare-golden` doğrulaması + `WriteGuard` + test DB provası.
+5. Canlı: 001/007'de küçük bir depo/rafla ilk sayım birlikte incelenir.
+
+## 8. Keşif bulguları — 001 (salt okunur, 2026-10-23; `scripts/discovery/stock-count*.sql`)
+
+- **Depolar (`DEPO`):** PRODOSMAGAZA, ".", SOYDAN, CARSIYAPI, BELSA. `AYAR.DEPO_KULLAN=1`, `DEPO_BAZINDA_STOK_LIMITI=1`. 001'de STOKHR hareketi yalnızca PRODOSMAGAZA (26336), SOYDAN (12), YASAR (2) için var; CARSIYAPI/BELSA hareketi yok (007'de bakılacak).
+- **Kayıt:** 36 sayım fişi (`STOK_SAYIM_SONUC`), 6474 satır (`_DT`), 6473 sayımlı `STOKHR`; `STOKDEPO_SAYIM` **boş (kullanılmıyor)**. Fiş başlığı: `ACIKLAMA='Sayım Düzenleme'`, `DEPO_ADI`, `ISLEM_TARIHI`, `MALIYET_TIPI` (1/6/7), `HESAP` ('$'/'TL'), `TOPLAM_TUTAR`, `KAYDEDEN`; `GM_ENTEGRASYON`/`SUBE_KODU` boş.
+- **Satır (`_DT`):** `MIKTARI_ENV` = sistem bakiyesi (artı satırlarda null), `MIKTARI_SAYIM` (sayılmayan satırlarda null = 0), `MIKTARI_FARK` = sayılan − sistem; `BIRIM_FIYATI` ve `TOPLAM_TUTAR` (= fark × birim fiyat, eksi fark eksi tutar) fişte tutulur, bazı satırlarda null (maliyeti yok).
+- **Stok hareketi (`STOKHR`):** satır başına 1 hareket; `BLSAYIMKODU` = fiş `BLKODU`; `EVRAK_NO` = `SH`+5 hane (`FATURAFISSAYAC` BLKODU 13, SAYACKODU `WOLVOX_SH`, açıklama "Stok Hareket Evrak No Sayacı", 001); `ACIKLAMA='Stok Sayımı ve Düzenleme'`; artı fark: `TUTAR_TURU=1`, `KPB_GMIK`=miktar; eksi fark: `TUTAR_TURU=0`, `KPB_CMIK`=miktar; `MIKTARI` her zaman pozitif; **tüm tutar/fiyat alanları 0** (sayım maliyeti yalnızca fişte); `DEVIR=0`, `IADE=0`, `DEPO_ADI` = fişin deposu.
+- **Bakiye:** `STOK`'ta bakiye kolonu yok; bakiye `STOKHR` toplamından (`KPB_GMIK` − `KPB_CMIK`, depo bazında) gelir. Örnek stok 11294: üç sayım girişi (10+5+10) = 25.
+- **Fiyat gözlemleri (001):** `MALIYET_TIPI` 7 (32 fiş, en yaygın) fiyatı son alış/hareket fiyatlarıyla örtüşmüyor (stok 7575: 519,9500375 TL iki ayrı tarihte aynı; alış hareketleri 2006–3515 TL); tip 1 fişinde stok 11294 için 32 $; tip 6/34 fişlerinde fiyat boş. Artı satırda `ENV` boş olabilir (bakiye 0), eksi bakiyeli stoka sayım yapılabiliyor (`ENV`=−5, fark +5). `SH` sayacı sayımla sınırlı değil, tüm stok hareketlerinde kullanılır (SH02432…), eski sayımlarda `STOKHR.BLSAYIMKODU` boş (2022 öncesi).
+- **007:** `DEPO` yalnızca MAGAZAKASA ve TEKNIKDEPO (CARSIYAPI/BELSA **001'in** depoları, 001'de henüz hareketsiz); 25 fiş, 4840 satır, `STOKHR` sayımlı 36 (eski sayımlarda bağlantı yok); fişlerin hepsi `MALIYET_TIPI=7`, `HESAP='$'`; yapı 001'le aynı (artı fark `TUTAR_TURU=1`/`KPB_GMIK`, eksi `TUTAR_TURU=0`/`KPB_CMIK`, tutarlar 0, `SH` sayacı 07787'ye kadar). Dolu `ENV` + dolu `SAYIM` satırları var (ENV=−2, SAYIM=22, FARK=24), yani ENV sistem bakiyesidir. `STOKHR.DEPO_ADI` NULL olan eski hareketler var (001'de 1646) → depo bakiyesinde NULL'ın hangi depoya sayılacağı kararı gerekir.
+- **Maliyet çözümü (001, elle doğrulandı, 2026-10-23):**
+  - **Tip 7 = ağırlıklı ortalama alış maliyeti (KPB/TL).** `BIRIM_FIYATI = Σ STOKHR.KPB_TUTARI / Σ STOKHR.MIKTARI`, yalnızca `TUTAR_TURU=1` hareketler, `TARIHI` ≤ fiş tarihi, `SILINDI=0`, **fişin kendi hareketleri hariç**, fiyatsız girişler (sayım, `SH…`, `AF` fiyatı null) paydaya girer. Örnek stok 7575: (6020,5134 + 2298,6872) / (5+7+3+1) = 519,9500375 ✓ (fiş 32 ve 33). Stok 16 fiş 33: −718,9457 / −4 = 179,7364167 ✓ (eksi miktarlı girişler dahil). `TOPLAM_TUTAR = FARK × BIRIM_FIYATI`.
+  - **Tip 1 = Alış fiyatı-1** (`STOK_FIYAT`, `ALIS_SATIS=1`, `FIYAT_NO=1`, `HESAP` ile aynı para birimi): stok 11294, 32 $ × 5 = 160 ✓.
+  - **Tip 6:** fiyat yok (boş). Fiş 5 (2022) kendi hareketini de ortalamaya katmış görünüyor (eski sürüm davranışı); güncel davranış kendini hariç tutuyor.
+  - Henüz doğrulanmadı: `HESAP='$'` fişlerinde tip 7 `DOVIZ_TUTARI`/döviz mi kullanıyor (007: 52,7857 vb.), `HESAP` TL/$ seçimini WOLVOX neye göre yapıyor. **Kodda bunu doğrulama aracı kanıtlar:** mevcut fişlerin fiyatı yeniden hesaplanıp `BIRIM_FIYATI` ile karşılaştırılır (`compare-golden` mantığı); uyuşmayan stokta fiyat boş bırakılıp rapor "maliyet bilinmiyor" der.
+- **Doğrulama aracı sonucu (2026-10-23, `stock-cost-verify`, salt okunur; 001 + 007):**
+  - **Güncel Tip 7 kuralı** (`StockCalculator.Tip7Rule`): yalnız `MALIYETE_EKLE=1` girişler (sayım hareketlerinde 0); depo adı dolu `DEVIR=1` hareketleri (devir depo kopyaları) hariç; `HESAP='$'` fişlerinde `DOVIZ_TUTARI` kullanılır ve tutarı 0 olan girişler hariç; maliyet 0 çıkarsa fiyat boş. Fiyat karşılaştırması göreli tolerans (milyonda 10). Önceki "tüm girişler" varyantı yalnız birkaç stokta tutuyordu; fiş 5'in "kendi hareketini katmış" görünümü de bu kuralla açıklandı (sayım girişi ME=0).
+  - **001:** fiyatlı 2016 satırın 2005'i eşleşti (%99,5), gerçek fark 11, "WOLVOX boş / biz dolu" 69 (WOLVOX bazı stoklarda hesaplayıp yazmıyor; nedeni bilinmiyor). Fiş 5: 179/179, fiş 7: 200/200, fiş 14: 1/1, fiş 32 (3891 satır, TL): 1569 eşleşen / 21 fark (çoğu kuruş altı yuvarlama, tolerans sonrası azaldı).
+  - **007:** son fişler (2023, `$`) büyük ölçüde tutuyor (fiş 25: 3/4 fiyat, bakiye 6/6); 2017–2022 eski fişler farklı dönem kayıtları (hareket bayrakları farklı) tutmuyor; bunlar kapsam dışı.
+  - **Depo bakiyesi:** `Σ KPB_GMIK − Σ KPB_CMIK`, **yalnız fişin deposu** (DEPO_ADI boş hareketler sayılmaz) kuralı güncel fişlerde en iyi: fiş 32 3855/3891, fiş 31 140/142, fiş 33 56/58 (boş depoyu ana depoya katınca 3477/3891'e düşüyor). Kalan ~%1 fark nedeni bilinmiyor (tarih/saat sınırı ya da başka hareket türü olabilir). 2022'deki ilk fişlerde (YASAR) bu kural tutmaz.
+  - Henüz doğrulanmayan: Tip 1 (`STOK_FIYAT` alış fiyatı-1) için otomatik denetim, `HESAP='TL'` kuralının 007'de denenmesi (007 fişleri hep `$`), WOLVOX'un fiyatı neden boş bıraktığı.
+- **Kayıt kalitesi:** fiş 32 toplam −3,69e15 (bozuk, 6419 satırında −6,4 birim fiyat gibi uç değerler de var); raporda aşırı değerler işaretlenir.
+- **Açık:** `HESAP` ($/TL) etkisi ve tip 6 anlamı.
+
+## 7. Kullanıcı kararları (2026-10-22)
+
+- **Çok depo:** Çarşıyapı ve Belsa (`DEPO_ADI` değerleri keşifte WOLVOX'tan okunup eşlenecek). Sayım oturumu tek depoya bağlıdır; depo oturum açılırken seçilir.
+- **Cihazlar:** cep telefonu (kamera ile okutma), bilgisayar + USB barkod okuyucu, el terminali. Ekran telefon dostu olmalı; okuyucu/terminal klavye girişi gibi çalışır (Enter ile biter), kamera için tarayıcı `BarcodeDetector` (yoksa JS kütüphanesi, `js/lib/` altına; `vendor` klasör adı `.gitignore`'da).
+- **Kapsam:** genelde **kısmi sayım**: yalnızca okutulan stoklar güncellenir; sayılmayanlar sıfırlanmaz.
+- **Stok miktarı fiziksel sayıma göre güncellenir** (fark = sayılan − sistem bakiyesi, depo bazında).
+- **Birim maliyet:** önce WOLVOX'un mevcut stok değerleme yönteminden alınır; **maliyet yöntemi değiştirilmez**, WOLVOX'un muhasebe ve stok değerleme mantığı korunur. Maliyetin hangi alandan/kuraldan (`STOK_SAYIM_SONUC.MALIYET_TIPI`, `STOK` maliyet alanları) geldiği keşifte referans sayımla doğrulanır; bulunamazsa açık hatayla durur, tahmin edilmez.
+- **Onaylanan kararlar (2026-10-23, salt okunur aşama sonrası):**
+  1. **Çarşıyapı/Belsa ilk sayımı:** WOLVOX gibi yalnız o depo düzeltilir; önizleme "tüm depolar toplamına etkisi"ni ve çift sayım riskini (ürün ana depoda da görünüyorsa) açıkça gösterir. Transfer yazılmaz.
+  2. **Belirsiz maliyet:** rapor kendi hesabımızı "tahmini" etiketiyle gösterir; fişe (`BIRIM_FIYATI`) yalnız kuralın doğruladığı satırlarda fiyat yazılır, belirsiz satırda boş bırakılır ve raporda "maliyet doğrulanamadı" yazar.
+  3. **Fiş başlığı:** her iki şirkette Tip 7 + `HESAP='TL'`; 007'de TL kuralı ilk gerçek sayımdan önce test fişiyle doğrulanır.
+  - **Aşama sınırı:** stok güncelleme (WOLVOX'a sayım yazma) için ayrıca açık onay alınmadan kod yazılmaz.
+- **Rapor:** sayım farkının TL karşılığı (fark × birim maliyet) satır ve toplam olarak raporda gösterilir (artı/eksi ayrı), önizlemede de görünür; `STOK_SAYIM_SONUC_DT.BIRIM_FIYATI/TOPLAM_TUTAR` ile uyumlu olmalı.
