@@ -1011,3 +1011,16 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
 #code-method button { flex: 1 1 0; justify-content: center; min-width: 0; }
 .code-head { display: block; }
 .code-head .seg { margin-top: .45rem; }
+
+/* Dar ekran / tablet: kullanıcı simgesi ve Çıkış, logonun yanında SAĞ ÜSTTE; sayfa düğmeleri altta, şirket seçici en altta tam genişlik */
+@media (max-width: 1080px) {
+  .topbar-inner { flex-wrap: wrap; row-gap: .5rem; }
+  .user-menu { display: contents; }   /* çocuklar (şirket, kullanıcı, çıkış) üst çubuğun doğrudan öğesi gibi sıralanır */
+  .brand-logo { order: 1; }
+  .user-menu .user-link { order: 2; margin-left: auto; }
+  .user-menu #logout-btn { order: 3; }
+  #env-badges { order: 4; }
+  .top-nav, body.multi-company .top-nav { order: 5; flex: 1 1 100%; margin-left: 0; justify-content: flex-end; flex-wrap: wrap; }
+  .company-box { order: 6; flex: 1 1 100%; min-width: 0; }
+  .company-box .company-select { width: 100%; }
+}
