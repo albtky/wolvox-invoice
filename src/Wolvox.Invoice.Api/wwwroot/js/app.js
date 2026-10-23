@@ -3126,7 +3126,7 @@
   // ---------- Cari tahsilat / tediye (kasa; TL ve döviz) ----------
   // Önizleme WOLVOX'u salt okur; "WOLVOX'a işle" yalnızca sunucuda yazma bayrağı açıksa yazar (DRY_RUN'da prova). Her form bir istemci kimliği taşır:
   // aynı kimlikle ikinci yazım yapılmaz (çift tık / yeniden deneme). Onay sayfa içinde (gömülü tarayıcıda confirm() görünmez).
-  const co = { customer: null, info: null, preview: null, clientId: newClientId(), rate: null, busy: false, seq: 0 };
+  const co = { customer: null, info: null, items: [], confirmDel: null, preview: null, clientId: newClientId(), rate: null, busy: false, seq: 0 };
   const coKind = () => segValue("co-kind") || "collection";
   const coFx = () => segValue("co-cur") === "FX" && !$("co-cur-wrap").hidden;
   const coMsg = (list, cls) => alerts(clear($("co-warnings")), list, cls);
@@ -3210,18 +3210,47 @@
   }
 
   function coRenderList(items) {
+    co.items = items;
     const list = clear($("co-list"));
     if (!items.length) { list.append(el("div", { class: "list-empty", text: "Bu ekrandan işlenmiş hareket yok." })); return; }
-    list.append(el("div", { class: "ct-sessions" }, items.map((e) => el("div", { class: "ct-sess" },
-      el("div", { class: "ct-sess-main" },
-        el("strong", { text: (e.kind === "payment" ? "Tediye · " : "Tahsilat · ") + (e.customer_name || e.customer_code) }),
-        el("small", { class: "muted", text: [e.evrak_no, trDate(String(e.entry_date).slice(0, 10)), ctWho(e.created_by), e.description].filter(Boolean).join(" · ") })),
-      el("div", { class: "ct-sess-end" },
-        e.status === "POSTED" ? badge(e.kind === "payment" ? "Tediye" : "Tahsilat", e.kind === "payment" ? "badge-warn" : "badge-ok") : badge("Yazım yarıda — kontrol edin", "badge-warn"),
-        el("strong", { class: "num", text: money.format(e.amount_tl) + " ₺" }),
-        e.amount_fx ? el("small", { class: "muted", text: num.format(e.amount_fx) + " " + (e.symbol || "") }) : null)))));
+    list.append(el("div", { class: "ct-sessions" }, items.map((e) => {
+      const deleted = !!e.deleted_at, posted = e.status === "POSTED";
+      const pay = e.kind === "payment";
+      const confirming = co.confirmDel === e.client_id;
+      const actions = [];
+      if (posted && !deleted && !confirming)
+        actions.push(el("button", { class: "btn btn-ghost btn-sm", type: "button", title: "Hareketi WOLVOX'tan sil (cari ve kasa hareketi silinir)",
+          onclick: () => { co.confirmDel = e.client_id; coRenderList(co.items); } }, icon("x"), el("span", { text: "Sil" })));
+      return el("div", { class: "ct-sess" + (deleted ? " closed" : "") },
+        el("div", { class: "ct-sess-main" },
+          el("strong", { text: (pay ? "Tediye · " : "Tahsilat · ") + (e.customer_name || e.customer_code) }),
+          el("small", { class: "muted", text: [e.evrak_no, trDate(String(e.entry_date).slice(0, 10)), ctWho(e.created_by), e.description].filter(Boolean).join(" · ") }),
+          confirming ? el("div", { class: "alert alert-warn" },
+            el("div", { text: "Bu hareket WOLVOX'tan silinsin mi? " + (e.evrak_no || "") + " · " + money.format(e.amount_tl) + " ₺ — cari bakiye ve kasa eski haline döner." }),
+            el("button", { class: "btn btn-danger-solid btn-sm", type: "button", text: "Evet, sil", onclick: () => coDelete(e.client_id) }),
+            el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Vazgeç", onclick: () => { co.confirmDel = null; coRenderList(co.items); } })) : null),
+        el("div", { class: "ct-sess-end" },
+          deleted ? badge("Silindi", "badge-warn")
+            : posted ? badge(pay ? "Tediye" : "Tahsilat", pay ? "badge-warn" : "badge-ok") : badge("Yazım yarıda — kontrol edin", "badge-warn"),
+          el("strong", { class: "num", text: money.format(e.amount_tl) + " ₺" }),
+          e.amount_fx ? el("small", { class: "muted", text: num.format(e.amount_fx) + " " + (e.symbol || "") }) : null,
+          ...actions));
+    })));
   }
 
+  async function coDelete(clientId) {
+    if (co.busy) return;
+    co.busy = true;
+    let r;
+    try { r = await api("/collections/" + encodeURIComponent(clientId) + "/delete", { method: "POST", body: {} }); }
+    catch (err) { co.busy = false; coMsg([err.message], "alert-error"); return; }
+    co.busy = false;
+    co.confirmDel = null;
+    if (r.error_code) { coMsg(r.errors, "alert-error"); coRenderList(co.items); return; }
+    coMsg([r.already_deleted_in_wolvox ? "Hareket WOLVOX'ta zaten silinmişti; kayıt silinmiş olarak işaretlendi (" + r.evrak_no + ")."
+      : "Hareket WOLVOX'tan silindi: " + r.evrak_no + "."], "alert-ok");
+    loadCollection();
+  }
   function coRenderPreview(r) {
     const box = clear($("co-preview"));
     const s = r.summary, pay = s.kind === "payment";

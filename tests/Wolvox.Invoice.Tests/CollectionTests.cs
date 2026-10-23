@@ -147,4 +147,16 @@ public class CollectionTests
         var r = store.GetCollection("c1")!;
         Assert.Equal((133869.31m, 3436.1234m, "$", 38.9605m, "payment"), (r.AmountTl, r.AmountFx, r.Symbol, r.Rate, r.Kind));
     }
-}
+
+    [Fact]
+    public void Depo_SilmeYalnizcaIslenmisKayitIcinVeBirKez()
+    {
+        using var store = SubmissionStore.OpenInMemory();
+        store.TryBeginCollection(Entry("d1"));
+        Assert.False(store.MarkCollectionDeleted("d1", "u"));   // henüz POSTING: silinemez
+        store.FinishCollection("d1", 5, "CH5", null);
+        Assert.True(store.MarkCollectionDeleted("d1", "emrullahyz"));
+        Assert.False(store.MarkCollectionDeleted("d1", "emrullahyz"));
+        var e = store.GetCollection("d1")!;
+        Assert.Equal(("emrullahyz", true), (e.DeletedBy, e.DeletedAt is not null));
+    }}

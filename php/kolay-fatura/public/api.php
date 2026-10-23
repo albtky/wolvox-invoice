@@ -326,6 +326,14 @@ if ($method === 'POST' && preg_match('#^/recurring/([0-9a-f]{32})(?:/(delete|ski
     forward($gateway, 'POST', '/recurring/' . $m[1] . (isset($m[2]) ? '/' . $m[2] : ''), $username, $ip, null, $raw);
 }
 
+// Tahsilat/tediye silme: kayıt kimliği 16-64 harf/rakam/tire (CSRF yukarıda POST için zorunlu); .NET'te işlenmiş + silinmemiş kayıt, yazma bayrağı ve WriteGuard denetlenir
+if ($method === 'POST' && preg_match('#^/collections/([0-9A-Za-z-]{16,64})/delete$#D', $route, $m)) {
+    limit('ai:' . strtolower($username), 20, 60);
+    limit('collectdelete:' . strtolower($username), 30, 3600);
+    [, $raw] = body();
+    forward($gateway, 'POST', '/collections/' . $m[1] . '/delete', $username, $ip, null, $raw);
+}
+
 // Stok sayımı: oturum kimliği 32 hex, stok BLKODU rakam (CSRF yukarıda POST için zorunlu). WOLVOX salt okunur; stok güncelleme yok. Gövde .NET'te doğrulanır.
 if ($method === 'GET' && preg_match('#^/stockcount/([0-9a-f]{32})(/preview)?$#D', $route, $m)) {
     limit('stockcount:' . strtolower($username), 3000, 3600);

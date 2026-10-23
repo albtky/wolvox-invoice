@@ -6,7 +6,7 @@ namespace Wolvox.Invoice.Core.Idempotency;
 public sealed record CollectionEntry(
     string ClientId, string Kind, long CustomerId, string? CustomerCode, string? CustomerName, decimal AmountTl, decimal? AmountFx,
     string? Symbol, decimal? Rate, string Kasa, string? Description, DateTimeOffset EntryDate, string Status, long? CariHrId, string? EvrakNo,
-    string CreatedBy, DateTimeOffset CreatedAt, string? Detail);
+    string CreatedBy, DateTimeOffset CreatedAt, string? Detail, DateTimeOffset? DeletedAt = null, string? DeletedBy = null);
 
 public static class CollectionStatus
 {
@@ -43,6 +43,9 @@ public sealed partial class SubmissionStore
                 detail        TEXT
             );
             """);
+        // Geçiş: WOLVOX'tan silme (SILINDI=1) kaydı
+        if (!ColumnExists("collection_entries", "deleted_at")) Exec("ALTER TABLE collection_entries ADD COLUMN deleted_at TEXT");
+        if (!ColumnExists("collection_entries", "deleted_by")) Exec("ALTER TABLE collection_entries ADD COLUMN deleted_by TEXT");
     }
 
     /// <summary>Yazımı başlatır (POSTING). Aynı istemci kimliği daha önce kullanıldıysa false (hiçbir şey değişmez).</summary>
@@ -82,6 +85,20 @@ public sealed partial class SubmissionStore
                 null, ("$c", carihrId), ("$e", evrakNo), ("$d", detail), ("$id", clientId));
     }
 
+    /// <summary>WOLVOX'ta silindi (SILINDI=1): kayıt tutulur, silinmiş olarak işaretlenir. İşlenmiş ve daha önce silinmemiş kayıt için true.</summary>
+    public bool MarkCollectionDeleted(string clientId, string user)
+    {
+        lock (_gate)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "UPDATE collection_entries SET deleted_at = $t, deleted_by = $u WHERE client_id = $id AND status = 'POSTED' AND deleted_at IS NULL";
+            cmd.Parameters.AddWithValue("$t", DateTimeOffset.Now.ToString("O", CultureInfo.InvariantCulture));
+            cmd.Parameters.AddWithValue("$u", user);
+            cmd.Parameters.AddWithValue("$id", clientId);
+            return cmd.ExecuteNonQuery() == 1;
+        }
+    }
+
     /// <summary>WOLVOX yazımı geri alındı (kayıt oluşmadı): istemci kimliği yeniden kullanılabilsin diye kayıt silinir.</summary>
     public void AbortCollection(string clientId)
     {
@@ -91,7 +108,7 @@ public sealed partial class SubmissionStore
 
     private const string CollectionSelect = """
         SELECT client_id, kind, customer_id, customer_code, customer_name, amount_tl, amount_fx, symbol, rate, kasa, description, entry_date,
-               status, carihr_id, evrak_no, created_by, created_at, detail
+               status, carihr_id, evrak_no, created_by, created_at, detail, deleted_at, deleted_by
         FROM collection_entries
         """;
 
@@ -100,7 +117,7 @@ public sealed partial class SubmissionStore
         ParseDec(r.GetString(5)), r.IsDBNull(6) ? null : ParseDec(r.GetString(6)), r.IsDBNull(7) ? null : r.GetString(7),
         r.IsDBNull(8) ? null : ParseDec(r.GetString(8)), r.GetString(9), r.IsDBNull(10) ? null : r.GetString(10), ParseTs(r.GetString(11)),
         r.GetString(12), r.IsDBNull(13) ? null : r.GetInt64(13), r.IsDBNull(14) ? null : r.GetString(14), r.GetString(15), ParseTs(r.GetString(16)),
-        r.IsDBNull(17) ? null : r.GetString(17));
+        r.IsDBNull(17) ? null : r.GetString(17), r.IsDBNull(18) ? null : ParseTs(r.GetString(18)), r.IsDBNull(19) ? null : r.GetString(19));
 
     public CollectionEntry? GetCollection(string clientId)
     {

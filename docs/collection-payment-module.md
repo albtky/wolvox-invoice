@@ -49,4 +49,7 @@ Bağımsız hareket = `CARIHR` (ISLEM_TURU 3, ENTEGRASYON boş) + ona bağlı `K
 
 - 493 .NET testi geçti (9'u bu modül). Yalıtılmış örnekle (001 salt okunur, DRY_RUN) uçtan uca: cari araması, TL/döviz önizleme, TL→dövizli cari reddi, tediye, onay + prova işleme.
 - **Gerçek WOLVOX yazımı henüz hiç denenmedi.** İlk deneme WEB test DB'de, kullanıcı yedek + açık onayıyla (TEST_CARI, küçük tutar); sonra WOLVOX'ta CARIHR/KASAHR/cari bakiye kontrolü ve `collection-plan <yeni CARIHR id>` ile geri okuma karşılaştırması.
-- Tersine işlem (silme/iptal) yok: yanlış hareket WOLVOX'tan düzeltilir.
+## 4. Silme (kullanıcı isteği 2026-10-23)
+
+"Son hareketler"de işlenmiş her hareketin yanında **Sil** vardır (sayfa içi onay). WOLVOX'un kendi silme biçimi kullanılır: `CARIHR` ve bağlı `KASAHR` satırında `SILINDI=1`, `DEGISTIREN`, `DEGISTIRME_TARIHI` (001'de 15, 007'de 5 gerçek silinmiş kayıtta aynı; fiziksel silme belirtisi 0). `CollectionDeleter`: tek transaction, satırlar kilitlenir ve evrak no / cari / tür / tutar / tek kasa satırı doğrulanır; hiçbiri tutmazsa dokunulmaz. Yalnızca bu ekrandan işlenmiş ve silinmemiş kayıt; aynı yazma bayrağı + WriteGuard; DRY_RUN'da yapılmaz. WOLVOX'ta zaten silinmişse yalnızca yerelde silinmiş işaretlenir. Kayıt listede "Silindi" olarak kalır (iz). Geri alma (silineni geri getirme) yok.
+- Kolay Fatura'dan işlenmemiş (WOLVOX'ta elle girilmiş) hareket buradan silinmez.

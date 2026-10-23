@@ -15,6 +15,7 @@ static class CollectionCommands
         "cari-hr-show" => await Show(args, db),
         "counters-list" => await Counters(db),
         "collection-tl-scan" => await TlScan(args, db),
+        "cari-hr-deleted" => await Deleted(args, db),
         "collection-capture-defaults" => await CaptureDefaults(args, db),
         "collection-plan" => await PlanCompare(args, db),
         _ => 2,
@@ -73,6 +74,34 @@ static class CollectionCommands
         foreach (var r in problems) Console.WriteLine($"  FARK {r.Verdict} {r.Table}.{r.Column} (plan {r.Plan ?? "∅"} / WOLVOX {r.Golden ?? "∅"})");
         if (problems.Count == 0) Console.WriteLine("  Fark yok: plan referans kayıtla birebir.");
         return problems.Count == 0 ? 0 : 3;
+    }
+
+    /// <summary>WOLVOX'ta silinmiş (SILINDI=1) kasa tahsilat/tediye cari hareketleri ve bağlı kasa satırlarının silinme durumu (silme biçimi kanıtı).</summary>
+    private static async Task<int> Deleted(string[] args, WolvoxReadOnlyDb db)
+    {
+        var since = DateTime.Parse(Opt(args, "--since") ?? "2024-01-01", Inv);
+        var rows = await db.QueryAsync("""
+            SELECT FIRST 15 H.BLKODU, H.EVRAK_NO, H.TARIHI, H.SILINDI, H.DEGISTIREN, H.DEGISTIRME_TARIHI,
+                   (SELECT COUNT(*) FROM KASAHR K WHERE K.BLCHKODU = H.BLKODU),
+                   (SELECT COUNT(*) FROM KASAHR K WHERE K.BLCHKODU = H.BLKODU AND COALESCE(K.SILINDI, 0) = 1)
+            FROM CARIHR H
+            WHERE H.ISLEM_TURU = 3 AND COALESCE(H.ENTEGRASYON, '') = '' AND COALESCE(H.SILINDI, 0) = 1 AND H.TARIHI >= @d
+            ORDER BY H.BLKODU DESC
+            """, p => p.Add("@d", since), async r =>
+        {
+            var list = new List<string>();
+            while (await r.ReadAsync())
+                list.Add($"CARIHR {r.GetInt64(0)} {WolvoxReadOnlyDb.GetString(r, 1)} · silindi={WolvoxReadOnlyDb.GetInt(r, 3)} · değiştiren {WolvoxReadOnlyDb.GetString(r, 4)} {(r.IsDBNull(5) ? "" : r.GetDateTime(5).ToString("yyyy-MM-dd HH:mm"))} · KASAHR {WolvoxReadOnlyDb.GetInt(r, 6)} (silinmiş {WolvoxReadOnlyDb.GetInt(r, 7)})");
+            return list;
+        });
+        Console.WriteLine($"Silinmiş (SILINDI=1) kasa cari hareketleri: {rows.Count}");
+        foreach (var l in rows) Console.WriteLine("  " + l);
+        var gone = await db.QueryAsync("""
+            SELECT COUNT(*) FROM KASAHR K WHERE COALESCE(K.SILINDI, 0) = 0 AND K.BLCHKODU IS NOT NULL AND K.BLCHKODU <> 0
+              AND NOT EXISTS (SELECT 1 FROM CARIHR H WHERE H.BLKODU = K.BLCHKODU) AND K.TARIHI >= @d
+            """, p => p.Add("@d", since), async r => { await r.ReadAsync(); return r.GetInt64(0); });
+        Console.WriteLine($"Cari hareketi fiziksel olarak yok olan kasa satırı (fiziksel silme belirtisi): {gone}");
+        return 0;
     }
 
     /// <summary>Kasa hareketlerinde cari döviz takibi × hareketin DOVIZ_KULLAN/DOVIZ_BIRIMI/DVZ dolu mu kırılımı (TL girilen dövizli cari kanıtı).</summary>

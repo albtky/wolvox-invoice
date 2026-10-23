@@ -394,6 +394,8 @@ public static class WebSetup
         auth.MapGet("/collections", (CollectionService svc) => Results.Json(svc.Info()));
         auth.MapPost("/collections/preview", async (CollectionInputDto i, HttpContext ctx, CollectionService svc, CancellationToken ct) =>
             Results.Json(await svc.PreviewAsync(i, ctx.User.Identity!.Name!, ct))).AddEndpointFilter(Csrf);
+        auth.MapPost("/collections/{id}/delete", async (string id, HttpContext ctx, CollectionService svc, CancellationToken ct) =>
+            Results.Json(await svc.DeleteAsync(id, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
         auth.MapPost("/collections", async (CollectionInputDto i, HttpContext ctx, CollectionService svc, CancellationToken ct) =>
             Results.Json(await svc.CommitAsync(i, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
 

@@ -163,6 +163,8 @@ public static class GatewaySetup
         g.MapGet("/collections", (CollectionService svc) => Results.Json(svc.Info()));
         g.MapPost("/collections/preview", async (CollectionInputDto i, HttpContext ctx, CollectionService svc, CancellationToken ct) =>
             Results.Json(await svc.PreviewAsync(i, AuditUser(ctx), ct)));
+        g.MapPost("/collections/{id}/delete", async (string id, HttpContext ctx, CollectionService svc, CancellationToken ct) =>
+            Results.Json(await svc.DeleteAsync(id, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
         g.MapPost("/collections", async (CollectionInputDto i, HttpContext ctx, CollectionService svc, CancellationToken ct) =>
             Results.Json(await svc.CommitAsync(i, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
 

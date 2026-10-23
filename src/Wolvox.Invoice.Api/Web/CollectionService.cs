@@ -196,4 +196,47 @@ public sealed partial class CollectionService(SubmissionStore store, WolvoxReadO
         }
         finally { gate.Release(); }
     }
-}
+
+    /// <summary>
+    /// Kolay Fatura'dan işlenmiş hareketi WOLVOX'un kendi silme biçimiyle siler (CARIHR + KASAHR SILINDI=1; fiziksel silme yok).
+    /// Yalnızca bu ekrandan işlenmiş (POSTED) ve silinmemiş kayıt; aynı yazma bayrağı + WriteGuard koşulları; WOLVOX'ta kayıt değişmişse dokunulmaz.
+    /// </summary>
+    public async Task<object> DeleteAsync(string clientId, string user, string? ip, CancellationToken ct)
+    {
+        if (!ClientIdPattern().IsMatch(clientId ?? "")) return Fail("VALIDATION_ERROR", "Geçersiz kayıt kimliği.");
+        var e = store.GetCollection(clientId!);
+        if (e is null) return Fail("NOT_FOUND", "Hareket bulunamadı.");
+        if (e.DeletedAt is not null) return Fail("ALREADY_DELETED", "Bu hareket zaten silinmiş.");
+        if (e.Status != CollectionStatus.Posted || e.CariHrId is not { } carihrId || e.EvrakNo is null)
+            return Fail("NOT_POSTED", "Yalnızca WOLVOX'a işlenmiş hareket silinebilir.");
+        if (WriteMode == "DRY_RUN") return Fail("DRY_RUN", "Prova modu açık (DRY_RUN): silme yapılmaz.");
+        if (WriteMode == "DISABLED") return Fail("COLLECTION_WRITE_DISABLED", $"WOLVOX'a tahsilat/tediye yazımı kapalı ({WriteFlag}=true değil).");
+        try { WriteGuard.Ensure(options, env, db.Options, productionCapable: true); }
+        catch (InvalidOperationException ex)
+        {
+            users.Audit(user, "collection_delete", "WRITE_DENIED", clientId, ip, ex.Message);
+            return Fail("WRITE_DENIED", ex.Message);
+        }
+        var gate = WriteLocks.GetOrAdd(db.Options.Database, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            CollectionDeleter.Outcome outcome;
+            try
+            {
+                var kind = e.Kind == "payment" ? CollectionKind.Payment : CollectionKind.Collection;
+                outcome = await new CollectionDeleter(db.Options).DeleteAsync(carihrId, e.EvrakNo, e.CustomerId, kind, e.AmountTl, user, DateTime.Now, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                log.LogError(ex, "Tahsilat/tediye WOLVOX'tan silinemedi {Id}", clientId);
+                users.Audit(user, "collection_delete", "WOLVOX_ERROR", clientId, ip, ex.GetType().Name);
+                return Fail("WOLVOX_ERROR", "WOLVOX'ta silinemedi (işlem geri alındı): " + ex.Message.Split('\n')[0]);
+            }
+            store.MarkCollectionDeleted(clientId!, user);
+            users.Audit(user, "collection_delete", outcome == CollectionDeleter.Outcome.Deleted ? "DELETED" : "ALREADY_DELETED_IN_WOLVOX", clientId, ip, $"{e.EvrakNo} CARIHR {carihrId}");
+            log.LogInformation("Tahsilat/tediye silindi: {User} {Id} {Evrak} CARIHR {CarihrId} ({Outcome})", user, clientId, e.EvrakNo, carihrId, outcome);
+            return new { Deleted = true, e.EvrakNo, AlreadyDeletedInWolvox = outcome == CollectionDeleter.Outcome.AlreadyDeletedInWolvox };
+        }
+        finally { gate.Release(); }
+    }}
