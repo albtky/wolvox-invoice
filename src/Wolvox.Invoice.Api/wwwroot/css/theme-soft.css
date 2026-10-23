@@ -1,0 +1,99 @@
+/* Kolay Fatura — "Soft" teması (Soft UI tasarım diliyle: yumuşak gölgeler, geniş yuvarlak köşeler, mor gradyan vurgu).
+   Yalnızca <html data-theme="soft"> iken geçerlidir; Klasik tema (app.css) bu dosyadan etkilenmez. Dış kaynak yok (CSP: yalnızca 'self').
+   Renk ve ölçüler değişkenlerle değişir; aşağıdaki bileşen kuralları yalnızca değişkenle ifade edilemeyen ayrıntılar içindir. */
+html[data-theme="soft"] {
+  --bg: #f3f4fa;
+  --surface: #ffffff;
+  --surface-2: #f8f9fd;
+  --text: #344767;
+  --text-2: #4b5b7a;
+  --muted: #7a819b;
+  --border: #ebeef6;
+  --border-strong: #d6dae7;
+  --primary: #7c3aed;
+  --primary-2: #a06bf5;
+  --primary-hover: #6529cf;
+  --primary-50: #f4eeff;
+  --primary-100: #e6d9ff;
+  --success: #17ad37; --success-2: #12902d; --success-50: #edfaf0; --success-100: #d3f1db;
+  --warn: #b45309;    --warn-50: #fff8eb;    --warn-100: #fde7c2;
+  --danger: #e11d48;  --danger-50: #fff1f4;  --danger-100: #fdd9e1;
+  --info: #0e7490;    --info-50: #e9f9fd;
+  --radius: 22px;
+  --radius-md: 14px;
+  --radius-sm: 11px;
+  --shadow-sm: 0 3px 8px rgba(52, 71, 103, .08);
+  --shadow: 0 20px 27px 0 rgba(52, 71, 103, .07);
+  --shadow-btn: 0 4px 7px -1px rgba(124, 58, 237, .35), 0 2px 4px -1px rgba(124, 58, 237, .2);
+  --focus: 0 0 0 3px rgba(124, 58, 237, .22);
+}
+
+/* zemin: düz açık gri; üstte başlık çubuğunun arkasında mor gradyan şerit (Soft UI imzası) */
+html[data-theme="soft"] body { background: var(--bg); }
+html[data-theme="soft"] body::before {
+  position: absolute; z-index: -1; left: 0; right: 0; top: 0; width: auto; height: 124px; border-radius: 0 0 28px 28px; filter: none;
+  background: linear-gradient(310deg, #4c1d95, #7c3aed 62%, #a78bfa);
+}
+html[data-theme="soft"] body::after { display: none; }
+
+html[data-theme="soft"] h1, html[data-theme="soft"] h2, html[data-theme="soft"] h3 { color: var(--text); }
+html[data-theme="soft"] h1 { font-weight: 700; }
+html[data-theme="soft"] input::placeholder, html[data-theme="soft"] textarea::placeholder { color: #a3a9bd; }
+
+/* üst çubuk: şerit üstünde yüzen beyaz kart */
+html[data-theme="soft"] .topbar-inner { background: rgba(255, 255, 255, .96); border: 0; box-shadow: 0 12px 28px rgba(52, 21, 105, .22); }
+
+/* kartlar: çerçevesiz, geniş yumuşak gölge */
+html[data-theme="soft"] .card { background: var(--surface); border: 0; box-shadow: var(--shadow); }
+
+/* simge karoları: dolu gradyan kare, beyaz simge */
+html[data-theme="soft"] .icon-tile {
+  background: linear-gradient(310deg, var(--primary-hover), var(--primary-2)); color: #fff; border: 0; border-radius: 14px; box-shadow: var(--shadow-btn);
+}
+html[data-theme="soft"] .icon-tile-grad { background: linear-gradient(310deg, var(--primary-hover), var(--primary-2)); color: #fff; }
+
+/* butonlar: 310° gradyan + Soft gölge */
+html[data-theme="soft"] .btn { font-weight: 700; letter-spacing: .01em; }
+html[data-theme="soft"] .btn-primary { background: linear-gradient(310deg, var(--primary), var(--primary-2)); }
+html[data-theme="soft"] .btn-primary:hover:not(:disabled) { background: linear-gradient(310deg, var(--primary-hover), var(--primary)); }
+html[data-theme="soft"] .btn-success { background: linear-gradient(310deg, #17ad37, #62d27c); box-shadow: 0 4px 7px -1px rgba(23, 173, 55, .35), 0 2px 4px -1px rgba(23, 173, 55, .2); }
+html[data-theme="soft"] .btn-success:hover:not(:disabled) { background: linear-gradient(310deg, #12902d, #17ad37); }
+html[data-theme="soft"] .btn-soft { background: var(--primary-50); border-color: transparent; color: var(--primary-hover); }
+html[data-theme="soft"] .btn-ghost { border-color: var(--border-strong); }
+html[data-theme="soft"] .btn-danger-solid { background: linear-gradient(310deg, #e11d48, #fb7185); border-color: transparent; }
+
+/* sayfa düğmeleri ve kullanıcı alanı */
+html[data-theme="soft"] .nav-btn { background: var(--primary-50); border-color: transparent; color: var(--primary-hover); }
+html[data-theme="soft"] .nav-btn:hover { background: var(--primary-100); }
+html[data-theme="soft"] .nav-btn.active { background: linear-gradient(310deg, var(--primary), var(--primary-2)); color: #fff; box-shadow: var(--shadow-btn); }
+html[data-theme="soft"] .avatar { background: linear-gradient(310deg, var(--primary-hover), var(--primary-2)); color: #fff; border: 0; }
+
+/* alanlar */
+html[data-theme="soft"] input, html[data-theme="soft"] select, html[data-theme="soft"] textarea { border-color: var(--border-strong); background: #fff; }
+html[data-theme="soft"] input:focus, html[data-theme="soft"] select:focus, html[data-theme="soft"] textarea:focus { border-color: var(--primary-2); }
+html[data-theme="soft"] label { color: var(--text-2); }
+
+/* segment düğmeleri */
+html[data-theme="soft"] .seg { background: var(--surface-2); border-color: var(--border); border-radius: 14px; }
+html[data-theme="soft"] .seg button.active { color: var(--primary-hover); box-shadow: var(--shadow-sm); }
+
+/* rozetler ve uyarılar */
+html[data-theme="soft"] .badge { border-color: transparent; background: #f0f2f9; font-weight: 700; }
+html[data-theme="soft"] .badge-ok { background: var(--success-50); color: var(--success-2); }
+html[data-theme="soft"] .badge-warn { background: var(--warn-50); color: var(--warn); }
+html[data-theme="soft"] .badge-danger { background: var(--danger-50); color: var(--danger); }
+html[data-theme="soft"] .badge-info { background: var(--primary-50); color: var(--primary-hover); }
+html[data-theme="soft"] .alert { border-radius: var(--radius-md); border-color: transparent; }
+html[data-theme="soft"] .alert-info { background: var(--info-50); color: #155e75; }
+
+/* tablolar: başlık satırı düz, ince ayırıcı */
+html[data-theme="soft"] .table th, html[data-theme="soft"] .ct-p-table th { background: transparent; color: #8a91a8; }
+html[data-theme="soft"] .table td, html[data-theme="soft"] .ct-p-table td { border-bottom-color: var(--border); }
+
+/* sayım ekranı ve listeler */
+html[data-theme="soft"] .ct-sess, html[data-theme="soft"] .ct-item, html[data-theme="soft"] .rc-item { border-color: transparent; background: var(--surface-2); }
+html[data-theme="soft"] .ct-item.hot { border: 1px solid var(--success); }
+html[data-theme="soft"] .ct-last { border-color: transparent; }
+html[data-theme="soft"] .r-card { border-color: transparent; background: var(--surface-2); }
+html[data-theme="soft"] .recent-list li { border-bottom-color: var(--border); }
+html[data-theme="soft"] .list-empty { border-color: var(--border-strong); }

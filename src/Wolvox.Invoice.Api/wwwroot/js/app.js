@@ -366,7 +366,7 @@
     const name = state.me.display_name || state.me.username;
     $("user-name").textContent = name;
     $("user-avatar").textContent = initials(name);
-    if (state.me.settings) $("user-link").setAttribute("href", "#ayarlar");   // PHP sürümü: kullanıcı adı Ayarlar'ı açar
+    $("user-link").setAttribute("href", "#ayarlar");   // kullanıcı adı Ayarlar'ı açar (PHP: hesap/yönetim + Görünüm; .NET: yalnızca Görünüm)
     const b = $("env-badges");
     b.append(badge(state.me.target === "prod" ? "Canlı" : "Test ortamı", state.me.target === "prod" ? "badge-danger" : "badge-info", "shield"));
     if (state.me.dry_run || !state.me.write_allowed) b.append(badge("Prova modu · WOLVOX'a yazılmaz", "badge-warn", "alert"));
@@ -2240,9 +2240,42 @@
   const st = { data: null, seq: 0, transport: "smtp" };
   const stPassword = () => $("st-admin-pw").value;
 
+  // ---------- tema (Ayarlar → Görünüm): seçim anında önizlenir, "Kaydet" ile bu tarayıcıda kalıcı olur (localStorage "kf-theme") ----------
+  const THEME_KEY = "kf-theme";
+  const THEME_NAMES = { classic: "Klasik", soft: "Soft" };
+  const savedTheme = () => { try { return localStorage.getItem(THEME_KEY) === "soft" ? "soft" : "classic"; } catch { return "classic"; } };
+  let themeShown = savedTheme();   // ekranda uygulanan (kaydedilmemiş olabilir)
+  function applyTheme(t) {
+    themeShown = t === "soft" ? "soft" : "classic";
+    if (themeShown === "soft") document.documentElement.setAttribute("data-theme", "soft");
+    else document.documentElement.removeAttribute("data-theme");
+  }
+  function renderThemeChoices() {
+    for (const b of document.querySelectorAll("#theme-choices .theme-choice")) b.setAttribute("aria-checked", b.dataset.themeId === themeShown ? "true" : "false");
+    const dirty = themeShown !== savedTheme();
+    $("theme-save").disabled = !dirty;
+    $("theme-status").textContent = dirty ? "Önizleme: " + THEME_NAMES[themeShown] + " (kaydedilmedi)" : "Kayıtlı tema: " + THEME_NAMES[savedTheme()];
+  }
+  function revertThemePreview() { if (themeShown !== savedTheme()) { applyTheme(savedTheme()); renderThemeChoices(); } }
+  function saveTheme() {
+    try { localStorage.setItem(THEME_KEY, themeShown); }
+    catch { alerts(clear($("st-warnings")), ["Tarayıcı depolaması kapalı; tema kaydedilemedi (yalnızca bu oturumda görünür)."], "alert-warn"); return; }
+    renderThemeChoices();
+    $("theme-status").textContent = "Kaydedildi: " + THEME_NAMES[themeShown] + " (bu tarayıcıda)";
+  }
+  for (const b of document.querySelectorAll("#theme-choices .theme-choice")) b.addEventListener("click", () => { applyTheme(b.dataset.themeId); renderThemeChoices(); });
+  $("theme-save").addEventListener("click", saveTheme);
+
   async function loadSettings() {
     const seq = ++st.seq;
     const warn = clear($("st-warnings"));
+    renderThemeChoices();
+    if (!(state.me && state.me.settings)) {   // .NET arayüzü: hesap/yönetim bölümleri yok, yalnızca Görünüm
+      $("st-account").hidden = true; $("st-admin").hidden = true; $("st-tabs").hidden = true;
+      setSettingsTab("general");
+      return;
+    }
+    $("st-account").hidden = false;
     let r;
     try { r = await api("/settings"); }
     catch (e) { if (seq === st.seq) alerts(warn, [e.message], "alert-error"); return; }
@@ -3102,8 +3135,7 @@
     $("nav-count").classList.toggle("active", view === "count-view");
     if (view === "count-view") loadCount(); else stopCamera();   // sayıma her gelişte güncel liste; başka sayfada kamera kapalı
     $("user-link").classList.toggle("active", view === "settings-view");
-    // .NET arayüzünde Ayarlar yok: hash elle yazıldıysa sihirbaza dön
-    if (view === "settings-view" && !(state.me && state.me.settings)) { location.hash = ""; return; }
+    if (view !== "settings-view") revertThemePreview();   // kaydedilmemiş tema önizlemesi sayfadan çıkınca geri alınır
     if (view === "settings-view") loadSettings();
     else $("st-admin-pw").value = "";   // yönetici şifresi başka sayfaya geçince silinir
     if (view === "recurring-view") loadRecurring();   // her gelişte güncel liste ve hatırlatma sayısı
