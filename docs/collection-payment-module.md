@@ -31,7 +31,9 @@ Bağımsız hareket = `CARIHR` (ISLEM_TURU 3, ENTEGRASYON boş) + ona bağlı `K
 
 **Bilinçli fark `MUH_DURUM`:** 1 = muhasebeye aktarılmış göstergesi (eski kayıtlarda 1, 2026-09-30'daki yeni tediyede 0) → yeni kayıtta yazılmaz (0).
 
-**Açık hata (doğrulanamayan durum):** dövizli takipli cariye TL tutarlı hareket (WOLVOX `DOVIZ_BIRIMI` yazıyor ama kur yok: 001 22013, 007 53224) ve dövizi takipli olmayan cariye döviz hareketi → kullanıcıya "döviz ve kurla girin / TL olarak girin" denir.
+**Dövizli takipli cariye TL hareket** (007: 106 kayıt; 53224/53934/51810 birebir): yalnızca `DOVIZ_BIRIMI` (cari birimi) iki satıra yazılır, `DOVIZ_KULLAN` 0, döviz tutarı ve kur yok → hareket yalnızca TL bakiyeyi etkiler; önizlemede uyarı verilir, döviz bakiyesini düşmek için "Döviz" seçilir. 001'de bu durumun başka biçimleri de var (eski ekran: tarih biçimli evrak no + döviz tutarı/kur, 26082) ve birimsiz olanlar da var; desteklenen biçim 007'deki çoğunluk.
+
+**Açık hata:** döviz takipli olmayan cariye döviz hareketi.
 
 ## 2. Kod
 

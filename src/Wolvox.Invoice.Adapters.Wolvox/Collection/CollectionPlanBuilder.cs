@@ -17,7 +17,8 @@ public enum CollectionKind
 /// </summary>
 public sealed record CollectionInput(
     CollectionKind Kind, long CustomerId, string Kasa, DateTime At, DateTime RecordedAt, string User, string? Description,
-    decimal AmountTl, ExchangeRate? Rate, decimal? AmountFx, InvoiceCounter Counter);
+    decimal AmountTl, ExchangeRate? Rate, decimal? AmountFx, InvoiceCounter Counter,
+    string? TlSymbol = null);   // dövizli takipli cariye TL hareket: yalnızca DOVIZ_BIRIMI yazılır (DOVIZ_KULLAN 0, döviz tutarı/kur yok; 007'de 106 kayıt)
 
 /// <summary>
 /// Bağımsız cari tahsilat / tediye (kasa) için WOLVOX kayıt planı (saf fonksiyon, DB'ye erişmez).
@@ -80,6 +81,11 @@ public static class CollectionPlanBuilder
               .Set(isCollection ? "DVZ_ATUT" : "DVZ_BTUT", input.AmountFx);
             kh.Set("DOVIZ_KULLAN", 1).Set("DOVIZ_BIRIMI", rate.Symbol).Set("DOVIZ_ALIS", rate.Buy).Set("DOVIZ_SATIS", rate.Sell)
               .Set(isCollection ? "DVZ_GLTUT" : "DVZ_GDTUT", input.AmountFx);
+        }
+        else if (!string.IsNullOrWhiteSpace(input.TlSymbol))
+        {
+            ch.Set("DOVIZ_BIRIMI", input.TlSymbol);
+            kh.Set("DOVIZ_BIRIMI", input.TlSymbol);
         }
         return plan;
     }

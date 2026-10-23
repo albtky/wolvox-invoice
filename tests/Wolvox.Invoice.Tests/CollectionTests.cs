@@ -81,6 +81,19 @@ public class CollectionTests
     }
 
     [Fact]
+    public void DovizTakipliCariyeTl_YalnizcaDovizBirimiYazilir_KurVeDovizTutariYok()
+    {
+        var plan = CollectionPlanBuilder.Build(Input(CollectionKind.Collection) with { TlSymbol = "$" });
+        var ch = plan.RowsOf("CARIHR").Single();
+        var kh = plan.RowsOf("KASAHR").Single();
+        Assert.Equal("$", Val(ch, "DOVIZ_BIRIMI"));
+        Assert.Equal("$", Val(kh, "DOVIZ_BIRIMI"));
+        Assert.False(ch.Columns.ContainsKey("DOVIZ_KULLAN"));
+        Assert.False(ch.Columns.ContainsKey("DVZ_ATUT"));
+        Assert.False(kh.Columns.ContainsKey("DVZ_GLTUT"));
+        Assert.False(ch.Columns.ContainsKey("DOVIZ_SATIS"));
+    }
+    [Fact]
     public void Plan_UcGeneratorAlir_SayacCariHareketVeKasaIcin()
     {
         var plan = CollectionPlanBuilder.Build(Input(CollectionKind.Collection));

@@ -72,6 +72,7 @@ try
         case "cari-hr-scan":
         case "cari-hr-show":
         case "counters-list":
+        case "collection-tl-scan":
         case "collection-capture-defaults":
         case "collection-plan":
             return await CollectionCommands.RunAsync(args, db);

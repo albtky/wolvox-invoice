@@ -14,6 +14,7 @@ static class CollectionCommands
         "cari-hr-scan" => await Scan(args, db),
         "cari-hr-show" => await Show(args, db),
         "counters-list" => await Counters(db),
+        "collection-tl-scan" => await TlScan(args, db),
         "collection-capture-defaults" => await CaptureDefaults(args, db),
         "collection-plan" => await PlanCompare(args, db),
         _ => 2,
@@ -53,7 +54,8 @@ static class CollectionCommands
         var ids = await new Wolvox.Invoice.Adapters.Wolvox.Collection.CollectionWriteService(db).ReadCounterIdsAsync();
         var counter = await new Wolvox.Invoice.Adapters.Wolvox.Write.WolvoxWriteContextReader(db).ReadCounterAsync(ids.Single());
         var input = new Wolvox.Invoice.Adapters.Wolvox.Collection.CollectionInput(kind, Convert.ToInt64(h["BLCRKODU"], Inv), S(h["KASA_ADI"])!, (DateTime)h["TARIHI"]!, (DateTime)h["KAYIT_TARIHI"]!,
-            S(h.GetValueOrDefault("KAYDEDEN")) ?? "SYSDBA", S(h.GetValueOrDefault("ACIKLAMA")), tl, rate, useFx ? fx : null, counter);
+            S(h.GetValueOrDefault("KAYDEDEN")) ?? "SYSDBA", S(h.GetValueOrDefault("ACIKLAMA")), tl, rate, useFx ? fx : null, counter,
+            !useFx && !string.IsNullOrWhiteSpace(S(h.GetValueOrDefault("DOVIZ_BIRIMI"))) ? S(h["DOVIZ_BIRIMI"]) : null);
         var plan = Wolvox.Invoice.Adapters.Wolvox.Collection.CollectionPlanBuilder.Build(input);
 
         var from = Opt(args, "--profile-from");
@@ -71,6 +73,31 @@ static class CollectionCommands
         foreach (var r in problems) Console.WriteLine($"  FARK {r.Verdict} {r.Table}.{r.Column} (plan {r.Plan ?? "∅"} / WOLVOX {r.Golden ?? "∅"})");
         if (problems.Count == 0) Console.WriteLine("  Fark yok: plan referans kayıtla birebir.");
         return problems.Count == 0 ? 0 : 3;
+    }
+
+    /// <summary>Kasa hareketlerinde cari döviz takibi × hareketin DOVIZ_KULLAN/DOVIZ_BIRIMI/DVZ dolu mu kırılımı (TL girilen dövizli cari kanıtı).</summary>
+    private static async Task<int> TlScan(string[] args, WolvoxReadOnlyDb db)
+    {
+        var since = DateTime.Parse(Opt(args, "--since") ?? "2025-01-01", Inv);
+        var rows = await db.QueryAsync("""
+            SELECT COALESCE(C.DOVIZ_KULLAN, 0) AS CARI_DVZ, COALESCE(H.DOVIZ_KULLAN, 0) AS HR_DVZ,
+                   CASE WHEN H.DOVIZ_BIRIMI IS NOT NULL AND H.DOVIZ_BIRIMI <> '' THEN 'dolu' ELSE '-' END AS BIRIM,
+                   CASE WHEN COALESCE(H.DVZ_ATUT, 0) <> 0 OR COALESCE(H.DVZ_BTUT, 0) <> 0 THEN 'dolu' ELSE '-' END AS DVZ_TUTAR,
+                   CASE WHEN COALESCE(H.DOVIZ_SATIS, 0) <> 0 THEN 'dolu' ELSE '-' END AS KUR,
+                   COUNT(*), MIN(H.BLKODU), MAX(H.BLKODU)
+            FROM CARIHR H LEFT JOIN CARI C ON C.BLKODU = H.BLCRKODU
+            WHERE H.ISLEM_TURU = 3 AND COALESCE(H.ENTEGRASYON, '') = '' AND H.TARIHI >= @d AND COALESCE(H.SILINDI, 0) = 0
+            GROUP BY 1, 2, 3, 4, 5
+            ORDER BY 6 DESC
+            """, p => p.Add("@d", since), async r =>
+        {
+            var list = new List<string>();
+            while (await r.ReadAsync())
+                list.Add($"cari döviz takibi={WolvoxReadOnlyDb.GetInt(r, 0)} · hareket DOVIZ_KULLAN={WolvoxReadOnlyDb.GetInt(r, 1)} · birim {WolvoxReadOnlyDb.GetString(r, 2)} · DVZ tutar {WolvoxReadOnlyDb.GetString(r, 3)} · kur {WolvoxReadOnlyDb.GetString(r, 4)}  → adet {r.GetInt64(5)} (BLKODU {r.GetInt64(6)}..{r.GetInt64(7)})");
+            return list;
+        });
+        foreach (var l in rows) Console.WriteLine("  " + l);
+        return 0;
     }
 
     /// <summary>FATURAFISSAYAC satırları (belge numarası sayaçları) + CARIHR'deki en büyük CH evrak numarası.</summary>

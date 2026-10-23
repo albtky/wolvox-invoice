@@ -28,7 +28,7 @@ public sealed record CollectionWriteOutcome(
 /// <summary>
 /// Cari tahsilat / tediye (kasa, TL ve döviz) için WOLVOX kaydını hazırlar ve yazar. <see cref="PlanAsync"/> yalnızca OKUR (READ ONLY).
 /// <see cref="WriteAsync"/> yazar: çağıran önce <see cref="WriteGuard.Ensure"/> + tahsilat yazma iznini (.env WOLVOX_ALLOW_COLLECTION_WRITE) doğrulamalıdır.
-/// Doğrulanmamış durumlar açık hatayla durur: dövizli takipli cariye TL hareket, TL cariye döviz hareket, kasa adı bulunamadı.
+/// Doğrulanmamış durumlar açık hatayla durur: takipsiz cariye döviz hareketi, kasa adı bulunamadı.
 /// </summary>
 public sealed class CollectionWriteService(WolvoxReadOnlyDb db)
 {
@@ -89,6 +89,7 @@ public sealed class CollectionWriteService(WolvoxReadOnlyDb db)
 
         decimal? tl = null, fx = null;
         ExchangeRate? rate = null;
+        string? tlSymbol = null;
         if (customer is not null && errors.Count == 0)
         {
             var settings = await reader.ReadSettingsAsync(ct);
@@ -106,10 +107,15 @@ public sealed class CollectionWriteService(WolvoxReadOnlyDb db)
                     if (tl <= 0) errors.Add("Tutar çok küçük: TL karşılığı sıfır.");
                 }
             }
-            else if (customer.CurrencyTracking)
-                errors.Add($"Bu cari dövizli takipli ({customer.CurrencySymbol}); hareketi döviz ve kurla girin (TL girişi doğrulanmadı).");
             else
+            {
                 tl = Math.Round(req.Amount, settings.MoneyPrecision, MidpointRounding.AwayFromZero);
+                if (customer.CurrencyTracking && !string.IsNullOrWhiteSpace(customer.CurrencySymbol))
+                {
+                    tlSymbol = customer.CurrencySymbol.Trim();
+                    warnings.Add($"Cari dövizli takipli ({tlSymbol}): TL hareket yalnızca TL bakiyeyi etkiler, {tlSymbol} bakiyesine yansımaz. Döviz bakiyesini düşmek için “Döviz” seçip kurla girin.");
+                }
+            }
         }
 
         if (errors.Count > 0 || customer is null || kasa is null || tl is null)
@@ -117,7 +123,7 @@ public sealed class CollectionWriteService(WolvoxReadOnlyDb db)
 
         var at = date == today ? now : date.ToDateTime(TimeOnly.FromDateTime(now));
         var counter = await reader.ReadCounterAsync(counterIds[0], ct);
-        var input = new CollectionInput(req.Kind, customer.Id, kasa, at, now, user, description, tl.Value, rate, fx, counter);
+        var input = new CollectionInput(req.Kind, customer.Id, kasa, at, now, user, description, tl.Value, rate, fx, counter, tlSymbol);
         var plan = CollectionPlanBuilder.Build(input);
         return new CollectionPlanResult(req, customer, kasa, input, plan, errors, warnings);
     }
