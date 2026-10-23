@@ -176,3 +176,12 @@ html[data-theme="soft"] .recent-empty svg [stroke="#fff"], html[data-theme="soft
 
 /* yapay zekâ kartındaki "AI" çipi ve giriş sayfası (beyaz logo zaten renksiz) */
 html[data-theme="soft"] .chip-ai { background: var(--primary-50); color: var(--primary-hover); border-color: var(--primary-100); }
+
+/* Giriş ekranı: yan menü boşluğu yok; sol panel koyu lacivert (kart gradyanıyla aynı palet), başlık beyaz */
+html[data-theme="soft"] body:has(.login-page) { padding-left: 0; }
+html[data-theme="soft"] .login-aside { background: linear-gradient(150deg, #141727 0%, #232a4d 55%, #3a416f 100%); color: #d6dcf2; }
+html[data-theme="soft"] .login-aside h2 { color: #fff; }
+html[data-theme="soft"] .login-aside p { color: #c3cbe6; }
+html[data-theme="soft"] .login-aside footer { color: #aab3d4; }
+html[data-theme="soft"] .login-main { background: var(--bg); }
+html[data-theme="soft"] .login-card { border: 0; box-shadow: var(--shadow); }
