@@ -1000,3 +1000,6 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
 
 /* ---------- Logo: Soft temada yeşil sürüm ---------- */
 .brand-logo .logo-soft { display: none; }
+
+/* Tahsilat / Tediye: cari arama sonuçları kısa, sayfayı itmesin */
+#co-form .results { max-height: 240px; }
