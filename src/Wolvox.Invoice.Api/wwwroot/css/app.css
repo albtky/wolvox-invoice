@@ -997,3 +997,6 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
 .sw-soft .sw-card { left: 42px; right: 8px; top: 10px; height: 44px; border-radius: 12px; background: #fff; box-shadow: 0 8px 14px rgba(52, 71, 103, .12); }
 .sw-soft .sw-btn { right: 16px; bottom: 10px; width: 46px; height: 14px; border-radius: 8px; background: linear-gradient(310deg, #12902d, #5cbf3a); }
 .theme-actions { align-items: center; justify-content: space-between; }
+
+/* ---------- Logo: Soft temada yeşil sürüm ---------- */
+.brand-logo .logo-soft { display: none; }

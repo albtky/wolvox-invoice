@@ -146,3 +146,33 @@ html[data-theme="soft"] .summary-total .total-icon { background: rgba(255, 255, 
   html[data-theme="soft"] .side-col { top: 1.5rem; }
   html[data-theme="soft"] .page { padding-top: 1.8rem; }
 }
+
+/* ===== Logo ve çizimler: Soft paletine (yeşil) uyarlama ===== */
+html[data-theme="soft"] .brand-logo .logo-classic { display: none; }
+html[data-theme="soft"] .brand-logo .logo-soft { display: block; }
+
+/* "Mesajla doldur" çizimi (satır içi SVG): mavi tonlar yeşile; sarı yıldız aynen. Sunum öznitelikleri CSS'le ezilir. */
+html[data-theme="soft"] .quick-art stop[stop-color="#93c5fd"] { stop-color: #a6e3b0; }
+html[data-theme="soft"] .quick-art stop[stop-color="#dbeafe"] { stop-color: #e4f8e7; }
+html[data-theme="soft"] .quick-art stop[stop-color="#dbe7ff"] { stop-color: #d9f2dd; }
+html[data-theme="soft"] .quick-art stop[stop-color="#60a5fa"] { stop-color: #5cbf3a; }
+html[data-theme="soft"] .quick-art stop[stop-color="#1d4ed8"] { stop-color: #12902d; }
+html[data-theme="soft"] .quick-art stop[stop-color="#bfdbfe"] { stop-color: #c9eccf; }
+html[data-theme="soft"] .quick-art [fill="#c7dbff"] { fill: #cdeed3; }
+html[data-theme="soft"] .quick-art [stroke="#bfd4fb"] { stroke: #bde5c4; }
+html[data-theme="soft"] .quick-art [fill="#60a5fa"] { fill: #5cbf3a; }
+html[data-theme="soft"] .quick-art [fill="#93c5fd"] { fill: #9bdca6; }
+html[data-theme="soft"] .quick-art [fill="#bfdbfe"] { fill: #c9eccf; }
+html[data-theme="soft"] .quick-art [fill="#3b82f6"] { fill: #17ad37; }
+
+/* "Henüz fatura yok" boş durum çizimi */
+html[data-theme="soft"] .recent-empty svg [fill="#eaf2ff"] { fill: #e9f8ec; }
+html[data-theme="soft"] .recent-empty svg [stroke="#c7dbff"] { stroke: #bde5c4; }
+html[data-theme="soft"] .recent-empty svg [fill="#93c5fd"] { fill: #9bdca6; }
+html[data-theme="soft"] .recent-empty svg [fill="#bfdbfe"] { fill: #c9eccf; }
+html[data-theme="soft"] .recent-empty svg [fill="#60a5fa"] { fill: #5cbf3a; }
+html[data-theme="soft"] .recent-empty svg [fill="#3b82f6"] { fill: #17ad37; }
+html[data-theme="soft"] .recent-empty svg [stroke="#fff"], html[data-theme="soft"] .recent-empty svg [stroke="#ffffff"] { stroke: #fff; }
+
+/* yapay zekâ kartındaki "AI" çipi ve giriş sayfası (beyaz logo zaten renksiz) */
+html[data-theme="soft"] .chip-ai { background: var(--primary-50); color: var(--primary-hover); border-color: var(--primary-100); }
