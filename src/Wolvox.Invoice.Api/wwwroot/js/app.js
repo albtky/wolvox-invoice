@@ -464,6 +464,19 @@
   }
   function returnToInvoice() { location.hash = ""; }
 
+  /** Stok ekle sayfasının üstünde: açık bir sayım varsa "Sayıma devam" (sayım oturumu ve bekleyen okutma korunur). */
+  function countOpen() { return !!(ct.session && ct.session.status === "OPEN"); }
+  function renderCountBanner() {
+    const box = clear($("sc-count"));
+    box.hidden = !countOpen();
+    if (box.hidden) return;
+    box.append(
+      el("div", {}, el("strong", { text: "Devam eden bir sayım var" }),
+        el("span", { text: ct.session.title + (ct.pending ? " · okuttuğunuz barkod sayıma dönünce otomatik eklenir." : " · kartı ekleyip ya da eklemeden sayıma dönebilirsiniz; okutulanlar korunur.") })),
+      el("button", { class: "btn btn-primary btn-sm", type: "button", onclick: returnToCount }, icon("arrow-left"), el("span", { text: "Sayıma devam" })));
+  }
+  function returnToCount() { location.hash = "#sayim"; }
+
   // ---------- adımlar ----------
   function stepError(step) {
     if (step >= 1 && !state.customer) return "Önce cari seçin.";
@@ -1878,6 +1891,8 @@
       if (r.written && purchase.uuid)   // Gelen Faturalar'dan "Cari ekle ile aç" ile gelindiyse alışa işleme ekranına dönülür (yeni kart eşlemeye girer)
         actions.append(el("button", { class: "btn btn-primary", type: "button", onclick: () => { location.hash = "#gelen-faturalar"; } },
           icon("arrow-left"), el("span", { text: "Alışa işlemeye dön" })));
+      if (kind === "sc" && countOpen())   // stok kartı sayım sırasında açıldıysa sayıma kaldığı yerden dönülür (bekleyen okutma tekrarlanır)
+        actions.append(el("button", { class: "btn btn-primary", type: "button", onclick: returnToCount }, icon("arrow-left"), el("span", { text: "Sayıma devam" })));
       if (hasDraftContent() && !state.submitted)   // devam eden fatura varsa kartı kullanmadan da dönülebilir (bilgiler korunur)
         actions.append(el("button", { class: "btn btn-ghost", type: "button", onclick: returnToInvoice }, icon("arrow-left"), el("span", { text: "Faturaya dön" })));
       actions.append(el("button", { class: "btn btn-ghost", type: "button", onclick: () => resetCard(kind) },
@@ -3361,6 +3376,7 @@
     }
     $("nav-customer").classList.toggle("active", view === "customer-card-view");
     $("nav-stock").classList.toggle("active", view === "stock-card-view");
+    if (view === "stock-card-view") renderCountBanner();   // açık sayım varsa "Sayıma devam"
     if (view === "customer-card-view" || view === "stock-card-view") renderCardDraftBanners();   // devam eden fatura varsa "Faturaya dön"
     if (view === "stock-card-view") scLoadRate();   // $ seçili açılır: TL'den çevirme kuru hazır olsun
     const invoices = view === "invoices-view";
