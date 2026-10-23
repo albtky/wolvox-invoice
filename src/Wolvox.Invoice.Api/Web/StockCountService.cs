@@ -1,5 +1,7 @@
 using Wolvox.Invoice.Adapters.Wolvox;
 using Wolvox.Invoice.Adapters.Wolvox.StockCount;
+using Wolvox.Invoice.Adapters.Wolvox.Write;
+using Wolvox.Invoice.Core.Config;
 using Wolvox.Invoice.Core.Auth;
 using Wolvox.Invoice.Core.Idempotency;
 using Wolvox.Invoice.Core.StockCount;
@@ -27,15 +29,44 @@ public sealed class StockCountQuantityInput
     public decimal? Quantity { get; set; }
 }
 
+public sealed class StockCountCommitInput
+{
+    /// <summary>Önizlemedeki özet (sistem bakiyesi + sayılan adetler). Yazım anında farklıysa yazılmaz.</summary>
+    public string? Hash { get; set; }
+}
+
 /// <summary>
-/// Stok sayımı: oturum (depo) aç, barkod okut, adet gir, önizle. Yalnızca entegrasyonun kendi deposunu (şirket başına SQLite) ve
-/// WOLVOX'u SALT OKUNUR kullanır; stok güncelleme (WOLVOX'a sayım yazma) bu serviste YOKTUR ve ayrı, açık onaylı aşamadır.
+/// Stok sayımı: oturum (depo) aç, barkod okut, adet gir, önizle ve WOLVOX'a işle (<see cref="CommitAsync"/>).
+/// Okuma/önizleme WOLVOX'u SALT OKUNUR kullanır. Yazım yalnızca <c>.env WOLVOX_ALLOW_STOCKCOUNT_WRITE=true</c> + <see cref="WriteGuard"/>
+/// koşullarıyla (varsayılan KAPALI; DRY_RUN'da yalnızca plan özeti döner) ve oturum başına bir kez (OPEN → POSTING → POSTED).
 /// </summary>
-public sealed class StockCountService(SubmissionStore store, WolvoxReadOnlyDb db, WebUserStore users, ILogger<StockCountService> log)
+public sealed class StockCountService(SubmissionStore store, WolvoxReadOnlyDb db, WebUserStore users, IntegrationOptions options,
+    IReadOnlyDictionary<string, string> env, ApiPaths paths, ILogger<StockCountService> log)
 {
     public const decimal MaxQuantity = 1_000_000m;
+    public const string WriteFlag = "WOLVOX_ALLOW_STOCKCOUNT_WRITE";
+    public const string ProfileFile = "wolvox-stockcount-zeros.json";
 
     private readonly StockCountReader _reader = new(db);
+    private readonly StockCountWriteService _writer = new(db);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> WriteLocks = new(StringComparer.OrdinalIgnoreCase);
+
+    public bool WriteFlagOn => bool.TryParse(env.GetValueOrDefault(WriteFlag), out var v) && v;
+
+    /// <summary>WRITE: gerçekten yazılır · DRY_RUN: yalnızca plan · DISABLED: sayım yazma izni kapalı.</summary>
+    public string WriteMode => options.DryRun || !options.AllowDirectDbWrite ? "DRY_RUN" : WriteFlagOn ? "WRITE" : "DISABLED";
+
+    /// <summary>Varsayılan-sıfır profili: önce şirketin config'i, sonra üst klasörlerde (şirkete özel klasörde yoksa ortak config).</summary>
+    private string? FindProfile()
+    {
+        var dir = new DirectoryInfo(paths.Root);
+        for (var i = 0; i < 4 && dir is not null; i++, dir = dir.Parent)
+        {
+            var p = Path.Combine(dir.FullName, "config", ProfileFile);
+            if (File.Exists(p)) return p;
+        }
+        return null;
+    }
 
     private static InvoiceResponse Fail(string code, params string[] errors) => new() { ErrorCode = code, Errors = errors.ToList() };
 
@@ -131,7 +162,7 @@ public sealed class StockCountService(SubmissionStore store, WolvoxReadOnlyDb db
         return Get(id);
     }
 
-    /// <summary>Önizleme: sistem bakiyesi, fark, Tip 7 TL maliyeti ve TL karşılığı (WOLVOX salt okunur; hiçbir şey yazılmaz).</summary>
+    /// <summary>Önizleme: sistem bakiyesi, fark, Tip 7 TL maliyeti ve TL karşılığı (WOLVOX salt okunur; hiçbir şey yazılmaz) + "WOLVOX'a işle" durumu.</summary>
     public async Task<object> PreviewAsync(string id, CancellationToken ct)
     {
         var session = store.GetStockCountSession(id);
@@ -140,6 +171,105 @@ public sealed class StockCountService(SubmissionStore store, WolvoxReadOnlyDb db
         var movements = await _reader.ReadMovementsAsync(items.Select(x => x.StockId), ct);
         var preview = StockCountPreviewBuilder.Build(session.Depo,
             items.Select(x => new CountedStock(x.StockId, x.StockCode, x.StockName, x.Barcode, x.Counted)), movements, DateTime.Now);
-        return new { Session = session, Preview = preview, WriteEnabled = false };
+
+        object? write = null;
+        if (session.Status == StockCountStatus.Open && items.Count > 0)
+        {
+            var wp = await _writer.PlanAsync(session.Depo, ToInputs(items), "onizleme", DateTime.Now, ct);
+            write = new
+            {
+                Mode = WriteMode, wp.CanWrite, wp.Hash, wp.Errors, wp.Warnings, ProfileFound = FindProfile() is not null,
+                Lines = wp.Lines.Count(l => l.Diff != 0), wp.Total,
+            };
+        }
+        return new { Session = session, Preview = preview, WriteEnabled = WriteMode == "WRITE", Write = write };
+    }
+
+    private static List<StockCountItemInput> ToInputs(IEnumerable<StockCountItem> items) =>
+        items.Select(x => new StockCountItemInput(x.StockId, x.StockCode, x.Counted)).ToList();
+
+    /// <summary>
+    /// "WOLVOX'a işle": önizlemedeki özetle yeniden planlar (bakiye değiştiyse durur), WriteGuard + sayım yazma bayrağını denetler,
+    /// oturumu atomik olarak POSTING yapar, yazar, geri okuyup planla karşılaştırır, POSTED yapar. DRY_RUN'da hiçbir şey yazılmaz (yalnızca plan özeti).
+    /// </summary>
+    public async Task<object> CommitAsync(string id, StockCountCommitInput input, string user, string? ip, CancellationToken ct)
+    {
+        var session = store.GetStockCountSession(id);
+        if (session is null) return Fail("NOT_FOUND", "Sayım oturumu bulunamadı.");
+        if (session.Status != StockCountStatus.Open)
+            return Fail(session.Status is StockCountStatus.Posted or StockCountStatus.Posting ? "ALREADY_POSTED" : "SESSION_CLOSED",
+                session.Status == StockCountStatus.Posted ? $"Bu sayım zaten WOLVOX'a işlendi (fiş {session.WolvoxCountId})."
+                : session.Status == StockCountStatus.Posting ? "Bu sayımın WOLVOX'a yazımı başlamış (ya da yarıda kalmış); WOLVOX'ta fişi kontrol edin, yeniden yazılmaz."
+                : "Sayım oturumu açık değil.");
+        var items = store.ListStockCountItems(id);
+        if (items.Count == 0) return Fail("VALIDATION_ERROR", "Sayımda ürün yok.");
+
+        var plan = await _writer.PlanAsync(session.Depo, ToInputs(items), user, DateTime.Now, ct);
+        if (!plan.CanWrite) return Fail("PLAN_ERROR", plan.Errors.ToArray());
+        if (!string.Equals(plan.Hash, input.Hash, StringComparison.Ordinal))
+        {
+            users.Audit(user, "stockcount_commit", "STALE", id, ip);
+            return Fail("PREVIEW_STALE", "Sistem bakiyesi ya da sayılan adet önizlemeden sonra değişti. Önizlemeyi yenileyip tekrar onaylayın.");
+        }
+        var summary = new { Lines = plan.Lines.Count(l => l.Diff != 0), plan.Total, plan.Warnings, Depo = plan.Depo };
+
+        if (WriteMode == "DRY_RUN")
+        {
+            users.Audit(user, "stockcount_commit", "DRY_RUN", id, ip);
+            return new { DryRun = true, Written = false, Summary = summary, Warnings = plan.Warnings.Append("Prova: DRY_RUN açık ya da yazma izni kapalı; WOLVOX'a hiçbir şey yazılmadı.") };
+        }
+        if (WriteMode == "DISABLED")
+        {
+            users.Audit(user, "stockcount_commit", "WRITE_DISABLED", id, ip);
+            return Fail("STOCKCOUNT_WRITE_DISABLED", $"WOLVOX'a sayım yazımı kapalı ({WriteFlag}=true değil). Sunucu yöneticisi açabilir.");
+        }
+        try { WriteGuard.Ensure(options, env, db.Options, productionCapable: true); }
+        catch (InvalidOperationException ex)
+        {
+            users.Audit(user, "stockcount_commit", "WRITE_DENIED", id, ip, ex.Message);
+            return Fail("WRITE_DENIED", ex.Message);
+        }
+        var profilePath = FindProfile();
+        if (profilePath is null)
+            return Fail("PROFILE_MISSING", $"config\\{ProfileFile} bulunamadı; sayım yazımı için gerekli (CLI stock-count-capture-defaults ile referans fişlerden üretilir).");
+
+        var gate = WriteLocks.GetOrAdd(db.Options.Database, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            // Yazımlar tek tek: önce oturumu POSTING yap (ikinci istek/çift tık yazamaz), sonra bakiyeyi yeniden doğrula
+            if (!store.TryBeginStockCountPost(id)) return Fail("ALREADY_POSTED", "Bu sayım zaten işleniyor ya da işlendi.");
+            StockCountWriteOutcome outcome;
+            try
+            {
+                var fresh = await _writer.PlanAsync(session.Depo, ToInputs(items), user, DateTime.Now, ct);
+                outcome = await _writer.WriteAsync(fresh, input.Hash!, DefaultValueProfile.Load(profilePath), ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Kayıt transaction'ı geri alındı (WOLVOX'ta fiş yok): oturum yeniden denenebilir
+                store.AbortStockCountPost(id);
+                log.LogError(ex, "Sayım WOLVOX'a yazılamadı {Id}", id);
+                users.Audit(user, "stockcount_commit", "WOLVOX_ERROR", id, ip, ex.GetType().Name);
+                return Fail("WOLVOX_ERROR", "Sayım WOLVOX'a yazılamadı (işlem geri alındı): " + ex.Message.Split('\n')[0]);
+            }
+
+            var issues = outcome.Verification
+                .Where(v => v.Verdict is ColumnVerdict.Mismatch or ColumnVerdict.MissingInPlan or ColumnVerdict.ExtraInPlan)
+                .Select(v => $"{v.Table}.{v.Column}: plan {v.Plan ?? "∅"}, WOLVOX {v.Golden ?? "∅"}").ToList();
+            var detail = $"{outcome.RowsInserted} satır, evrak {outcome.FirstEvrak}–{outcome.LastEvrak}";
+            store.FinishStockCountPost(id, outcome.CountId, detail);
+            users.Audit(user, "stockcount_commit", "POSTED", id, ip, $"fiş {outcome.CountId}; {detail}");
+            log.LogInformation("Sayım WOLVOX'a işlendi: {User} {Id} fiş {CountId} {Detail}", user, id, outcome.CountId, detail);
+            var warnings = plan.Warnings.ToList();
+            if (outcome.VerificationError is not null || issues.Count > 0)
+                warnings.Add("Sayım yazıldı; geri okuma kontrolünde fark var, WOLVOX'ta fişi kontrol edin.");
+            return new
+            {
+                Written = true, DryRun = false, outcome.CountId, outcome.RowsInserted, outcome.FirstEvrak, outcome.LastEvrak, Summary = summary, Warnings = warnings,
+                Verification = new { Clean = outcome.VerifiedClean, Issues = issues, outcome.VerificationError },
+            };
+        }
+        finally { gate.Release(); }
     }
 }

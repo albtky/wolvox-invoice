@@ -1,0 +1,33 @@
+{
+  "Tables": {
+    "STOK_SAYIM_SONUC": {},
+    "STOK_SAYIM_SONUC_DT": {},
+    "STOKHR": {
+      "TUTAR_TURU": "0",
+      "KPB_TUTARI": "0",
+      "KPB_FIYATI": "0",
+      "DOVIZ_KULLAN": "0",
+      "DOVIZ_HES_ISLE": "0",
+      "KPB_GMIK": "0",
+      "KPB_GTUT": "0",
+      "KPB_CTUT": "0",
+      "DVZ_GMIK": "0",
+      "DVZ_CMIK": "0",
+      "DVZ_GTUT": "0",
+      "DVZ_CTUT": "0",
+      "DEVIR": "0",
+      "IADE": "0",
+      "SILINDI": "0",
+      "MALIYETE_EKLE": "0",
+      "KPB_CFYT_M": "0",
+      "KPB_CMIK": "0",
+      "KPB_GFYT_M": "0"
+    }
+  },
+  "SourceInvoices": [
+    27,
+    28,
+    32,
+    33
+  ]
+}

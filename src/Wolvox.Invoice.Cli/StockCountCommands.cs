@@ -21,6 +21,10 @@ static class StockCountCommands
             "stock-balance" => await Balance(args, reader),
             "stock-cost-verify" => await CostVerify(args, reader),
             "stock-movements" => await Movements(args, reader),
+            "stock-count-show" => await Show(args, db),
+            "stock-count-schema" => await Schema(db),
+            "stock-count-plan" => await PlanCompare(args, db),
+            "stock-count-capture-defaults" => await CaptureDefaults(args, db),
             _ => 2,
         };
     }
@@ -54,6 +58,115 @@ static class StockCountCommands
         Console.WriteLine(cost.UnitCost is null
             ? $"  Tip 7 maliyet: hesaplanamadı ({cost.Note})"
             : $"  Tip 7 maliyet (ağırlıklı ortalama, TL): {N(cost.UnitCost, "0.0000")}  (Σ tutar {N(cost.Amount)} / Σ miktar {N(cost.Qty)}, {cost.Movements} giriş){(cost.Note is null ? "" : "  UYARI: " + cost.Note)}");
+        return 0;
+    }
+
+    /// <summary>Bir sayım fişinin dolu alanları (başlık, ilk satırlar, bağlı stok hareketleri): yazma planının referansı. Salt okunur.</summary>
+    private static async Task<int> Show(string[] args, WolvoxReadOnlyDb db)
+    {
+        if (args.Length < 2 || !long.TryParse(args[1], out var id)) { Console.Error.WriteLine("stock-count-show <STOK_SAYIM_SONUC.BLKODU> [--rows <n>]"); return 2; }
+        var rows = GetOption(args, "--rows") is { } n ? int.Parse(n, Inv) : 3;
+        var g = await new StockCountGoldenReader(db).ReadAsync(id);
+        foreach (var (table, list) in g.Tables)
+        {
+            Console.WriteLine($"-- {table}: {list.Count} satır");
+            for (var i = 0; i < Math.Min(rows, list.Count); i++)
+            {
+                Console.WriteLine($"   #{i + 1}");
+                foreach (var (col, val) in list[i])
+                {
+                    var s = val switch
+                    {
+                        null => null,
+                        string str => str.TrimEnd(),
+                        byte[] b => $"<{b.Length} byte>",
+                        DateTime d => d.ToString("yyyy-MM-dd HH:mm:ss.ffff", Inv),
+                        IFormattable f => f.ToString(null, Inv),
+                        _ => val.ToString(),
+                    };
+                    if (string.IsNullOrEmpty(s) || s == "0") continue;
+                    Console.WriteLine($"     {col} = {s}");
+                }
+            }
+        }
+        return 0;
+    }
+
+    private static string ProfilePath() => Path.Combine(CliRoot.Dir, "config", "wolvox-stockcount-zeros.json");
+
+    /// <summary>WOLVOX'un sayım fişlerinde açıkça 0 / '' yazdığı kolonların profili (NULL ↔ 0 farkı olmasın). Yalnızca config/ dosyasına yazar.</summary>
+    private static async Task<int> CaptureDefaults(string[] args, WolvoxReadOnlyDb db)
+    {
+        var ids = args.Skip(1).TakeWhile(a => !a.StartsWith("--")).Select(long.Parse).ToList();
+        if (ids.Count == 0) { Console.Error.WriteLine("stock-count-capture-defaults <fiş BLKODU...>"); return 2; }
+        var refs = new List<Wolvox.Invoice.Adapters.Wolvox.Write.GoldenInvoiceReader.GoldenInvoice>();
+        foreach (var id in ids) refs.Add(await new StockCountGoldenReader(db).ReadAsync(id));
+        var profile = Wolvox.Invoice.Adapters.Wolvox.Write.DefaultValueProfile.Capture(refs);
+        profile.Save(ProfilePath());
+        foreach (var (t, cols) in profile.Tables) Console.WriteLine($"{t}: {cols.Count} kolon ({string.Join(", ", cols.Keys.Take(40))})");
+        Console.WriteLine($"Yazıldı: {ProfilePath()}");
+        return 0;
+    }
+
+    /// <summary>
+    /// Referans sayım fişinden girdiyi kurar, planı üretir ve fişle alan alan karşılaştırır (yazmaz). Ön koşul: capture-defaults profili
+    /// (kendi fişinden değil, diğer fişlerden yakalanmalı: <c>--profile-from 31,32,34</c> ile geçici profil).
+    /// </summary>
+    private static async Task<int> PlanCompare(string[] args, WolvoxReadOnlyDb db)
+    {
+        if (args.Length < 2 || !long.TryParse(args[1], out var id)) { Console.Error.WriteLine("stock-count-plan <fiş BLKODU> [--profile-from 31,32,34] [--show <n>]"); return 2; }
+        var reader = new StockCountReader(db);
+        var golden = await new StockCountGoldenReader(db).ReadAsync(id);
+        var h = golden.Tables[StockCountGoldenReader.HeaderTable][0];
+        string? S(object? o) => (o as string)?.Trim();
+        decimal D(object? o) => o is null ? 0m : Convert.ToDecimal(o, Inv);
+        var dt = golden.Tables[StockCountGoldenReader.LineTable];
+        var infos = await reader.ReadStockInfoAsync(dt.Select(r => Convert.ToInt64(r["BLSTKODU"], Inv)));
+        var shIds = await reader.ReadShCounterIdsAsync();
+        var counter = await new Wolvox.Invoice.Adapters.Wolvox.Write.WolvoxWriteContextReader(db).ReadCounterAsync(shIds.Single());
+        var lines = dt.Select(r =>
+        {
+            var sid = Convert.ToInt64(r["BLSTKODU"], Inv);
+            return new StockCountWriteLine(sid, sid.ToString(Inv), infos.GetValueOrDefault(sid)?.Unit, D(r.GetValueOrDefault("MIKTARI_SAYIM")), D(r.GetValueOrDefault("MIKTARI_ENV")),
+                r.GetValueOrDefault("BIRIM_FIYATI") is { } p && D(p) != 0 ? D(p) : null, infos.GetValueOrDefault(sid)?.MainStockCode);
+        }).ToList();
+        var zeroDiff = lines.Count(l => l.Diff == 0);
+        var input = new StockCountWriteInput(S(h["DEPO_ADI"])!, (DateTime)h["ISLEM_TARIHI"]!, (DateTime)h["KAYIT_TARIHI"]!, S(h["KAYDEDEN"]) ?? "SYSDBA", counter, lines,
+            Convert.ToInt32(h["MALIYET_TIPI"], Inv), S(h["HESAP"]) ?? "TL");
+        var plan = StockCountPlanBuilder.Build(input);
+
+        var from = GetOption(args, "--profile-from");
+        var profile = from is null ? Wolvox.Invoice.Adapters.Wolvox.Write.DefaultValueProfile.Load(ProfilePath())
+            : Wolvox.Invoice.Adapters.Wolvox.Write.DefaultValueProfile.Capture(
+                await Task.WhenAll(from.Split(',').Select(x => new StockCountGoldenReader(db).ReadAsync(long.Parse(x, Inv)))));
+        profile.Apply(plan);
+
+        var results = StockCountWriteService.CompareToGolden(plan, golden, counter);
+        Console.WriteLine($"Fiş {id}: depo {input.Depo}, tip {input.CostType}, {input.Account}; WOLVOX satır {dt.Count} (fark 0 olan: {zeroDiff}), plan satırı {lines.Count(l => l.Diff != 0)}");
+        foreach (var grp in results.GroupBy(r => r.Table))
+            Console.WriteLine($"  {grp.Key}: eşleşen {grp.Count(r => r.Verdict == Wolvox.Invoice.Adapters.Wolvox.Write.ColumnVerdict.Match)} · farklı {grp.Count(r => r.Verdict == Wolvox.Invoice.Adapters.Wolvox.Write.ColumnVerdict.Mismatch)}"
+                              + $" · planda eksik {grp.Count(r => r.Verdict == Wolvox.Invoice.Adapters.Wolvox.Write.ColumnVerdict.MissingInPlan)} · planda fazla {grp.Count(r => r.Verdict == Wolvox.Invoice.Adapters.Wolvox.Write.ColumnVerdict.ExtraInPlan)}"
+                              + $" · tetikleyici {grp.Count(r => r.Verdict == Wolvox.Invoice.Adapters.Wolvox.Write.ColumnVerdict.TriggerSet)}");
+        var problems = results.Where(r => r.Verdict is Wolvox.Invoice.Adapters.Wolvox.Write.ColumnVerdict.Mismatch or Wolvox.Invoice.Adapters.Wolvox.Write.ColumnVerdict.MissingInPlan or Wolvox.Invoice.Adapters.Wolvox.Write.ColumnVerdict.ExtraInPlan).ToList();
+        var show = GetOption(args, "--show") is { } s ? int.Parse(s, Inv) : 25;
+        foreach (var grp in problems.GroupBy(r => (r.Table, r.Column, r.Verdict)).OrderByDescending(g => g.Count()).Take(show))
+        {
+            var first = grp.First();
+            Console.WriteLine($"  FARK {grp.Key.Verdict} {grp.Key.Table}.{grp.Key.Column} ×{grp.Count()} (örnek satır {first.RowIndex}: plan {first.Plan ?? "∅"} / WOLVOX {first.Golden ?? "∅"})");
+        }
+        if (problems.Count == 0) Console.WriteLine("  Fark yok: plan referans fişle birebir.");
+        return problems.Count == 0 ? 0 : 3;
+    }
+
+    private static async Task<int> Schema(WolvoxReadOnlyDb db)
+    {
+        var (gens, triggers) = await new StockCountGoldenReader(db).ReadSchemaInfoAsync();
+        Console.WriteLine("Generator'lar: " + string.Join(", ", gens));
+        foreach (var t in triggers)
+        {
+            Console.WriteLine($"-- {t.Table}.{t.Name} tip {t.Type}{(t.Inactive ? " (PASİF)" : "")}");
+            if (!t.Name.StartsWith("WEBENTTRG_", StringComparison.Ordinal)) Console.WriteLine(t.Source);   // WEBENT günlük tetikleyicisi her tabloda aynı
+        }
         return 0;
     }
 

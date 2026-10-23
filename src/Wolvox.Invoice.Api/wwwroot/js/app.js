@@ -2597,7 +2597,7 @@
   // ---------- Stok sayımı ----------
   // Oturum (depo) aç, barkod/stok kodu okut (kamera, USB okuyucu, el terminali: hepsi "yaz + Enter"), adet gir, önizle.
   // WOLVOX'a yazmaz: önizleme yalnızca fark ve TL karşılığını gösterir; stok güncelleme ayrı, onaylı aşamadır.
-  const ct = { seq: 0, sessions: [], depots: null, session: null, items: [], hot: null, preview: null, busy: false, pending: null, queue: [],
+  const ct = { seq: 0, sessions: [], depots: null, session: null, items: [], hot: null, preview: null, write: null, confirmPost: false, posting: false, busy: false, pending: null, queue: [],
     cam: { stream: null, timer: null, detector: null, lastCode: "", lastAt: 0 } };
   const CT_NOKBD = "kf-count-nokbd";
   const ctKey = () => "kf-count-session:" + (companyCode || "default");
@@ -2607,6 +2607,9 @@
   const ctWhen = (iso) => iso ? new Date(iso).toLocaleString("tr-TR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
   const ctSigned = (n) => (n > 0 ? "+" : "") + ctQ(n);
   const ctCls = (n) => (n > 0 ? "ct-pos" : n < 0 ? "ct-neg" : "");
+  const CT_STATUS = { OPEN: ["Açık", "badge-ok"], CANCELLED: ["İptal", ""], POSTED: ["WOLVOX'a işlendi", "badge-info"], POSTING: ["Yazım yarıda — kontrol edin", "badge-warn"] };
+  const ctStatusText = (s) => s.status === "OPEN" ? "açık" : s.status === "CANCELLED" ? "iptal edildi"
+    : s.status === "POSTED" ? "WOLVOX'a işlendi (fiş " + s.wolvox_count_id + ")" : "WOLVOX'a yazım yarıda kaldı; WOLVOX'ta fişi kontrol edin";
 
   async function loadCount() {
     const seq = ++ct.seq;
@@ -2638,7 +2641,7 @@
       el("div", { class: "ct-sess-main" },
         el("strong", { text: s.title }),
         el("small", { class: "muted", text: s.item_count + " ürün · toplam " + ctQ(s.total_counted) + " adet · " + ctWhen(s.created_at) + " · " + ctWho(s.created_by) })),
-      el("div", { class: "ct-sess-end" }, badge(s.depo, "badge-info"), s.status === "OPEN" ? badge("Açık", "badge-ok") : badge("İptal", ""),
+      el("div", { class: "ct-sess-end" }, badge(s.depo, "badge-info"), badge(...(CT_STATUS[s.status] || [s.status, ""])),
         el("button", { class: "btn btn-sm " + (s.status === "OPEN" ? "btn-primary" : "btn-ghost"), type: "button", text: s.status === "OPEN" ? "Devam et" : "Görüntüle",
           onclick: () => openCount(s.id) }))))));
   }
@@ -2671,9 +2674,9 @@
     $("ct-new").hidden = !!s;
     if (!s) return;
     $("ct-s-title").textContent = s.title;
-    $("ct-s-sub").textContent = s.depo + " deposu · " + (open ? "açık" : "iptal edildi") + " · " + ctWhen(s.created_at) + " · " + ctWho(s.created_by);
+    $("ct-s-sub").textContent = s.depo + " deposu · " + ctStatusText(s) + " · " + ctWhen(s.created_at) + " · " + ctWho(s.created_by);
     $("ct-scan-form").hidden = !open; $("ct-nokbd").closest("label").hidden = !open;
-    $("ct-cancel-btn").hidden = !open;
+    $("ct-cancel-btn").hidden = !open; $("ct-preview-btn").hidden = !open;
     if (!open) stopCamera();
     $("ct-confirm").hidden = true;
     renderCountItems();
@@ -2795,7 +2798,7 @@
     try {
       const r = await api("/stockcount/" + ct.session.id + "/preview");
       if (r.error_code) { alerts(clear($("ct-warnings")), r.errors, "alert-error"); return; }
-      ct.preview = r.preview;
+      ct.preview = r.preview; ct.write = r.write || null; ct.confirmPost = false;
       renderCountPreview();
       $("ct-preview").scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (e) { alerts(clear($("ct-warnings")), [e.message], "alert-error"); }
@@ -2828,6 +2831,61 @@
     box.append(el("div", { class: "ct-p-table-wrap" }, el("table", { class: "ct-p-table" },
       el("thead", {}, el("tr", {}, th("Ürün"), th("Sayılan", "num"), th("Sistem", "num"), th("Fark", "num"), th("Birim maliyet ₺", "num"), th("Fark ₺", "num"), th("Tüm depolar", "num"))),
       el("tbody", {}, rows))));
+    renderWritePanel(box);
+  }
+
+  // ---- WOLVOX'a işle (önizlemenin altında; sunucu ayarına göre: kapalı / prova / gerçek yazım) ----
+  function renderWritePanel(box) {
+    const w = ct.write, panel = el("div", { class: "ct-write", id: "ct-write" });
+    box.append(panel);
+    if (!w) return;
+    const t = ct.preview.totals;
+    for (const m of w.errors || []) panel.append(el("div", { class: "alert alert-error" }, el("div", {}, m)));
+    for (const m of w.warnings || []) panel.append(el("div", { class: "alert alert-warn" }, el("div", {}, m)));
+    if (w.mode === "DISABLED") { panel.append(el("div", { class: "alert alert-info" }, el("div", {}, "WOLVOX'a sayım işleme kapalı (sunucu ayarı). Önizleme yalnızca bilgi içindir."))); return; }
+    if (!w.can_write) return;
+    if (!w.profile_found) { panel.append(el("div", { class: "alert alert-error" }, el("div", {}, "Sayım yazımı için gerekli profil dosyası (config) sunucuda yok; WOLVOX'a işlenemez."))); return; }
+    const dry = w.mode === "DRY_RUN";
+    const info = el("div", { class: "ct-write-info" },
+      el("strong", { text: (dry ? "Prova: " : "WOLVOX'a işlenecek: ") + w.lines + " ürün · " + (t.net_value ? "net " + TL(t.net_value) : "tutar yok") }),
+      el("small", { class: "muted", text: dry ? "Prova modunda WOLVOX'a hiçbir şey yazılmaz; plan doğrulanır." : "Stok hareketleri " + ct.preview.depo + " deposuna yazılır; yazıldıktan sonra geri alınamaz (düzeltme için WOLVOX'ta yeni sayım gerekir)." }));
+    panel.append(info);
+    if (!ct.confirmPost) {
+      panel.append(el("button", { class: "btn btn-success btn-lg", type: "button", onclick: () => { ct.confirmPost = true; renderCountPreview(); } },
+        icon("check"), el("span", { text: dry ? "Prova çalıştır" : "WOLVOX'a işle" })));
+      return;
+    }
+    panel.append(el("div", { class: "alert alert-warn" }, el("div", {}, dry ? "Prova çalıştırılsın mı?" : "Emin misiniz? " + w.lines + " ürünün stok hareketi " + ct.preview.depo + " deposuna WOLVOX'a yazılacak.")),
+      el("div", { class: "ct-write-actions" },
+        el("button", { class: "btn btn-success btn-lg", type: "button", disabled: ct.posting, onclick: commitCount }, icon("check"), el("span", { text: ct.posting ? "İşleniyor…" : dry ? "Evet, prova yap" : "Evet, WOLVOX'a işle" })),
+        el("button", { class: "btn btn-ghost btn-lg", type: "button", disabled: ct.posting, text: "Vazgeç", onclick: () => { ct.confirmPost = false; renderCountPreview(); } })));
+  }
+
+  async function commitCount() {
+    if (ct.posting || !ct.write) return;
+    ct.posting = true; renderCountPreview();
+    const warn = clear($("ct-warnings"));
+    let r;
+    try { r = await api("/stockcount/" + ct.session.id + "/commit", { method: "POST", body: { hash: ct.write.hash } }); }
+    catch (e) { ct.posting = false; ct.confirmPost = false; alerts(warn, [e.message + " Sonucu WOLVOX'ta kontrol edin; sayım listesinden durumuna bakın."], "alert-error"); renderCountPreview(); return; }
+    ct.posting = false; ct.confirmPost = false;
+    if (r.error_code) {
+      alerts(warn, r.errors, "alert-error");
+      if (r.error_code === "PREVIEW_STALE") { previewCount($("ct-preview-btn")); return; }   // bakiye değişti: yeni önizleme
+      if (r.error_code === "ALREADY_POSTED") { await openCount(ct.session.id); return; }
+      renderCountPreview(); return;
+    }
+    if (r.dry_run) {
+      alerts(warn, ["Prova tamam: " + r.summary.lines + " ürün işlenecekti" + (r.summary.total ? ", net " + TL(r.summary.total) : "") + ". WOLVOX'a hiçbir şey yazılmadı."], "alert-ok");
+      for (const m of r.warnings || []) alerts(warn, [m], "alert-warn");
+      renderCountPreview(); return;
+    }
+    const v = r.verification || {};
+    alerts(warn, ["WOLVOX'a işlendi: fiş " + r.count_id + " · " + r.rows_inserted + " satır · evrak " + r.first_evrak + (r.last_evrak && r.last_evrak !== r.first_evrak ? "–" + r.last_evrak : "") +
+      (v.clean ? ". Geri okuma: plan ile birebir." : ". Geri okumada fark var: WOLVOX'ta fişi kontrol edin.")], v.clean ? "alert-ok" : "alert-warn");
+    for (const m of v.issues || []) alerts(warn, [m], "alert-warn");
+    ct.preview = null; ct.write = null;
+    await openCount(ct.session.id);   // oturum artık "işlendi": yalnızca görüntülenir
   }
 
   // ---- yeni sayım ----

@@ -35,6 +35,10 @@ public sealed partial class SubmissionStore
                 PRIMARY KEY (session_id, stock_id)
             );
             """);
+        // Geçiş: WOLVOX'a işleme (2026-10-23)
+        if (!ColumnExists("stock_count_sessions", "wolvox_count_id")) Exec("ALTER TABLE stock_count_sessions ADD COLUMN wolvox_count_id INTEGER");
+        if (!ColumnExists("stock_count_sessions", "posted_at")) Exec("ALTER TABLE stock_count_sessions ADD COLUMN posted_at TEXT");
+        if (!ColumnExists("stock_count_sessions", "post_detail")) Exec("ALTER TABLE stock_count_sessions ADD COLUMN post_detail TEXT");
     }
 
     private static string Dec(decimal v) => v.ToString(CultureInfo.InvariantCulture);
@@ -52,13 +56,15 @@ public sealed partial class SubmissionStore
     private const string SessionSelect = """
         SELECT s.id, s.title, s.depo, s.status, s.created_by, s.created_at, s.updated_at,
                (SELECT COUNT(*) FROM stock_count_items i WHERE i.session_id = s.id),
-               COALESCE((SELECT SUM(CAST(i.counted AS REAL)) FROM stock_count_items i WHERE i.session_id = s.id), 0)
+               COALESCE((SELECT SUM(CAST(i.counted AS REAL)) FROM stock_count_items i WHERE i.session_id = s.id), 0),
+               s.wolvox_count_id, s.posted_at, s.post_detail
         FROM stock_count_sessions s
         """;
 
     private static StockCountSession ReadSession(SqliteDataReader r) => new(
         r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4), ParseTs(r.GetString(5)), ParseTs(r.GetString(6)),
-        r.GetInt32(7), (decimal)r.GetDouble(8));
+        r.GetInt32(7), (decimal)r.GetDouble(8), r.IsDBNull(9) ? null : r.GetInt64(9), r.IsDBNull(10) ? null : ParseTs(r.GetString(10)),
+        r.IsDBNull(11) ? null : r.GetString(11));
 
     /// <summary>Tüm oturumlar, en yeni önce.</summary>
     public IReadOnlyList<StockCountSession> ListStockCountSessions()
@@ -165,6 +171,59 @@ public sealed partial class SubmissionStore
             cmd.Parameters.AddWithValue("$s", sessionId);
             cmd.Parameters.AddWithValue("$k", stockId);
             cmd.Parameters.AddWithValue("$open", StockCountStatus.Open);
+            return cmd.ExecuteNonQuery() == 1;
+        }
+    }
+
+    /// <summary>
+    /// WOLVOX'a yazımı başlatır: OPEN → POSTING, atomik. Başka bir istek zaten başlattıysa ya da oturum açık değilse false
+    /// (böylece aynı sayım iki kez işlenemez).
+    /// </summary>
+    public bool TryBeginStockCountPost(string sessionId)
+    {
+        lock (_gate)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "UPDATE stock_count_sessions SET status = $p, updated_at = $at WHERE id = $id AND status = $open";
+            cmd.Parameters.AddWithValue("$p", StockCountStatus.Posting);
+            cmd.Parameters.AddWithValue("$at", Ts(DateTimeOffset.Now));
+            cmd.Parameters.AddWithValue("$id", sessionId);
+            cmd.Parameters.AddWithValue("$open", StockCountStatus.Open);
+            return cmd.ExecuteNonQuery() == 1;
+        }
+    }
+
+    /// <summary>Yazım başarısız oldu ve WOLVOX işlemi geri alındı: POSTING → OPEN (yeniden denenebilir).</summary>
+    public bool AbortStockCountPost(string sessionId)
+    {
+        lock (_gate)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "UPDATE stock_count_sessions SET status = $open, updated_at = $at WHERE id = $id AND status = $p";
+            cmd.Parameters.AddWithValue("$open", StockCountStatus.Open);
+            cmd.Parameters.AddWithValue("$at", Ts(DateTimeOffset.Now));
+            cmd.Parameters.AddWithValue("$id", sessionId);
+            cmd.Parameters.AddWithValue("$p", StockCountStatus.Posting);
+            return cmd.ExecuteNonQuery() == 1;
+        }
+    }
+
+    /// <summary>WOLVOX'a yazıldı: POSTING → POSTED, fiş numarası ve özet saklanır.</summary>
+    public bool FinishStockCountPost(string sessionId, long wolvoxCountId, string? detail)
+    {
+        lock (_gate)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = """
+                UPDATE stock_count_sessions SET status = $posted, wolvox_count_id = $c, posted_at = $at, post_detail = $d, updated_at = $at
+                WHERE id = $id AND status = $p
+                """;
+            cmd.Parameters.AddWithValue("$posted", StockCountStatus.Posted);
+            cmd.Parameters.AddWithValue("$c", wolvoxCountId);
+            cmd.Parameters.AddWithValue("$at", Ts(DateTimeOffset.Now));
+            cmd.Parameters.AddWithValue("$d", (object?)detail ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$id", sessionId);
+            cmd.Parameters.AddWithValue("$p", StockCountStatus.Posting);
             return cmd.ExecuteNonQuery() == 1;
         }
     }

@@ -330,8 +330,12 @@ if ($method === 'GET' && preg_match('#^/stockcount/([0-9a-f]{32})(/preview)?$#D'
     limit('stockcount:' . strtolower($username), 3000, 3600);
     forward($gateway, 'GET', '/stockcount/' . $m[1] . ($m[2] ?? ''), $username, $ip);
 }
-if ($method === 'POST' && preg_match('#^/stockcount/([0-9a-f]{32})/(scan|cancel)$#D', $route, $m)) {
+if ($method === 'POST' && preg_match('#^/stockcount/([0-9a-f]{32})/(scan|cancel|commit)$#D', $route, $m)) {
     limit('stockcount:' . strtolower($username), 3000, 3600);   // el terminali/okuyucu saniyede birkaç okutma yapabilir
+    if ($m[2] === 'commit') {
+        limit('ai:' . strtolower($username), 20, 60);              // WOLVOX'a işle: ağır okuma + yazma
+        limit('stockcommit:' . strtolower($username), 30, 3600);   // kullanıcı başına saatte 30 işleme
+    }
     [, $raw] = body();
     forward($gateway, 'POST', '/stockcount/' . $m[1] . '/' . $m[2], $username, $ip, null, $raw);
 }

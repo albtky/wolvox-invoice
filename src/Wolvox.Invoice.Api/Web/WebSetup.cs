@@ -378,6 +378,9 @@ public static class WebSetup
             Results.Json(svc.SetQuantity(id, stockId, i, ctx.User.Identity!.Name!, Ip(ctx)))).AddEndpointFilter(Csrf);
         auth.MapPost("/stockcount/{id}/items/{stockId:long}/delete", (string id, long stockId, HttpContext ctx, StockCountService svc) =>
             Results.Json(svc.Remove(id, stockId, ctx.User.Identity!.Name!, Ip(ctx)))).AddEndpointFilter(Csrf);
+        // "WOLVOX'a işle": WriteGuard + WOLVOX_ALLOW_STOCKCOUNT_WRITE (varsayılan kapalı); DRY_RUN'da yalnızca plan özeti; oturum başına bir kez
+        auth.MapPost("/stockcount/{id}/commit", async (string id, StockCountCommitInput i, HttpContext ctx, StockCountService svc, CancellationToken ct) =>
+            Results.Json(await svc.CommitAsync(id, i, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
         auth.MapPost("/stockcount/{id}/cancel", (string id, HttpContext ctx, StockCountService svc) =>
             Results.Json(svc.Cancel(id, ctx.User.Identity!.Name!, Ip(ctx)))).AddEndpointFilter(Csrf);
         auth.MapGet("/stockcount/{id}/preview", async (string id, StockCountService svc, CancellationToken ct) =>

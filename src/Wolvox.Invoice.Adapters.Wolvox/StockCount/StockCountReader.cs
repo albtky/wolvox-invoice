@@ -59,6 +59,36 @@ public sealed class StockCountReader(WolvoxReadOnlyDb db)
             p => p.Add("@id", id),
             async r => await r.ReadAsync(ct) ? new StockCard(id, GetString(r, 0) ?? "", GetString(r, 1), GetString(r, 2)) : null, ct);
 
+    /// <summary>Sayım hareketine kopyalanan stok kartı alanları: <see cref="Unit"/> = STOK.BIRIMI (BIRIM_2), <see cref="MainStockCode"/> = STOK.ANA_STOKKODU.</summary>
+    public sealed record StockInfo(string? Unit, string? MainStockCode);
+
+    /// <summary>Stok kartı bilgileri (STOK.BIRIMI, ANA_STOKKODU). Kartı olmayan stok sözlükte yer almaz.</summary>
+    public async Task<Dictionary<long, StockInfo>> ReadStockInfoAsync(IEnumerable<long> stockIds, CancellationToken ct = default)
+    {
+        var map = new Dictionary<long, StockInfo>();
+        foreach (var chunk in stockIds.Distinct().Chunk(400))
+            foreach (var (id, info) in await db.QueryAsync($"SELECT BLKODU, TRIM(BIRIMI), TRIM(ANA_STOKKODU) FROM STOK WHERE BLKODU IN ({string.Join(",", chunk)})", null, async r =>
+            {
+                var list = new List<(long, StockInfo)>();
+                while (await r.ReadAsync(ct))
+                    list.Add((r.GetInt64(0), new StockInfo(Blank(GetString(r, 1)), Blank(GetString(r, 2)))));
+                return list;
+            }, ct))
+                map[id] = info;
+        return map;
+    }
+
+    private static string? Blank(string? s) => string.IsNullOrWhiteSpace(s) ? null : s;
+
+    /// <summary>SH (stok hareket evrak no) sayacı: FATURAFISSAYAC.SAYACTIPI='SH'; tek olmalı (001: BLKODU 13, 'SH' + 5 hane).</summary>
+    public Task<List<long>> ReadShCounterIdsAsync(CancellationToken ct = default) =>
+        db.QueryAsync("SELECT BLKODU FROM FATURAFISSAYAC WHERE SAYACTIPI = 'SH' ORDER BY BLKODU", null, async r =>
+        {
+            var list = new List<long>();
+            while (await r.ReadAsync(ct)) list.Add(r.GetInt64(0));
+            return list;
+        }, ct);
+
     /// <summary>Verilen stokların silinmemiş (SILINDI=0) tüm hareketleri.</summary>
     public async Task<List<StockMovement>> ReadMovementsAsync(IEnumerable<long> stockIds, CancellationToken ct = default)
     {

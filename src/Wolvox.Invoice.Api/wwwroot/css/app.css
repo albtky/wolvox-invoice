@@ -957,3 +957,7 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
   .ct-item { grid-template-columns: minmax(0, 1fr); }
   .ct-item-end { justify-content: space-between; }
 }
+.ct-write { margin-top: 1rem; display: flex; flex-direction: column; gap: .7rem; }
+.ct-write:empty { display: none; }
+.ct-write-info { display: flex; flex-direction: column; gap: .2rem; }
+.ct-write-actions { display: flex; gap: .6rem; flex-wrap: wrap; }

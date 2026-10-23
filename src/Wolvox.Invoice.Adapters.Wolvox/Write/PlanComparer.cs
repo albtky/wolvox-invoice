@@ -30,9 +30,12 @@ public static class PlanComparer
         "DEGISTIREN", "DEGISTIRME_TARIHI", "SILINDI", "IPTAL",
     };
 
-    public static IReadOnlyList<ColumnResult> Compare(WritePlan plan, GoldenInvoiceReader.GoldenInvoice golden, InvoiceCounter counter)
+    /// <param name="extraAliases">Çözümlenemeyen takma adlar için ek değerler (ör. sayım hareketlerinin SH sayaç değerleri: SAYAC#1 → 8260).</param>
+    public static IReadOnlyList<ColumnResult> Compare(WritePlan plan, GoldenInvoiceReader.GoldenInvoice golden, InvoiceCounter counter,
+        IReadOnlyDictionary<string, long>? extraAliases = null)
     {
         var aliasValues = ResolveAliases(plan, golden, counter);
+        if (extraAliases is not null) foreach (var (k, v) in extraAliases) aliasValues[k] = v;
         var results = new List<ColumnResult>();
 
         foreach (var table in golden.Tables.Keys.Union(plan.Rows.Select(r => r.Table)).Distinct())

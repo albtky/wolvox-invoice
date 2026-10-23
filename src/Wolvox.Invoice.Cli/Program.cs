@@ -73,6 +73,10 @@ try
         case "stock-balance":
         case "stock-cost-verify":
         case "stock-movements":
+        case "stock-count-show":
+        case "stock-count-schema":
+        case "stock-count-plan":
+        case "stock-count-capture-defaults":
             return await StockCountCommands.RunAsync(args, db);
         case "process":
             if (args.Length < 2) { Console.Error.WriteLine("process <invoice.json>"); return 2; }
