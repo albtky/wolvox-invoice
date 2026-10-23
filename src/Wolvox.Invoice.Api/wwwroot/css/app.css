@@ -1007,3 +1007,7 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
 /* Giriş: doğrulama yöntemi düğmelerinde simge (çizgi stili) */
 #code-method button { display: inline-flex; align-items: center; gap: .4rem; }
 #code-method button svg.i { width: 1.05em; height: 1.05em; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+#code-method { display: flex; width: 100%; }
+#code-method button { flex: 1 1 0; justify-content: center; min-width: 0; }
+.code-head { display: block; }
+.code-head .seg { margin-top: .45rem; }
