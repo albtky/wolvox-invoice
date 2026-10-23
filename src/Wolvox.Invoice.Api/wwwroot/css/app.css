@@ -1003,3 +1003,7 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
 
 /* Tahsilat / Tediye: cari arama sonuçları kısa, sayfayı itmesin */
 #co-form .results { max-height: 240px; }
+
+/* Giriş: doğrulama yöntemi düğmelerinde simge (çizgi stili) */
+#code-method button { display: inline-flex; align-items: center; gap: .4rem; }
+#code-method button svg.i { width: 1.05em; height: 1.05em; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
