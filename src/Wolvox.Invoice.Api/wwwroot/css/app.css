@@ -1024,3 +1024,12 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
   .company-box { order: 6; flex: 1 1 100%; min-width: 0; }
   .company-box .company-select { width: 100%; }
 }
+
+/* Mobil (iOS Safari): tarih alanlarının doğal genişliği yüzünden Başlangıç/Bitiş üst üste biniyordu; etiketler daralabilir, alan taşmaz */
+.filter-form label { min-width: 0; }
+.filter-form input[type=date] { -webkit-appearance: none; appearance: none; max-width: 100%; box-sizing: border-box; min-height: 2.6rem; }
+@media (max-width: 700px) {
+  .filter-form label { flex: 1 1 calc(50% - .5rem); }
+  .filter-form input[type=date] { min-width: 0; width: 100%; text-align: left; }
+  .filter-form input[type=date]::-webkit-date-and-time-value { text-align: left; min-width: 0; }
+}
