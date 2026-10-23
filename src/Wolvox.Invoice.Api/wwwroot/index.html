@@ -62,6 +62,7 @@
         <a id="nav-invoices" class="nav-btn" href="#faturalar" title="Kesilen faturalar"><svg class="i"><use href="#i-list"/></svg><span>Faturalar</span></a>
         <a id="nav-incoming" class="nav-btn" href="#gelen-faturalar" title="EDM'ye gelen e-faturalar"><svg class="i"><use href="#i-arrow-down"/></svg><span>Gelen Faturalar</span></a>
         <a id="nav-recurring" class="nav-btn" href="#periyodik" title="Periyodik faturalar: aylık bakım, yıllık hosting, VDS kirası ve hatırlatmalar"><svg class="i"><use href="#i-calendar"/></svg><span>Periyodik</span><b id="nav-recurring-count" class="nav-count" hidden></b></a>
+        <a id="nav-collection" class="nav-btn" href="#tahsilat" title="Cari tahsilat ve tediye: kasa üzerinden, TL ve döviz"><svg class="i"><use href="#i-coins"/></svg><span>Tahsilat</span></a>
         <a id="nav-count" class="nav-btn" href="#sayim" title="Stok sayımı: barkod okutarak depo sayımı (WOLVOX'a yazmaz)"><svg class="i"><use href="#i-barcode"/></svg><span>Sayım</span></a>
         <a id="nav-report" class="nav-btn" href="#rapor" title="Satış/alış raporu ve muhasebe (Zirve) dökümü"><svg class="i"><use href="#i-chart"/></svg><span>Rapor</span></a>
       </nav>
@@ -766,6 +767,72 @@
       </div>
     </form>
     <div id="sc-result"></div>
+   </div>
+
+   <!-- Cari tahsilat / tediye (kasa; TL ve döviz): önizleme salt okunur, "WOLVOX'a işle" sunucuda yazma bayrağı açıksa yazar. -->
+   <div id="collection-view" hidden>
+    <div class="page-head">
+      <div>
+        <h1>Tahsilat / Tediye</h1>
+        <p>Müşteriden alınan parayı (tahsilat) ya da tedarikçiye ödenen parayı (tediye) kasa üzerinden cariye işleyin. TL ve dövizli cari için çalışır.</p>
+      </div>
+    </div>
+    <div id="co-warnings"></div>
+
+    <form id="co-form" class="card card-form" novalidate autocomplete="off">
+      <div class="card-head">
+        <span class="icon-tile" aria-hidden="true"><svg class="i"><use href="#i-coins"/></svg></span>
+        <div><h2>Yeni hareket</h2><p id="co-mode"></p></div>
+      </div>
+      <div class="form-grid">
+        <div class="span2 field-block">
+          <span class="field-label">İşlem</span>
+          <div class="seg" id="co-kind" role="group" aria-label="İşlem türü">
+            <button type="button" data-v="collection" class="active">Tahsilat (müşteriden al)</button><button type="button" data-v="payment">Tediye (tedarikçiye öde)</button>
+          </div>
+        </div>
+        <div class="span2 field-block">
+          <span class="field-label">Cari <span class="req" aria-hidden="true">*</span></span>
+          <div id="co-customer" class="rc-picked"></div>
+          <input id="co-customer-q" placeholder="Cari adı, kodu ya da VKN ile arayın" aria-label="Cari ara">
+          <div id="co-customer-results" class="results"></div>
+        </div>
+        <div id="co-cur-wrap" class="span2 field-block" hidden>
+          <span class="field-label">Para birimi</span>
+          <div class="seg seg-sm" id="co-cur" role="group" aria-label="Para birimi">
+            <button type="button" data-v="TRY" class="active">₺ TL</button><button type="button" data-v="FX" id="co-fx-btn">$ Döviz</button>
+          </div>
+        </div>
+        <label><span class="lbl">Tutar <span id="co-amount-unit">(₺)</span> <span class="req" aria-hidden="true">*</span></span>
+          <input id="co-amount" inputmode="decimal" placeholder="0,00">
+        </label>
+        <label id="co-rate-wrap" hidden><span class="lbl">Kur (₺) <span class="req" aria-hidden="true">*</span></span>
+          <input id="co-rate" inputmode="decimal" placeholder="0,0000">
+          <small id="co-rate-hint" class="muted"></small>
+        </label>
+        <label><span class="lbl">Tarih</span><input id="co-date" type="date"></label>
+        <label><span class="lbl">Kasa</span><input id="co-kasa" readonly></label>
+        <label class="span2"><span class="lbl">Açıklama</span><input id="co-desc" maxlength="100" placeholder="İsteğe bağlı (cari ve kasa hareketinde görünür)"></label>
+      </div>
+      <div id="co-preview"></div>
+      <div id="co-confirm" class="alert alert-warn" hidden>
+        <div id="co-confirm-text">WOLVOX'a işlensin mi?</div>
+        <button id="co-confirm-yes" class="btn btn-primary btn-sm" type="button">Evet, işle</button>
+        <button id="co-confirm-no" class="btn btn-ghost btn-sm" type="button">Vazgeç</button>
+      </div>
+      <div class="form-actions">
+        <button id="co-preview-btn" class="btn btn-primary btn-lg" type="submit"><svg class="i"><use href="#i-search"/></svg><span>Önizle</span></button>
+        <button id="co-save" class="btn btn-success btn-lg" type="button" hidden><svg class="i"><use href="#i-check"/></svg><span>WOLVOX'a işle</span></button>
+      </div>
+    </form>
+
+    <section class="card">
+      <div class="card-head">
+        <span class="icon-tile" aria-hidden="true"><svg class="i"><use href="#i-list"/></svg></span>
+        <div><h2>Son hareketler</h2><p>Bu ekrandan işlenen son tahsilat ve tediyeler.</p></div>
+      </div>
+      <div id="co-list"></div>
+    </section>
    </div>
 
    <!-- Stok sayımı: depo seç, barkod okut (kamera / okuyucu / terminal), adet gir, önizle. WOLVOX'a YAZMAZ (stok güncelleme ayrı, onaylı aşama). -->

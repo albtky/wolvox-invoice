@@ -1,0 +1,37 @@
+{
+  "Tables": {
+    "CARIHR": {
+      "DOVIZ_KULLAN": "0",
+      "DOVIZ_ALIS": "0",
+      "DOVIZ_SATIS": "0",
+      "DOVIZ_HES_ISLE": "0",
+      "SILINDI": "0",
+      "CEK_ODENDI": "0",
+      "GM_ENTEGRASYON": "0",
+      "DOVIZ_SATIS2": "0",
+      "DOVIZ_ALIS2": "0",
+      "MUH_DURUM": "0"
+    },
+    "KASAHR": {
+      "OZEL_KODU": "",
+      "GRUBU": "",
+      "ARA_GRUBU": "",
+      "ALT_GRUBU": "",
+      "DOVIZ_KULLAN": "0",
+      "DOVIZ_BIRIMI": "",
+      "ACIKLAMA": "",
+      "BANKA_ADI": "",
+      "MUH_KODU": "",
+      "DEGISTIREN": "",
+      "SILINDI": "0",
+      "GM_ENTEGRASYON": "0",
+      "BAG_NO": "",
+      "SOURCE_APP": ""
+    }
+  },
+  "SourceInvoices": [
+    26190,
+    27080,
+    27021
+  ]
+}

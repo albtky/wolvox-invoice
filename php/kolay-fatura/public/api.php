@@ -13,6 +13,7 @@ declare(strict_types=1);
  *                     · GET /recurring · GET /recurring/summary · POST /recurring · POST /recurring/<id>[/delete|/skip] (periyodik faturalar)
  *                     · GET /stockcount/depots · GET|POST /stockcount · GET /stockcount/<id>[/preview] · POST /stockcount/<id>/scan|cancel
  *                       · POST /stockcount/<id>/items/<stokId>[/delete] (stok sayımı: oturum + barkod + önizleme; WOLVOX salt okunur)
+ *                     · GET /collections · POST /collections[/preview] (cari tahsilat / tediye: önizleme salt okunur, işle .NET'te yazar)
  *                     · POST /cards/customers[/preview] · POST /cards/stocks[/preview] (Cari ekle / Stok ekle: önizleme salt okunur,
  *                       kayıt WOLVOX'a .NET servisinde yazılır; PHP WOLVOX'a bağlanmaz)
  */
@@ -478,6 +479,21 @@ switch ("$method $route") {
 
     case 'POST /preview':
     case 'POST /invoices':
+        [, $raw] = body();
+        forward($gateway, 'POST', $route, $username, $ip, null, $raw);
+
+    case 'GET /collections':
+        // Cari tahsilat / tediye: yazma durumu, kasa adı, son kayıtlar
+        forward($gateway, 'GET', $route, $username, $ip);
+
+    case 'POST /collections/preview':
+        [, $raw] = body();
+        forward($gateway, 'POST', $route, $username, $ip, null, $raw);
+
+    case 'POST /collections':
+        // WOLVOX'a işle: yazma; .NET'te istemci kimliği başına bir kez, WriteGuard + WOLVOX_ALLOW_COLLECTION_WRITE
+        limit('ai:' . strtolower($username), 20, 60);
+        limit('collectcommit:' . strtolower($username), 60, 3600);
         [, $raw] = body();
         forward($gateway, 'POST', $route, $username, $ip, null, $raw);
 

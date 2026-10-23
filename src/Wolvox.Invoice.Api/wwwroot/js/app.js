@@ -3123,8 +3123,188 @@
   }
   initCount();
 
+  // ---------- Cari tahsilat / tediye (kasa; TL ve döviz) ----------
+  // Önizleme WOLVOX'u salt okur; "WOLVOX'a işle" yalnızca sunucuda yazma bayrağı açıksa yazar (DRY_RUN'da prova). Her form bir istemci kimliği taşır:
+  // aynı kimlikle ikinci yazım yapılmaz (çift tık / yeniden deneme). Onay sayfa içinde (gömülü tarayıcıda confirm() görünmez).
+  const co = { customer: null, info: null, preview: null, clientId: newClientId(), rate: null, busy: false, seq: 0 };
+  const coKind = () => segValue("co-kind") || "collection";
+  const coFx = () => segValue("co-cur") === "FX" && !$("co-cur-wrap").hidden;
+  const coMsg = (list, cls) => alerts(clear($("co-warnings")), list, cls);
+
+  function coBody() {
+    const fx = coFx();
+    return {
+      client_id: co.clientId, kind: coKind(), customer_code: co.customer && co.customer.code, amount: parseTr($("co-amount").value),
+      currency: fx ? "FX" : "TRY", rate: fx ? parseTr($("co-rate").value) : null, date: $("co-date").value || null, description: $("co-desc").value.trim() || null,
+    };
+  }
+
+  function coInvalidate() {
+    co.preview = null;
+    $("co-save").hidden = true;
+    $("co-confirm").hidden = true;
+    clear($("co-preview"));
+  }
+
+  function coRenderCustomer() {
+    const box = clear($("co-customer"));
+    $("co-customer-q").hidden = !!co.customer;
+    clear($("co-customer-results"));
+    const fxOk = !!(co.customer && co.customer.currency);
+    $("co-cur-wrap").hidden = !fxOk;
+    if (!fxOk) segSet("co-cur", "TRY");
+    $("co-fx-btn").textContent = fxOk ? co.customer.currency + " Döviz" : "$ Döviz";
+    coRenderCurrency();
+    if (!co.customer) return;
+    box.append(badge(co.customer.name + " · " + co.customer.code, "badge-info", "user"),
+      el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Değiştir", onclick: () => { co.customer = null; coInvalidate(); coRenderCustomer(); $("co-customer-q").focus(); } }));
+  }
+
+  async function coLoadRate() {
+    if (co.rate || co.rateTried) return;
+    co.rateTried = true;   // başarısızsa döngü olmasın; sayfaya her gelişte yeniden denenir
+    try { const r = await api("/rate"); co.rate = r.tcmb && r.tcmb.sell > 0 ? r.tcmb : null; } catch { co.rate = null; }
+    coRenderCurrency();
+  }
+
+  function coRenderCurrency() {
+    const fx = coFx();
+    $("co-rate-wrap").hidden = !fx;
+    $("co-amount-unit").textContent = fx ? "(" + ((co.customer && co.customer.currency) || "$") + ")" : "(₺)";
+    if (!fx) return;
+    if (!co.rate && !$("co-rate").value) { coLoadRate(); }
+    const tc = co.rate && co.rate.sell > 0 ? co.rate : null;
+    if (tc && !$("co-rate").value) $("co-rate").value = rate4.format(tc.sell);
+    $("co-rate-hint").textContent = tc ? "TCMB döviz satış" + (tc.date ? ", " + shortDate(tc.date) : "") + " — düzeltebilirsiniz (alış = satış = kur olarak yazılır)." : "Kuru elle girin (TCMB okunamadı).";
+  }
+
+  const coSearch = debounce(async (q) => {
+    const box = clear($("co-customer-results"));
+    if (q.trim().length < 2) return;
+    let list;
+    try { list = await api("/customers?q=" + encodeURIComponent(q)); } catch (e) { box.append(empty(e.message)); return; }
+    if (!Array.isArray(list) || !list.length) { box.append(empty("Eşleşen cari bulunamadı.")); return; }
+    box.append(...[suggestHint(list), ...list.map((c) => el("button", { class: "result", type: "button",
+      onclick: () => { co.customer = { code: c.code, name: c.name, currency: c.currency || null }; $("co-customer-q").value = ""; coInvalidate(); coRenderCustomer(); $("co-amount").focus(); } },
+      el("div", { class: "result-main" }, el("strong", { text: c.name }),
+        el("small", { text: [c.code, c.tax_number || c.tc_number, c.city, c.currency ? "döviz takipli (" + c.currency + ")" : null].filter(Boolean).join(" · ") }))))].filter(Boolean));
+  }, 250);
+
+  async function loadCollection() {
+    const seq = ++co.seq;
+    let r;
+    try { r = await api("/collections"); } catch (e) { coMsg([e.message], "alert-error"); return; }
+    if (seq !== co.seq) return;
+    if (r.error_code) { coMsg(r.errors, "alert-error"); return; }
+    co.info = r;
+    co.rateTried = false; co.rate = null;   // kur her sayfa girişinde yeniden okunur
+    $("co-kasa").value = r.kasa || "";
+    if (!$("co-date").value) $("co-date").value = r.today;
+    $("co-date").max = r.today;
+    $("co-mode").textContent = r.mode === "WRITE" ? "İşlenen hareket doğrudan WOLVOX'a yazılır."
+      : r.mode === "DRY_RUN" ? "Prova modu: önizleme çalışır, WOLVOX'a hiçbir şey yazılmaz."
+      : "WOLVOX'a yazım kapalı (sunucu ayarı): yalnızca önizleme.";
+    coMsg(r.kasa ? [] : ["Kasa adı tanımlı değil (sunucu .env WOLVOX_CASH_NAME); hareket işlenemez."], "alert-warn");
+    coRenderCustomer();
+    coRenderList(r.recent || []);
+  }
+
+  function coRenderList(items) {
+    const list = clear($("co-list"));
+    if (!items.length) { list.append(el("div", { class: "list-empty", text: "Bu ekrandan işlenmiş hareket yok." })); return; }
+    list.append(el("div", { class: "ct-sessions" }, items.map((e) => el("div", { class: "ct-sess" },
+      el("div", { class: "ct-sess-main" },
+        el("strong", { text: (e.kind === "payment" ? "Tediye · " : "Tahsilat · ") + (e.customer_name || e.customer_code) }),
+        el("small", { class: "muted", text: [e.evrak_no, trDate(String(e.entry_date).slice(0, 10)), ctWho(e.created_by), e.description].filter(Boolean).join(" · ") })),
+      el("div", { class: "ct-sess-end" },
+        e.status === "POSTED" ? badge(e.kind === "payment" ? "Tediye" : "Tahsilat", e.kind === "payment" ? "badge-warn" : "badge-ok") : badge("Yazım yarıda — kontrol edin", "badge-warn"),
+        el("strong", { class: "num", text: money.format(e.amount_tl) + " ₺" }),
+        e.amount_fx ? el("small", { class: "muted", text: num.format(e.amount_fx) + " " + (e.symbol || "") }) : null)))));
+  }
+
+  function coRenderPreview(r) {
+    const box = clear($("co-preview"));
+    const s = r.summary, pay = s.kind === "payment";
+    box.append(el("div", { class: "alert alert-ok" }, el("div", {},
+      el("strong", { text: (pay ? "Tediye: " : "Tahsilat: ") + s.customer.name + " (" + s.customer.code + ")" }),
+      el("div", { text: money.format(s.amount_tl) + " ₺" + (s.amount_fx ? " = " + num.format(s.amount_fx) + " " + s.customer.currency + " × " + rate4.format(s.rate) : "") }),
+      el("div", { class: "muted", text: "Kasa: " + s.kasa + " · " + (pay ? "kasadan çıkış, cari borçlanır" : "kasaya giriş, cari alacaklanır") + " · " + trDate(s.date) }))));
+    if (r.warnings && r.warnings.length) alerts(box, r.warnings, "alert-warn");
+  }
+
+  async function coPreview(e) {
+    e.preventDefault();
+    const btn = $("co-preview-btn");
+    coInvalidate();
+    coMsg([], "");
+    const body = coBody();
+    if (!co.customer) { coMsg(["Önce cari seçin."], "alert-error"); return; }
+    if (body.amount === null || !(body.amount > 0)) { coMsg(["Geçerli bir tutar girin."], "alert-error"); return; }
+    if (body.currency === "FX" && !(body.rate > 0)) { coMsg(["Döviz hareketi için kur girin."], "alert-error"); return; }
+    btn.disabled = true;
+    let r;
+    try { r = await api("/collections/preview", { method: "POST", body }); } catch (err) { btn.disabled = false; coMsg([err.message], "alert-error"); return; }
+    btn.disabled = false;
+    if (r.error_code) { coMsg(r.errors, "alert-error"); return; }
+    if (!r.can_write) { coMsg(r.errors, "alert-error"); return; }
+    co.preview = r;
+    coRenderPreview(r);
+    $("co-save").hidden = false;
+    $("co-save").querySelector("span").textContent = r.mode === "DRY_RUN" ? "Prova işle (yazmaz)" : "WOLVOX'a işle";
+    $("co-save").disabled = r.mode === "DISABLED";
+  }
+
+  async function coCommit() {
+    if (co.busy || !co.preview) return;
+    co.busy = true;
+    $("co-confirm").hidden = true;
+    $("co-save").disabled = true;
+    let r;
+    try { r = await api("/collections", { method: "POST", body: coBody() }); }
+    catch (err) { co.busy = false; $("co-save").disabled = false; coMsg([err.message], "alert-error"); return; }
+    co.busy = false;
+    $("co-save").disabled = false;
+    if (r.error_code) {
+      coMsg(r.errors, "alert-error");
+      if (r.error_code === "ALREADY_POSTED") { co.clientId = newClientId(); coInvalidate(); loadCollection(); }
+      return;
+    }
+    if (r.dry_run) { coMsg(r.warnings, "alert-warn"); return; }
+    const box = clear($("co-warnings"));
+    alerts(box, ["Hareket WOLVOX'a işlendi: evrak " + r.evrak_no + " · " + money.format(r.summary.amount_tl) + " ₺ (" + r.summary.customer.name + ")."], "alert-ok");
+    if (r.verification && !r.verification.clean) alerts(box, ["Geri okuma kontrolünde fark var; WOLVOX'ta cari hareketi kontrol edin."].concat(r.verification.issues || []), "alert-warn");
+    for (const id of ["co-amount", "co-desc"]) $(id).value = "";
+    $("co-rate").value = "";
+    co.customer = null; co.clientId = newClientId();
+    coInvalidate(); coRenderCustomer();
+    loadCollection();
+  }
+
+  function initCollection() {
+    $("co-customer-q").addEventListener("input", (e) => coSearch(e.target.value));
+    $("co-form").addEventListener("submit", coPreview);
+    $("co-form").addEventListener("input", coInvalidate);
+    $("co-form").addEventListener("change", coInvalidate);
+    for (const b of document.querySelectorAll("#co-kind button, #co-cur button")) b.addEventListener("click", () => {
+      segSet(b.parentElement.id, b.dataset.v);
+      if (b.parentElement.id === "co-cur") $("co-rate").value = "";
+      coInvalidate();
+      coRenderCurrency();
+    });
+    $("co-save").addEventListener("click", () => {
+      const s = co.preview && co.preview.summary;
+      if (!s) return;
+      $("co-confirm-text").textContent = (s.kind === "payment" ? "Tediye" : "Tahsilat") + " işlensin mi? " + s.customer.name + " · " + money.format(s.amount_tl) + " ₺"
+        + (s.amount_fx ? " (" + num.format(s.amount_fx) + " " + s.customer.currency + ")" : "") + " · kasa " + s.kasa + ". İşlendikten sonra WOLVOX'tan düzeltilir/silinir; buradan geri alınamaz.";
+      $("co-confirm").hidden = false;
+    });
+    $("co-confirm-yes").addEventListener("click", coCommit);
+    $("co-confirm-no").addEventListener("click", () => { $("co-confirm").hidden = true; });
+  }
+  initCollection();
+
   // ---------- görünüm: sihirbaz / Faturalar / Cari ekle / Stok ekle ----------
-  const VIEWS = { "#faturalar": "invoices-view", "#gelen-faturalar": "incoming-view", "#periyodik": "recurring-view", "#ayarlar": "settings-view", "#rapor": "report-view", "#cari-ekle": "customer-card-view", "#stok-ekle": "stock-card-view", "#sayim": "count-view" };
+  const VIEWS = { "#tahsilat": "collection-view","#faturalar": "invoices-view", "#gelen-faturalar": "incoming-view", "#periyodik": "recurring-view", "#ayarlar": "settings-view", "#rapor": "report-view", "#cari-ekle": "customer-card-view", "#stok-ekle": "stock-card-view", "#sayim": "count-view" };
   function route() {
     const view = VIEWS[location.hash] || "wizard-view";
     for (const id of ["wizard-view", ...Object.values(VIEWS)]) $(id).hidden = id !== view;
@@ -3133,6 +3313,8 @@
     $("nav-report").classList.toggle("active", view === "report-view");
     $("nav-recurring").classList.toggle("active", view === "recurring-view");
     $("nav-count").classList.toggle("active", view === "count-view");
+    $("nav-collection").classList.toggle("active", view === "collection-view");
+    if (view === "collection-view") loadCollection();   // her gelişte güncel yazma durumu ve son hareketler
     if (view === "count-view") loadCount(); else stopCamera();   // sayıma her gelişte güncel liste; başka sayfada kamera kapalı
     $("user-link").classList.toggle("active", view === "settings-view");
     if (view !== "settings-view") revertThemePreview();   // kaydedilmemiş tema önizlemesi sayfadan çıkınca geri alınır

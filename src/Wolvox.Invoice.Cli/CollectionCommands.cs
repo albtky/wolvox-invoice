@@ -1,0 +1,170 @@
+using System.Globalization;
+using Wolvox.Invoice.Adapters.Wolvox;
+
+/// <summary>
+/// Cari tahsilat / tediye keşfi (docs/collection-payment-module.md). Komutların tamamı SALT OKUNUR:
+/// cari-hr-scan = CARIHR hareket türlerinin dökümü, cari-hr-show = bir cari hareketin ve bağlı kasa/banka hareketlerinin dolu alanları.
+/// </summary>
+static class CollectionCommands
+{
+    private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
+    public static async Task<int> RunAsync(string[] args, WolvoxReadOnlyDb db) => args[0] switch
+    {
+        "cari-hr-scan" => await Scan(args, db),
+        "cari-hr-show" => await Show(args, db),
+        "counters-list" => await Counters(db),
+        "collection-capture-defaults" => await CaptureDefaults(args, db),
+        "collection-plan" => await PlanCompare(args, db),
+        _ => 2,
+    };
+
+    private static string ProfilePath() => Path.Combine(CliRoot.Dir, "config", "wolvox-collection-zeros.json");
+
+    /// <summary>WOLVOX'un tahsilat/tediye kayıtlarında açıkça 0 / '' yazdığı kolonların profili. Yalnızca config/ dosyasına yazar.</summary>
+    private static async Task<int> CaptureDefaults(string[] args, WolvoxReadOnlyDb db)
+    {
+        var ids = args.Skip(1).TakeWhile(a => !a.StartsWith("--")).Select(long.Parse).ToList();
+        if (ids.Count == 0) { Console.Error.WriteLine("collection-capture-defaults <CARIHR.BLKODU...>"); return 2; }
+        var refs = new List<Wolvox.Invoice.Adapters.Wolvox.Write.GoldenInvoiceReader.GoldenInvoice>();
+        foreach (var id in ids) refs.Add(await new Wolvox.Invoice.Adapters.Wolvox.Collection.CollectionGoldenReader(db).ReadAsync(id));
+        var profile = Wolvox.Invoice.Adapters.Wolvox.Write.DefaultValueProfile.Capture(refs);
+        profile.Save(ProfilePath());
+        foreach (var (t, cols) in profile.Tables) Console.WriteLine($"{t}: {cols.Count} kolon ({string.Join(", ", cols.Keys)})");
+        Console.WriteLine($"Yazıldı: {ProfilePath()}");
+        return 0;
+    }
+
+    /// <summary>Referans hareketten girdiyi kurar, planı üretir, alan alan karşılaştırır (yazmaz). <c>--profile-from a,b</c> geçici profil.</summary>
+    private static async Task<int> PlanCompare(string[] args, WolvoxReadOnlyDb db)
+    {
+        if (args.Length < 2 || !long.TryParse(args[1], out var id)) { Console.Error.WriteLine("collection-plan <CARIHR.BLKODU> [--profile-from a,b]"); return 2; }
+        var gr = new Wolvox.Invoice.Adapters.Wolvox.Collection.CollectionGoldenReader(db);
+        var golden = await gr.ReadAsync(id);
+        var h = golden.Tables["CARIHR"][0];
+        string? S(object? o) => (o as string)?.Trim();
+        decimal D(object? o) => o is null ? 0m : Convert.ToDecimal(o, Inv);
+        var kind = D(h.GetValueOrDefault("KPB_ATUT")) != 0 ? Wolvox.Invoice.Adapters.Wolvox.Collection.CollectionKind.Collection : Wolvox.Invoice.Adapters.Wolvox.Collection.CollectionKind.Payment;
+        var isC = kind == Wolvox.Invoice.Adapters.Wolvox.Collection.CollectionKind.Collection;
+        var tl = D(h.GetValueOrDefault(isC ? "KPB_ATUT" : "KPB_BTUT"));
+        var fx = D(h.GetValueOrDefault(isC ? "DVZ_ATUT" : "DVZ_BTUT"));
+        var useFx = Convert.ToInt32(h.GetValueOrDefault("DOVIZ_KULLAN") ?? 0, Inv) == 1;
+        var rate = useFx ? new Wolvox.Invoice.Adapters.Wolvox.Write.ExchangeRate(S(h["DOVIZ_BIRIMI"])!, D(h["DOVIZ_ALIS"]), D(h["DOVIZ_SATIS"]), (DateTime)h["TARIHI"]!) : null;
+        var ids = await new Wolvox.Invoice.Adapters.Wolvox.Collection.CollectionWriteService(db).ReadCounterIdsAsync();
+        var counter = await new Wolvox.Invoice.Adapters.Wolvox.Write.WolvoxWriteContextReader(db).ReadCounterAsync(ids.Single());
+        var input = new Wolvox.Invoice.Adapters.Wolvox.Collection.CollectionInput(kind, Convert.ToInt64(h["BLCRKODU"], Inv), S(h["KASA_ADI"])!, (DateTime)h["TARIHI"]!, (DateTime)h["KAYIT_TARIHI"]!,
+            S(h.GetValueOrDefault("KAYDEDEN")) ?? "SYSDBA", S(h.GetValueOrDefault("ACIKLAMA")), tl, rate, useFx ? fx : null, counter);
+        var plan = Wolvox.Invoice.Adapters.Wolvox.Collection.CollectionPlanBuilder.Build(input);
+
+        var from = Opt(args, "--profile-from");
+        var profile = from is null ? Wolvox.Invoice.Adapters.Wolvox.Write.DefaultValueProfile.Load(ProfilePath())
+            : Wolvox.Invoice.Adapters.Wolvox.Write.DefaultValueProfile.Capture(await Task.WhenAll(from.Split(',').Select(x => gr.ReadAsync(long.Parse(x, Inv)))));
+        profile.Apply(plan);
+
+        var results = Wolvox.Invoice.Adapters.Wolvox.Collection.CollectionGoldenReader.Compare(plan, golden, counter);
+        Console.WriteLine($"CARIHR {id} ({(isC ? "tahsilat" : "tediye")}, {(useFx ? "döviz" : "TL")}): {S(h["EVRAK_NO"])}");
+        foreach (var grp in results.GroupBy(r => r.Table))
+            Console.WriteLine($"  {grp.Key}: eşleşen {grp.Count(r => r.Verdict == Wolvox.Invoice.Adapters.Wolvox.Write.ColumnVerdict.Match)} · farklı {grp.Count(r => r.Verdict == Wolvox.Invoice.Adapters.Wolvox.Write.ColumnVerdict.Mismatch)}"
+                              + $" · planda eksik {grp.Count(r => r.Verdict == Wolvox.Invoice.Adapters.Wolvox.Write.ColumnVerdict.MissingInPlan)} · planda fazla {grp.Count(r => r.Verdict == Wolvox.Invoice.Adapters.Wolvox.Write.ColumnVerdict.ExtraInPlan)}"
+                              + $" · tetikleyici {grp.Count(r => r.Verdict == Wolvox.Invoice.Adapters.Wolvox.Write.ColumnVerdict.TriggerSet)}");
+        var problems = results.Where(r => r.Verdict is Wolvox.Invoice.Adapters.Wolvox.Write.ColumnVerdict.Mismatch or Wolvox.Invoice.Adapters.Wolvox.Write.ColumnVerdict.MissingInPlan or Wolvox.Invoice.Adapters.Wolvox.Write.ColumnVerdict.ExtraInPlan).ToList();
+        foreach (var r in problems) Console.WriteLine($"  FARK {r.Verdict} {r.Table}.{r.Column} (plan {r.Plan ?? "∅"} / WOLVOX {r.Golden ?? "∅"})");
+        if (problems.Count == 0) Console.WriteLine("  Fark yok: plan referans kayıtla birebir.");
+        return problems.Count == 0 ? 0 : 3;
+    }
+
+    /// <summary>FATURAFISSAYAC satırları (belge numarası sayaçları) + CARIHR'deki en büyük CH evrak numarası.</summary>
+    private static async Task<int> Counters(WolvoxReadOnlyDb db)
+    {
+        var rows = await db.QueryAsync("SELECT BLKODU, ACIKLAMA, SAYACTIPI, BASAMAK_SAYISI, BASINA_EKLE, SONUNA_EKLE FROM FATURAFISSAYAC ORDER BY BLKODU", null, async r =>
+        {
+            var list = new List<string>();
+            while (await r.ReadAsync())
+                list.Add($"BLKODU={r.GetInt64(0)} tip='{WolvoxReadOnlyDb.GetString(r, 2)}' ad='{WolvoxReadOnlyDb.GetString(r, 1)}' basamak={WolvoxReadOnlyDb.GetInt(r, 3)} önek='{WolvoxReadOnlyDb.GetString(r, 4)}' sonek='{WolvoxReadOnlyDb.GetString(r, 5)}'");
+            return list;
+        });
+        foreach (var l in rows) Console.WriteLine("  " + l);
+        var mx = await db.QueryAsync("SELECT MAX(EVRAK_NO) FROM CARIHR WHERE EVRAK_NO STARTING WITH 'CH'", null, async r => { await r.ReadAsync(); return WolvoxReadOnlyDb.GetString(r, 0); });
+        Console.WriteLine($"  CARIHR en büyük 'CH' evrak no: {mx}");
+        return 0;
+    }
+
+    private static string? Opt(string[] a, string n) { var i = Array.IndexOf(a, n); return i >= 0 && i + 1 < a.Length ? a[i + 1] : null; }
+
+    /// <summary>Tarihten beri CARIHR: işlem türü / entegrasyon öneki / ödeme aracı (kasa, banka, çek) / döviz kırılımında adet ve örnek BLKODU.</summary>
+    private static async Task<int> Scan(string[] args, WolvoxReadOnlyDb db)
+    {
+        var since = DateTime.Parse(Opt(args, "--since") ?? "2025-01-01", Inv);
+        var rows = await db.QueryAsync("""
+            SELECT ISLEM_TURU,
+                   COALESCE(SUBSTRING(ENTEGRASYON FROM 1 FOR 4), '') AS ENT,
+                   CASE WHEN KASA_ADI IS NOT NULL AND KASA_ADI <> '' THEN 'KASA' WHEN BANKA_ADI IS NOT NULL AND BANKA_ADI <> '' THEN 'BANKA' ELSE '-' END AS ARAC,
+                   COALESCE(DOVIZ_KULLAN, 0) AS DVZ,
+                   CASE WHEN COALESCE(KPB_BTUT, 0) <> 0 THEN 'B' WHEN COALESCE(KPB_ATUT, 0) <> 0 THEN 'A' ELSE '0' END AS YON,
+                   COUNT(*), MIN(BLKODU), MAX(BLKODU)
+            FROM CARIHR
+            WHERE TARIHI >= @d AND COALESCE(SILINDI, 0) = 0
+            GROUP BY 1, 2, 3, 4, 5
+            ORDER BY 6 DESC
+            """, p => p.Add("@d", since), async r =>
+        {
+            var list = new List<string>();
+            while (await r.ReadAsync())
+                list.Add($"ISLEM_TURU={WolvoxReadOnlyDb.GetInt(r, 0)?.ToString(Inv) ?? "∅"} ENT='{WolvoxReadOnlyDb.GetString(r, 1)}' arac={WolvoxReadOnlyDb.GetString(r, 2)} döviz={WolvoxReadOnlyDb.GetInt(r, 3)} yön={WolvoxReadOnlyDb.GetString(r, 4)}  adet={r.GetInt64(5)}  BLKODU {r.GetInt64(6)}..{r.GetInt64(7)}");
+            return list;
+        });
+        Console.WriteLine($"CARIHR {since:yyyy-MM-dd} sonrası (silinmemiş), {rows.Count} grup:");
+        foreach (var l in rows) Console.WriteLine("  " + l);
+        return 0;
+    }
+
+    /// <summary>Bir CARIHR satırı + ona bağlı KASAHR (BLCHKODU) ve BANKAHR hareketleri: dolu (boş/0 olmayan) alanlar.</summary>
+    private static async Task<int> Show(string[] args, WolvoxReadOnlyDb db)
+    {
+        if (args.Length < 2 || !long.TryParse(args[1], out var id)) { Console.Error.WriteLine("cari-hr-show <CARIHR.BLKODU>"); return 2; }
+        foreach (var (table, sql) in new[]
+        {
+            ("CARIHR", "SELECT * FROM CARIHR WHERE BLKODU = @v"),
+            ("KASAHR", "SELECT * FROM KASAHR WHERE BLCHKODU = @v"),
+            ("BANKAHR", "SELECT * FROM BANKAHR WHERE BLCHKODU = @v"),
+        })
+        {
+            List<Dictionary<string, object?>> rows;
+            try
+            {
+                rows = await db.QueryAsync(sql, p => p.Add("@v", id), async r =>
+                {
+                    var list = new List<Dictionary<string, object?>>();
+                    while (await r.ReadAsync())
+                    {
+                        var row = new Dictionary<string, object?>(StringComparer.Ordinal);
+                        for (var i = 0; i < r.FieldCount; i++) row[r.GetName(i).Trim()] = r.IsDBNull(i) ? null : r.GetValue(i);
+                        list.Add(row);
+                    }
+                    return list;
+                });
+            }
+            catch (Exception ex) { Console.WriteLine($"-- {table}: okunamadı ({ex.Message.Split('\n')[0]})"); continue; }
+            Console.WriteLine($"-- {table}: {rows.Count} satır");
+            foreach (var row in rows)
+            {
+                Console.WriteLine("   #");
+                foreach (var (col, val) in row)
+                {
+                    var s = val switch
+                    {
+                        null => null,
+                        string str => str.TrimEnd(),
+                        byte[] b => $"<{b.Length} byte>",
+                        DateTime d => d.ToString("yyyy-MM-dd HH:mm:ss.ffff", Inv),
+                        IFormattable f => f.ToString(null, Inv),
+                        _ => val.ToString(),
+                    };
+                    if (string.IsNullOrEmpty(s) || s == "0") continue;
+                    Console.WriteLine($"     {col} = {s}");
+                }
+            }
+        }
+        return 0;
+    }
+}

@@ -119,6 +119,7 @@ public sealed class CompanyRuntime : IDisposable
         s.AddScoped<IncomingPurchaseService>();
         s.AddScoped<RecurringService>();
         s.AddScoped<StockCountService>();
+        s.AddScoped<CollectionService>();
         s.AddScoped<AccountantService>();
         s.AddScoped<InvoiceReportService>();
         // Ortak (şirketten bağımsız) servisler ana DI'dan

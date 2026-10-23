@@ -159,6 +159,13 @@ public static class GatewaySetup
         g.MapGet("/stockcount/{id}/preview", async (string id, StockCountService svc, CancellationToken ct) =>
             Results.Json(await svc.PreviewAsync(id, ct)));
 
+        // Cari tahsilat / tediye (web arayüzüyle aynı servis; yazım WriteGuard + WOLVOX_ALLOW_COLLECTION_WRITE)
+        g.MapGet("/collections", (CollectionService svc) => Results.Json(svc.Info()));
+        g.MapPost("/collections/preview", async (CollectionInputDto i, HttpContext ctx, CollectionService svc, CancellationToken ct) =>
+            Results.Json(await svc.PreviewAsync(i, AuditUser(ctx), ct)));
+        g.MapPost("/collections", async (CollectionInputDto i, HttpContext ctx, CollectionService svc, CancellationToken ct) =>
+            Results.Json(await svc.CommitAsync(i, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
+
         // Mali müşavir (GİB) ayarı: şirket başına; parola şifreli saklanır ve hiçbir yanıtta dönmez (yalnızca PHP Ayarlar sayfası kullanır)
         g.MapGet("/settings/accountant", (AccountantService svc) => Results.Json(svc.Get()));
         g.MapPost("/settings/accountant", (AccountantInput i, HttpContext ctx, AccountantService svc) =>

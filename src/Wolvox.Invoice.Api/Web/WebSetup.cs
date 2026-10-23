@@ -38,6 +38,7 @@ public static class WebSetup
         s.AddScoped<IncomingPurchaseService>();
         s.AddScoped<RecurringService>();   // periyodik faturalar (plan + hatırlatma; WOLVOX'a yazmaz)
         s.AddScoped<StockCountService>();  // stok sayımı: oturum + barkod + önizleme (WOLVOX salt okunur; yazma yok)
+        s.AddScoped<CollectionService>();  // cari tahsilat / tediye (kasa; TL + döviz): önizleme + WOLVOX'a işle (WOLVOX_ALLOW_COLLECTION_WRITE)
         s.AddScoped<AccountantService>();  // mali müşavir (GİB) ayarı: şirket başına, şifreli parola (yalnızca PHP Ayarlar sayfası, geçit)
         s.AddScoped<InvoiceReportService>();   // Rapor ekranı + Zirve Excel dökümü (salt okunur)   // gelen e-fatura → alış faturası önizlemesi (yazım yok)
         s.AddHttpClient(TcmbRates.ClientName, c =>
@@ -388,6 +389,13 @@ public static class WebSetup
             Results.Json(svc.Cancel(id, ctx.User.Identity!.Name!, Ip(ctx)))).AddEndpointFilter(Csrf);
         auth.MapGet("/stockcount/{id}/preview", async (string id, StockCountService svc, CancellationToken ct) =>
             Results.Json(await svc.PreviewAsync(id, ct)));
+
+        // Cari tahsilat / tediye: önizleme salt okunur; "işle" WOLVOX'a yazar (WriteGuard + WOLVOX_ALLOW_COLLECTION_WRITE, istemci kimliği başına bir kez)
+        auth.MapGet("/collections", (CollectionService svc) => Results.Json(svc.Info()));
+        auth.MapPost("/collections/preview", async (CollectionInputDto i, HttpContext ctx, CollectionService svc, CancellationToken ct) =>
+            Results.Json(await svc.PreviewAsync(i, ctx.User.Identity!.Name!, ct))).AddEndpointFilter(Csrf);
+        auth.MapPost("/collections", async (CollectionInputDto i, HttpContext ctx, CollectionService svc, CancellationToken ct) =>
+            Results.Json(await svc.CommitAsync(i, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
 
         // Cari ekle / Stok ekle: önizleme salt okunur, kayıt WOLVOX'a yazar (WriteGuard + WOLVOX_ALLOW_CARD_WRITE)
         auth.MapPost("/cards/customers/preview", async (CustomerCardRequest r, WebCardService svc, CancellationToken ct) =>
