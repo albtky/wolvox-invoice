@@ -990,9 +990,10 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
 .sw-classic .sw-bar { left: 10px; right: 10px; top: 8px; height: 14px; border-radius: 8px; background: #fff; box-shadow: 0 2px 6px rgba(30, 64, 175, .12); }
 .sw-classic .sw-card { left: 10px; right: 10px; top: 30px; height: 42px; border-radius: 10px; background: #fff; box-shadow: 0 4px 12px rgba(30, 64, 175, .1); }
 .sw-classic .sw-btn { right: 18px; bottom: 8px; width: 46px; height: 14px; border-radius: 7px; background: linear-gradient(180deg, #2f7bff, #1d63ed); }
-.sw-soft { background: #f3f4fa; }
-.sw-soft::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 40px; border-radius: 0 0 14px 14px; background: linear-gradient(310deg, #4c1d95, #7c3aed 62%, #a78bfa); }
-.sw-soft .sw-bar { left: 10px; right: 10px; top: 8px; height: 14px; border-radius: 9px; background: #fff; box-shadow: 0 6px 12px rgba(52, 21, 105, .25); }
-.sw-soft .sw-card { left: 10px; right: 10px; top: 34px; height: 42px; border-radius: 14px; background: #fff; box-shadow: 0 10px 16px rgba(52, 71, 103, .12); }
-.sw-soft .sw-btn { right: 18px; bottom: 8px; width: 46px; height: 14px; border-radius: 9px; background: linear-gradient(310deg, #7c3aed, #a06bf5); }
+.sw-soft { background: #f0f2f7; }
+.sw-soft .sw-bar { left: 6px; top: 6px; bottom: 6px; width: 28px; border-radius: 9px; background: #fff; box-shadow: 0 4px 10px rgba(52, 71, 103, .14); }
+.sw-soft .sw-bar::before { content: ""; position: absolute; left: 5px; right: 5px; top: 8px; height: 8px; border-radius: 4px; background: linear-gradient(310deg, #12902d, #5cbf3a); }
+.sw-soft .sw-bar::after { content: ""; position: absolute; left: 5px; right: 5px; top: 22px; height: 8px; border-radius: 4px; background: #e6e9f1; }
+.sw-soft .sw-card { left: 42px; right: 8px; top: 10px; height: 44px; border-radius: 12px; background: #fff; box-shadow: 0 8px 14px rgba(52, 71, 103, .12); }
+.sw-soft .sw-btn { right: 16px; bottom: 10px; width: 46px; height: 14px; border-radius: 8px; background: linear-gradient(310deg, #12902d, #5cbf3a); }
 .theme-actions { align-items: center; justify-content: space-between; }
