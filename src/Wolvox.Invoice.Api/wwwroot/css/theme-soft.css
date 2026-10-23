@@ -196,3 +196,17 @@ html[data-theme="soft"] .login-card { border: 0; box-shadow: var(--shadow); }
   html[data-theme="soft"] .company-box:hover, html[data-theme="soft"] .company-box:focus-within { box-shadow: var(--shadow); }
   html[data-theme="soft"] body.multi-company .page { padding-top: 0; }   /* seçici artık yer kaplamaz */
 }
+
+/* Firma seçici: kapalıyken ekranın sağ kenarına yarı gömülü, üzerinde yeşil ok; üzerine gelince kayıp açılır (kendi okumuz, yerel ok gizli) */
+@media (min-width: 1081px) {
+  html[data-theme="soft"] .company-box { right: -16px; width: 56px; height: 42px; padding: 0; overflow: hidden; transition: right .2s ease, width .2s ease, box-shadow .15s; }
+  html[data-theme="soft"] .company-select { -webkit-appearance: none; appearance: none; background-image: none; width: 100%; height: 100%; padding: 0 2.4rem 0 .9rem; border: 0; }
+  html[data-theme="soft"] .company-box::after {
+    content: ""; position: absolute; left: 14px; top: 50%; width: 8px; height: 8px; pointer-events: none;
+    border-right: 2.5px solid var(--primary); border-bottom: 2.5px solid var(--primary); transform: translateY(-70%) rotate(45deg);
+    transition: left .2s ease;
+  }
+  html[data-theme="soft"] .company-box:hover, html[data-theme="soft"] .company-box:focus-within { right: 1.1rem; width: clamp(236px, 23vw, 336px); }
+  html[data-theme="soft"] .company-box:hover::after, html[data-theme="soft"] .company-box:focus-within::after { left: calc(100% - 26px); }
+  html[data-theme="soft"] .company-box:hover .company-select, html[data-theme="soft"] .company-box:focus-within .company-select { width: 100%; }
+}
