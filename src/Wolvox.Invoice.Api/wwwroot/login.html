@@ -48,12 +48,12 @@
               <label for="code">Doğrulama kodu</label>
               <!-- WhatsApp / e-posta seçenekleri yalnızca sunucu açık bildirirse görünür (/csrf → whatsapp, email) -->
               <div class="seg seg-sm" id="code-method" role="group" aria-label="Doğrulama yöntemi" hidden>
-                <button type="button" data-m="totp" class="active">Authenticator</button><button type="button" data-m="whatsapp" hidden>WhatsApp</button><button type="button" data-m="email" hidden>E-posta</button>
+                <button type="button" data-m="email" hidden>E-posta</button><button type="button" data-m="whatsapp" hidden>WhatsApp</button><button type="button" data-m="totp" class="active">Authenticator</button>
               </div>
             </div>
             <span class="field-hint" id="code-hint">Authenticator uygulamasındaki 6 haneli kod</span>
             <div class="wa-send" id="wa-row" hidden>
-              <button type="button" id="wa-send" class="btn btn-soft btn-sm">Kodu WhatsApp'a gönder</button>
+              <button type="button" id="wa-send" class="btn btn-soft btn-sm" hidden>Kodu e-postaya gönder</button>
               <span class="field-hint" id="wa-status" role="status"></span>
             </div>
             <input id="code" name="code" class="otp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="••••••">

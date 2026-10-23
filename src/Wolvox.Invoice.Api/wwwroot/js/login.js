@@ -33,6 +33,8 @@
     $("code-method").hidden = !wa && !mail;
     needCode = j.totp !== false;   // eski sunucu bildirmez → kod adımı gösterilir
     if (!needCode) $("login-btn").textContent = "Giriş yap";
+    // Sıra: E-posta, WhatsApp, Authenticator; açık olan ilk kanal varsayılan (kod 2. adıma geçince kendiliğinden gönderilir)
+    if (mail) setMethod("email"); else if (wa) setMethod("whatsapp");
   }
 
   function setStep(n) {
@@ -43,10 +45,12 @@
     for (const id of ["username", "password"]) $(id).readOnly = second;
     $("login-btn").textContent = second || !needCode ? "Giriş yap" : "Devam";
     if (second) {
-      if (CHANNELS[method]) $("wa-send").focus(); else $("code").focus();
+      if (CHANNELS[method]) sendCode(); else $("code").focus();
     } else {
       $("code").value = "";
       $("wa-status").textContent = "";
+      clearInterval(resendTimer);
+      for (const k of Object.keys(sent)) delete sent[k];   // geri dönüp yeniden girilirse kod yeniden gönderilir
     }
   }
 
@@ -65,6 +69,9 @@
     return { r, j };
   }
 
+  // Kanal başına son gönderim: aynı kanala dönülünce süre dolmadan yeniden gönderilmez (sunucu da bekleme uygular)
+  const sent = {};   // { email: { until: epoch ms, msg: string } }
+
   function setMethod(m) {
     method = m;
     for (const b of document.querySelectorAll("#code-method button")) b.classList.toggle("active", b.dataset.m === m);
@@ -72,53 +79,65 @@
     $("wa-row").hidden = !ch;
     $("code-hint").textContent = ch ? ch.hint : "Authenticator uygulamasındaki 6 haneli kod";
     clearInterval(resendTimer);
-    if (ch) { $("wa-send").textContent = ch.send; $("wa-send").disabled = false; }
+    $("wa-send").hidden = true;
     $("wa-status").textContent = "";
     $("code").value = "";
     err.hidden = true;
+    if (ch && step === 2) {
+      const s = sent[m];
+      if (s && s.until > Date.now()) cooldown(Math.ceil((s.until - Date.now()) / 1000), s.msg);   // süre dolmadı: yeniden gönderme
+      else sendCode();                                                                           // kanala basınca kod kendiliğinden gönderilir
+    } else if (step === 2) $("code").focus();
   }
 
-  function cooldown(seconds) {
+  // Gönderim sonrası: geri sayım metni; süre bitince "Kodu yeniden gönder" düğmesi çıkar
+  function cooldown(seconds, msg) {
     const b = $("wa-send");
     clearInterval(resendTimer);
+    b.hidden = true;
     let left = seconds;
-    b.disabled = true;
     const tick = () => {
-      if (left <= 0) { clearInterval(resendTimer); b.disabled = false; b.textContent = "Kodu yeniden gönder"; return; }
-      b.textContent = "Yeniden gönder (" + left-- + ")";
+      if (left <= 0) { clearInterval(resendTimer); $("wa-status").textContent = msg + " Gelmediyse tekrar gönderebilirsiniz."; b.textContent = CHANNELS[method].send; b.hidden = false; b.disabled = false; return; }
+      $("wa-status").textContent = msg + " Yeniden gönderme: " + left-- + " sn.";
     };
     tick();
     resendTimer = setInterval(tick, 1000);
   }
 
-  $("wa-send").addEventListener("click", async () => {
+  async function sendCode() {
     err.hidden = true;
     const username = $("username").value.trim(), password = $("password").value;
     if (!username || !password) { showError("Önce kullanıcı adı ve şifreyi girin."); return; }
-    const ch = CHANNELS[method];
+    const ch = CHANNELS[method], m = method;
     if (!ch) return;
     const b = $("wa-send");
-    b.disabled = true;
-    $("wa-status").textContent = "Gönderiliyor…";
+    b.hidden = true;
+    clearInterval(resendTimer);
+    $("wa-status").textContent = "Kod gönderiliyor…";
     try {
       const { r, j } = await post(ch.route, { username, password });
+      if (m !== method) return;   // gönderim sürerken başka kanala geçildi
       if (r.ok && j.sent) {
-        $("wa-status").textContent = "Kod " + ch.target(j) + " gönderildi (" + Math.round((j.expires_in || 300) / 60) + " dk geçerli).";
-        cooldown(j.resend_in || 60);
+        const msg = "Kod " + ch.target(j) + " gönderildi (" + Math.round((j.expires_in || 300) / 60) + " dk geçerli).";
+        const wait = j.resend_in || 60;
+        sent[m] = { until: Date.now() + wait * 1000, msg };
+        cooldown(wait, msg);
         $("code").focus();
         return;
       }
       $("wa-status").textContent = "";
       showError((j.errors && j.errors[0]) || (r.status === 429 ? "Çok fazla deneme. Biraz sonra tekrar deneyin." : "Kod gönderilemedi."));
-      if (r.status === 401) $("password").value = "";
-      b.disabled = false;
+      if (r.status === 401) { $("password").value = ""; setStep(1); $("password").focus(); return; }
+      b.textContent = ch.send; b.hidden = false; b.disabled = false;   // otomatik gönderim başarısızsa elle yeniden denenebilir
     } catch {
+      if (m !== method) return;
       $("wa-status").textContent = "";
       showError("Sunucuya ulaşılamadı.");
-      b.disabled = false;
+      b.textContent = ch.send; b.hidden = false; b.disabled = false;
     }
-  });
+  }
 
+  $("wa-send").addEventListener("click", sendCode);
   for (const b of document.querySelectorAll("#code-method button")) b.addEventListener("click", () => setMethod(b.dataset.m));
 
   form.addEventListener("submit", async (e) => {
