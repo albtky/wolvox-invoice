@@ -185,3 +185,14 @@ html[data-theme="soft"] .login-aside p { color: #c3cbe6; }
 html[data-theme="soft"] .login-aside footer { color: #aab3d4; }
 html[data-theme="soft"] .login-main { background: var(--bg); }
 html[data-theme="soft"] .login-card { border: 0; box-shadow: var(--shadow); }
+
+/* Firma seçici (geniş ekran): sayfa üstüne binmesin diye kapalı durur, yalnızca aşağı ok görünür; üzerine gelince/odaklanınca açılıp şirketi gösterir */
+@media (min-width: 1081px) {
+  html[data-theme="soft"] .company-box { top: .7rem; right: 1.1rem; padding: .15rem; border-radius: 14px; transition: box-shadow .15s; }
+  html[data-theme="soft"] .company-select { width: 40px; color: transparent; cursor: pointer; transition: width .18s ease; text-overflow: clip; }
+  html[data-theme="soft"] .company-select option { color: var(--text); }
+  html[data-theme="soft"] .company-box:hover .company-select,
+  html[data-theme="soft"] .company-box:focus-within .company-select { width: clamp(220px, 22vw, 320px); color: var(--text); }
+  html[data-theme="soft"] .company-box:hover, html[data-theme="soft"] .company-box:focus-within { box-shadow: var(--shadow); }
+  html[data-theme="soft"] body.multi-company .page { padding-top: 0; }   /* seçici artık yer kaplamaz */
+}
