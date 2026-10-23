@@ -782,8 +782,14 @@
           <span class="icon-tile" aria-hidden="true"><svg class="i"><use href="#i-barcode"/></svg></span>
           <div><h2 id="ct-s-title">Sayım</h2><p id="ct-s-sub"></p></div>
           <div class="card-head-end ct-head-actions">
+            <button id="ct-reverse-btn" class="btn btn-ghost btn-sm" type="button" hidden title="Bu sayımın farklarını geri alacak yeni bir sayım hazırlar"><svg class="i"><use href="#i-refresh"/></svg><span>Tersine sayım</span></button>
             <button id="ct-back" class="btn btn-ghost btn-sm" type="button"><svg class="i"><use href="#i-list"/></svg><span>Sayımlar</span></button>
           </div>
+        </div>
+        <div id="ct-reverse-confirm" class="alert alert-warn" hidden>
+          <div>Bu sayımın etkisi tersine çevrilsin mi? WOLVOX'taki fişin fark satırlarından, şimdiki bakiyeye göre ters yönde <strong>yeni bir sayım hazırlanır</strong>; önizleyip onaylarsanız ters yönde yeni bir fiş yazılır. Eski fiş silinmez. Bir sayım yalnızca bir kez geri alınabilir.</div>
+          <button id="ct-reverse-yes" class="btn btn-primary btn-sm" type="button">Evet, ters sayımı hazırla</button>
+          <button id="ct-reverse-no" class="btn btn-ghost btn-sm" type="button">Vazgeç</button>
         </div>
 
         <form id="ct-scan-form" class="ct-scan" autocomplete="off">

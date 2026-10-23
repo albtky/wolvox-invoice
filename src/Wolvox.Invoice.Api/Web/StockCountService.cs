@@ -189,6 +189,46 @@ public sealed class StockCountService(SubmissionStore store, WolvoxReadOnlyDb db
         items.Select(x => new StockCountItemInput(x.StockId, x.StockCode, x.Counted)).ToList();
 
     /// <summary>
+    /// "Tersine sayım": WOLVOX'a işlenmiş bir sayımın farklarını geri alacak yeni bir (açık) sayım oturumu hazırlar. Orijinal sayımın WOLVOX fişindeki
+    /// fark satırları okunur; her ürün için hedef adet = şimdiki bakiye − orijinal fark. Hiçbir şey yazılmaz: kullanıcı normal önizleme ve
+    /// "WOLVOX'a işle" onayıyla ters yönde yeni fiş yazar (eski fiş silinmez). Ya hepsi ya hiçbiri; bir kez geri alınabilir.
+    /// </summary>
+    public async Task<object> ReverseAsync(string id, string user, string? ip, CancellationToken ct)
+    {
+        var original = store.GetStockCountSession(id);
+        if (original is null) return Fail("NOT_FOUND", "Sayım oturumu bulunamadı.");
+        if (original.Status != StockCountStatus.Posted || original.WolvoxCountId is not { } countId)
+            return Fail("NOT_POSTED", "Yalnızca WOLVOX'a işlenmiş sayım tersine çevrilir.");
+        if (original.ReversalOf is not null) return Fail("REVERSAL_OF_REVERSAL", "Geri alma sayımı tekrar geri alınmaz; gerekirse yeni bir sayım yapın.");
+        if (original.ReversedBy is not null) return Fail("ALREADY_REVERSED", "Bu sayım zaten geri alındı.");
+
+        var lines = (await _reader.ReadCountLinesAsync(countId, ct)).Where(l => l.Diff is { } d && d != 0).ToList();
+        if (lines.Count == 0) return Fail("REVERSAL_NOT_POSSIBLE", $"WOLVOX'ta fiş {countId} ya da fark satırları bulunamadı (silinmiş olabilir).");
+        var ids = lines.Select(l => l.StockId).ToList();
+        var infos = await _reader.ReadStockInfoAsync(ids, ct);
+        var movements = await _reader.ReadMovementsAsync(ids, ct);
+        var now = DateTime.Now;
+        var scope = DepoScope.Only(original.Depo);
+        var system = ids.Distinct().ToDictionary(i => i, i => StockCalculator.Balance(movements.Where(m => m.StockId == i), now, scope));
+        var planned = StockCountReversalPlanner.Plan(
+            lines.Select(l => new ReversalSource(l.StockId, infos.GetValueOrDefault(l.StockId)?.Code ?? l.StockId.ToString(), l.Diff!.Value)), system);
+        if (planned.Errors.Count > 0) return Fail("REVERSAL_NOT_POSSIBLE", planned.Errors.ToArray());
+
+        foreach (var open in store.ListOpenReversalSessions(id)) store.CancelStockCountSession(open.Id);   // eski taslak ters sayım yenisiyle değişir (bakiyeler güncel olsun)
+        var at = DateTimeOffset.Now;
+        var reversal = new StockCountSession(Guid.NewGuid().ToString("N"), $"Geri alma: {original.Title}", original.Depo, StockCountStatus.Open, user, at, at, ReversalOf: id);
+        store.InsertStockCountSession(reversal);
+        foreach (var item in planned.Items)
+        {
+            var info = infos.GetValueOrDefault(item.StockId);
+            store.UpsertStockCountItem(reversal.Id, item.StockId, item.Code, info?.Name, info?.Barcode, item.Counted, add: false, user);
+        }
+        users.Audit(user, "stockcount_reverse", "OK", id, ip, $"yeni oturum {reversal.Id}; fiş {countId}");
+        log.LogInformation("Tersine sayım hazırlandı: {User} {Original} → {Reversal} (fiş {CountId})", user, id, reversal.Id, countId);
+        return new { Session = store.GetStockCountSession(reversal.Id), Items = store.ListStockCountItems(reversal.Id), OriginalId = id, OriginalCountId = countId };
+    }
+
+    /// <summary>
     /// "WOLVOX'a işle": önizlemedeki özetle yeniden planlar (bakiye değiştiyse durur), WriteGuard + sayım yazma bayrağını denetler,
     /// oturumu atomik olarak POSTING yapar, yazar, geri okuyup planla karşılaştırır, POSTED yapar. DRY_RUN'da hiçbir şey yazılmaz (yalnızca plan özeti).
     /// </summary>
@@ -204,7 +244,17 @@ public sealed class StockCountService(SubmissionStore store, WolvoxReadOnlyDb db
         var items = store.ListStockCountItems(id);
         if (items.Count == 0) return Fail("VALIDATION_ERROR", "Sayımda ürün yok.");
 
-        var plan = await _writer.PlanAsync(session.Depo, ToInputs(items), user, DateTime.Now, ct);
+        // Tersine sayım: aynı yazma hattı; başlık açıklamasına geri alınan fiş yazılır, orijinal henüz geri alınmamış olmalı
+        string? note = null;
+        if (session.ReversalOf is { } originalId)
+        {
+            var original = store.GetStockCountSession(originalId);
+            if (original is null || original.Status != StockCountStatus.Posted || original.ReversedBy is not null)
+                return Fail("ALREADY_REVERSED", "Geri alınacak sayım artık geri alınabilir durumda değil (zaten geri alınmış ya da işlenmemiş).");
+            note = $"geri alma: fiş {original.WolvoxCountId}";
+        }
+
+        var plan = await _writer.PlanAsync(session.Depo, ToInputs(items), user, DateTime.Now, ct, note);
         if (!plan.CanWrite) return Fail("PLAN_ERROR", plan.Errors.ToArray());
         if (!string.Equals(plan.Hash, input.Hash, StringComparison.Ordinal))
         {
@@ -242,7 +292,7 @@ public sealed class StockCountService(SubmissionStore store, WolvoxReadOnlyDb db
             StockCountWriteOutcome outcome;
             try
             {
-                var fresh = await _writer.PlanAsync(session.Depo, ToInputs(items), user, DateTime.Now, ct);
+                var fresh = await _writer.PlanAsync(session.Depo, ToInputs(items), user, DateTime.Now, ct, note);
                 outcome = await _writer.WriteAsync(fresh, input.Hash!, DefaultValueProfile.Load(profilePath), ct);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -259,6 +309,7 @@ public sealed class StockCountService(SubmissionStore store, WolvoxReadOnlyDb db
                 .Select(v => $"{v.Table}.{v.Column}: plan {v.Plan ?? "∅"}, WOLVOX {v.Golden ?? "∅"}").ToList();
             var detail = $"{outcome.RowsInserted} satır, evrak {outcome.FirstEvrak}–{outcome.LastEvrak}";
             store.FinishStockCountPost(id, outcome.CountId, detail);
+            if (session.ReversalOf is { } reversed) store.MarkStockCountReversed(reversed, id);   // geri alınan sayım "geri alındı" olur
             users.Audit(user, "stockcount_commit", "POSTED", id, ip, $"fiş {outcome.CountId}; {detail}");
             log.LogInformation("Sayım WOLVOX'a işlendi: {User} {Id} fiş {CountId} {Detail}", user, id, outcome.CountId, detail);
             var warnings = plan.Warnings.ToList();

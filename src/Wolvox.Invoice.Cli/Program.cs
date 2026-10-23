@@ -76,6 +76,7 @@ try
         case "stock-count-show":
         case "stock-count-schema":
         case "stock-count-plan":
+        case "stock-count-reverse-plan":
         case "stock-count-capture-defaults":
             return await StockCountCommands.RunAsync(args, db);
         case "process":

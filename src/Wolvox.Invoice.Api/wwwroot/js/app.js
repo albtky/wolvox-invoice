@@ -2608,8 +2608,8 @@
   const ctSigned = (n) => (n > 0 ? "+" : "") + ctQ(n);
   const ctCls = (n) => (n > 0 ? "ct-pos" : n < 0 ? "ct-neg" : "");
   const CT_STATUS = { OPEN: ["Açık", "badge-ok"], CANCELLED: ["İptal", ""], POSTED: ["WOLVOX'a işlendi", "badge-info"], POSTING: ["Yazım yarıda — kontrol edin", "badge-warn"] };
-  const ctStatusText = (s) => s.status === "OPEN" ? "açık" : s.status === "CANCELLED" ? "iptal edildi"
-    : s.status === "POSTED" ? "WOLVOX'a işlendi (fiş " + s.wolvox_count_id + ")" : "WOLVOX'a yazım yarıda kaldı; WOLVOX'ta fişi kontrol edin";
+  const ctStatusText = (s) => (s.reversal_of ? "geri alma sayımı · " : "") + (s.status === "OPEN" ? "açık" : s.status === "CANCELLED" ? "iptal edildi"
+    : s.status === "POSTED" ? "WOLVOX'a işlendi (fiş " + s.wolvox_count_id + ")" + (s.reversed_by ? " · geri alındı" : "") : "WOLVOX'a yazım yarıda kaldı; WOLVOX'ta fişi kontrol edin");
 
   async function loadCount() {
     const seq = ++ct.seq;
@@ -2641,7 +2641,8 @@
       el("div", { class: "ct-sess-main" },
         el("strong", { text: s.title }),
         el("small", { class: "muted", text: s.item_count + " ürün · toplam " + ctQ(s.total_counted) + " adet · " + ctWhen(s.created_at) + " · " + ctWho(s.created_by) })),
-      el("div", { class: "ct-sess-end" }, badge(s.depo, "badge-info"), badge(...(CT_STATUS[s.status] || [s.status, ""])),
+      el("div", { class: "ct-sess-end" }, badge(s.depo, "badge-info"), s.reversal_of ? badge("Geri alma", "badge-warn") : null, badge(...(CT_STATUS[s.status] || [s.status, ""])),
+        s.reversed_by ? badge("Geri alındı", "badge-warn") : null,
         el("button", { class: "btn btn-sm " + (s.status === "OPEN" ? "btn-primary" : "btn-ghost"), type: "button", text: s.status === "OPEN" ? "Devam et" : "Görüntüle",
           onclick: () => openCount(s.id) }))))));
   }
@@ -2677,6 +2678,9 @@
     $("ct-s-sub").textContent = s.depo + " deposu · " + ctStatusText(s) + " · " + ctWhen(s.created_at) + " · " + ctWho(s.created_by);
     $("ct-scan-form").hidden = !open; $("ct-nokbd").closest("label").hidden = !open;
     $("ct-cancel-btn").hidden = !open; $("ct-preview-btn").hidden = !open;
+    // Tersine sayım: yalnız WOLVOX'a işlenmiş, henüz geri alınmamış ve kendisi geri alma olmayan sayımda
+    $("ct-reverse-btn").hidden = !(s.status === "POSTED" && s.wolvox_count_id && !s.reversed_by && !s.reversal_of);
+    $("ct-reverse-confirm").hidden = true;
     if (!open) stopCamera();
     $("ct-confirm").hidden = true;
     renderCountItems();
@@ -2845,10 +2849,12 @@
     if (w.mode === "DISABLED") { panel.append(el("div", { class: "alert alert-info" }, el("div", {}, "WOLVOX'a sayım işleme kapalı (sunucu ayarı). Önizleme yalnızca bilgi içindir."))); return; }
     if (!w.can_write) return;
     if (!w.profile_found) { panel.append(el("div", { class: "alert alert-error" }, el("div", {}, "Sayım yazımı için gerekli profil dosyası (config) sunucuda yok; WOLVOX'a işlenemez."))); return; }
-    const dry = w.mode === "DRY_RUN";
+    const dry = w.mode === "DRY_RUN", rev = !!(ct.session && ct.session.reversal_of);
     const info = el("div", { class: "ct-write-info" },
-      el("strong", { text: (dry ? "Prova: " : "WOLVOX'a işlenecek: ") + w.lines + " ürün · " + (t.net_value ? "net " + TL(t.net_value) : "tutar yok") }),
-      el("small", { class: "muted", text: dry ? "Prova modunda WOLVOX'a hiçbir şey yazılmaz; plan doğrulanır." : "Stok hareketleri " + ct.preview.depo + " deposuna yazılır; yazıldıktan sonra geri alınamaz (düzeltme için WOLVOX'ta yeni sayım gerekir)." }));
+      el("strong", { text: (dry ? "Prova: " : rev ? "Geri alma, WOLVOX'a işlenecek: " : "WOLVOX'a işlenecek: ") + w.lines + " ürün · " + (t.net_value ? "net " + TL(t.net_value) : "tutar yok") }),
+      el("small", { class: "muted", text: dry ? "Prova modunda WOLVOX'a hiçbir şey yazılmaz; plan doğrulanır."
+        : rev ? "Önceki sayımın farkları ters yönde yeni bir fişle " + ct.preview.depo + " deposuna yazılır; eski fiş silinmez."
+        : "Stok hareketleri " + ct.preview.depo + " deposuna yazılır; yazıldıktan sonra sayım işlenmiş olur. Yanlışsa işlenmiş sayımdaki \"Tersine sayım\" ile geri alabilirsiniz." }));
     panel.append(info);
     if (!ct.confirmPost) {
       panel.append(el("button", { class: "btn btn-success btn-lg", type: "button", onclick: () => { ct.confirmPost = true; renderCountPreview(); } },
@@ -2859,6 +2865,19 @@
       el("div", { class: "ct-write-actions" },
         el("button", { class: "btn btn-success btn-lg", type: "button", disabled: ct.posting, onclick: commitCount }, icon("check"), el("span", { text: ct.posting ? "İşleniyor…" : dry ? "Evet, prova yap" : "Evet, WOLVOX'a işle" })),
         el("button", { class: "btn btn-ghost btn-lg", type: "button", disabled: ct.posting, text: "Vazgeç", onclick: () => { ct.confirmPost = false; renderCountPreview(); } })));
+  }
+
+  /** İşlenmiş sayımı tersine çevirecek yeni (açık) sayımı hazırlar; kullanıcı onu normal önizleme + "WOLVOX'a işle" ile işler. */
+  async function reverseCount() {
+    const warn = clear($("ct-warnings")), btn = $("ct-reverse-yes"), id = ct.session.id;
+    btn.disabled = true;
+    let r;
+    try { r = await api("/stockcount/" + id + "/reverse", { method: "POST", body: {} }); }
+    catch (e) { btn.disabled = false; alerts(warn, [e.message], "alert-error"); return; }
+    btn.disabled = false;
+    if (r.error_code) { alerts(warn, r.errors, "alert-error"); $("ct-reverse-confirm").hidden = true; return; }
+    await openCount(r.session.id);   // önce aç (uyarıları temizler), sonra mesajı göster
+    alerts(clear($("ct-warnings")), ["Geri alma sayımı hazırlandı (fiş " + r.original_count_id + " tersine çevrilecek). Önizleyip \"WOLVOX'a işle\" ile onaylayın; WOLVOX'a henüz hiçbir şey yazılmadı."], "alert-ok");
   }
 
   async function commitCount() {
@@ -3064,6 +3083,9 @@
     $("ct-cancel-btn").addEventListener("click", () => { $("ct-confirm").hidden = false; });
     $("ct-cancel-no").addEventListener("click", () => { $("ct-confirm").hidden = true; });
     $("ct-cancel-yes").addEventListener("click", cancelCount);
+    $("ct-reverse-btn").addEventListener("click", () => { $("ct-reverse-confirm").hidden = false; });
+    $("ct-reverse-no").addEventListener("click", () => { $("ct-reverse-confirm").hidden = true; });
+    $("ct-reverse-yes").addEventListener("click", reverseCount);
     document.addEventListener("visibilitychange", () => { if (document.hidden) stopCamera(); });   // arka plana geçince kamera kapanır
   }
   initCount();

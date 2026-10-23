@@ -14,7 +14,7 @@ public sealed record StockCountWriteLine(long StockId, string Code, string? Unit
 /// </summary>
 public sealed record StockCountWriteInput(
     string Depo, DateTime At, DateTime RecordedAt, string User, InvoiceCounter ShCounter, IReadOnlyList<StockCountWriteLine> Lines,
-    int CostType = StockCountPlanBuilder.CostTypeWeightedAverage, string Account = StockCountPlanBuilder.AccountTl);
+    int CostType = StockCountPlanBuilder.CostTypeWeightedAverage, string Account = StockCountPlanBuilder.AccountTl, string? HeaderNote = null);
 
 /// <summary>
 /// WOLVOX "Stok Sayımı ve Düzenleme" fişinin yazdığı satırların planı (saf fonksiyon, DB'ye erişmez).
@@ -59,7 +59,7 @@ public static class StockCountPlanBuilder
             .Set("BLKODU", header)
             .Set("DEPO_ADI", input.Depo)
             .Set("ISLEM_TARIHI", input.At)
-            .Set("ACIKLAMA", Description)
+            .Set("ACIKLAMA", string.IsNullOrWhiteSpace(input.HeaderNote) ? Description : $"{Description} ({input.HeaderNote.Trim()})")
             .Set("TOPLAM_TUTAR", total)
             .Set("KAYDEDEN", input.User)
             .Set("KAYIT_TARIHI", recordedSeconds)

@@ -24,6 +24,7 @@ static class StockCountCommands
             "stock-count-show" => await Show(args, db),
             "stock-count-schema" => await Schema(db),
             "stock-count-plan" => await PlanCompare(args, db),
+            "stock-count-reverse-plan" => await ReversePlan(args, reader, db),
             "stock-count-capture-defaults" => await CaptureDefaults(args, db),
             _ => 2,
         };
@@ -156,6 +157,27 @@ static class StockCountCommands
         }
         if (problems.Count == 0) Console.WriteLine("  Fark yok: plan referans fişle birebir.");
         return problems.Count == 0 ? 0 : 3;
+    }
+
+    /// <summary>Bir WOLVOX sayım fişini tersine çevirmek için hedef adetleri hesaplar (yazmaz): "Tersine sayım" düğmesinin salt okunur kanıtı.</summary>
+    private static async Task<int> ReversePlan(string[] args, StockCountReader reader, WolvoxReadOnlyDb db)
+    {
+        if (args.Length < 2 || !long.TryParse(args[1], out var id)) { Console.Error.WriteLine("stock-count-reverse-plan <fiş BLKODU>"); return 2; }
+        var header = (await reader.ReadCountHeadersAsync(id, 1)).Single();
+        var lines = (await reader.ReadCountLinesAsync(id)).Where(l => l.Diff is { } d && d != 0).ToList();
+        var ids = lines.Select(l => l.StockId).ToList();
+        var infos = await reader.ReadStockInfoAsync(ids);
+        var movements = await reader.ReadMovementsAsync(ids);
+        var scope = DepoScope.Only(header.Depo ?? "");
+        var now = DateTime.Now;
+        var system = ids.Distinct().ToDictionary(i => i, i => StockCalculator.Balance(movements.Where(m => m.StockId == i), now, scope));
+        var r = StockCountReversalPlanner.Plan(lines.Select(l => new ReversalSource(l.StockId, infos.GetValueOrDefault(l.StockId)?.Code ?? l.StockId.ToString(Inv), l.Diff!.Value)), system);
+        Console.WriteLine($"Fiş {id} · depo {header.Depo} · {lines.Count} fark satırı · geri alma: {(r.Errors.Count == 0 ? "MÜMKÜN" : "MÜMKÜN DEĞİL")}");
+        foreach (var l in lines.Take(10))
+            Console.WriteLine($"  {infos.GetValueOrDefault(l.StockId)?.Code,-16} fiş farkı {N(l.Diff)} · şimdi {N(system[l.StockId])} · hedef {N(system[l.StockId] - l.Diff)}");
+        foreach (var e in r.Errors.Take(5)) Console.WriteLine("  HATA " + e);
+        if (r.Errors.Count > 5) Console.WriteLine($"  … {r.Errors.Count - 5} hata daha");
+        return r.Errors.Count == 0 ? 0 : 3;
     }
 
     private static async Task<int> Schema(WolvoxReadOnlyDb db)

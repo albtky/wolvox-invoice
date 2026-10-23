@@ -120,5 +120,60 @@ public class StockCountWriteTests
         Assert.False(store.RemoveStockCountItem("s1", 1));
     }
 
+    // ---- tersine sayım ----
+    [Fact]
+    public void Ters_HedefAdet_SimdikiBakiyeMinusOrijinalFark_YeniFarkOrijinalinTersi()
+    {
+        // fiş: stok 1'e +5 yazılmıştı (şimdi bakiye 7 → hedef 2), stok 2'ye −3 yazılmıştı (şimdi 4 → hedef 7)
+        var r = StockCountReversalPlanner.Plan(
+            [new ReversalSource(1, "A", 5m), new ReversalSource(2, "B", -3m), new ReversalSource(3, "C", 0m)],
+            new Dictionary<long, decimal> { [1] = 7m, [2] = 4m, [3] = 9m });
+        Assert.Empty(r.Errors);
+        Assert.Equal(new[] { (1L, 2m), (2L, 7m) }, r.Items.Select(i => (i.StockId, i.Counted)));   // fark 0 satır alınmaz
+        // yeni fark = hedef − şimdiki = −orijinal fark
+        Assert.Equal(new[] { -5m, 3m }, r.Items.Select(i => i.Counted - (i.StockId == 1 ? 7m : 4m)));
+    }
+
+    [Fact]
+    public void Ters_BakiyeFarkiGeriAlamayacakKadarAzaldiysaHepsiReddedilir()
+    {
+        // stok 1'e +5 yazılmış ama sonra 3 satılmış: bakiye 2 → hedef −3 (eksi sayım olamaz); ya hepsi ya hiçbiri
+        var r = StockCountReversalPlanner.Plan([new ReversalSource(1, "A", 5m), new ReversalSource(2, "B", 1m)],
+            new Dictionary<long, decimal> { [1] = 2m, [2] = 10m });
+        Assert.Single(r.Errors);
+        Assert.Contains("A: geri alınamaz", r.Errors[0]);
+        Assert.Empty(r.Items);
+        Assert.Contains("Geri alınacak fark yok", StockCountReversalPlanner.Plan([], new Dictionary<long, decimal>()).Errors.Single());
+    }
+
+    [Fact]
+    public void Ters_BaslikAciklamasinaGeriAlinanFisYazilir()
+    {
+        var input = Input(new StockCountWriteLine(1, "A", "ADET", 3m, 0m, null)) with { HeaderNote = "geri alma: fiş 37" };
+        Assert.Equal("Sayım Düzenleme (geri alma: fiş 37)", Lit(StockCountPlanBuilder.Build(input).RowsOf("STOK_SAYIM_SONUC").Single(), "ACIKLAMA"));
+        Assert.Equal("Sayım Düzenleme", Lit(StockCountPlanBuilder.Build(Input(new StockCountWriteLine(1, "A", "ADET", 3m, 0m, null))).RowsOf("STOK_SAYIM_SONUC").Single(), "ACIKLAMA"));
+    }
+
+    [Fact]
+    public void Oturum_TersSayimBaglantisi_BirKezIsaretlenir_AcikTaslakBulunur()
+    {
+        using var store = SubmissionStore.OpenInMemory();
+        var now = DateTimeOffset.Now;
+        store.InsertStockCountSession(new StockCountSession("orig", "T", "BELSA", StockCountStatus.Open, "u", now, now));
+        store.UpsertStockCountItem("orig", 1, "A", null, null, 5m, add: true, "u");
+        Assert.True(store.TryBeginStockCountPost("orig")); Assert.True(store.FinishStockCountPost("orig", 37, "x"));
+
+        store.InsertStockCountSession(new StockCountSession("rev1", "Geri alma: T", "BELSA", StockCountStatus.Open, "u", now, now, ReversalOf: "orig"));
+        Assert.Equal("rev1", Assert.Single(store.ListOpenReversalSessions("orig")).Id);
+        Assert.Equal("orig", store.GetStockCountSession("rev1")!.ReversalOf);
+
+        Assert.True(store.MarkStockCountReversed("orig", "rev1"));
+        Assert.False(store.MarkStockCountReversed("orig", "rev2"));                    // ikinci kez geri alınamaz
+        Assert.Equal("rev1", store.GetStockCountSession("orig")!.ReversedBy);
+        Assert.False(store.MarkStockCountReversed("rev1", "x"));                        // işlenmemiş oturum geri alınmış sayılmaz
+        Assert.True(store.CancelStockCountSession("rev1"));
+        Assert.Empty(store.ListOpenReversalSessions("orig"));
+    }
+
     private static object? Lit(PlanRow row, string col) => row.Columns.TryGetValue(col, out var v) && v is Literal l ? l.Value : null;
 }

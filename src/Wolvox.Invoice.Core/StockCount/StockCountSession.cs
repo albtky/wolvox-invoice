@@ -21,7 +21,8 @@ public static class StockCountStatus
 /// </summary>
 public sealed record StockCountSession(
     string Id, string Title, string Depo, string Status, string CreatedBy, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
-    int ItemCount = 0, decimal TotalCounted = 0m, long? WolvoxCountId = null, DateTimeOffset? PostedAt = null, string? PostDetail = null);
+    int ItemCount = 0, decimal TotalCounted = 0m, long? WolvoxCountId = null, DateTimeOffset? PostedAt = null, string? PostDetail = null,
+    string? ReversalOf = null, string? ReversedBy = null);
 
 /// <summary>Oturumdaki bir stok: <see cref="Counted"/> = şu ana kadar sayılan toplam adet, <see cref="Scans"/> = okutma sayısı.</summary>
 public sealed record StockCountItem(

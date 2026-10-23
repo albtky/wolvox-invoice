@@ -39,6 +39,9 @@ public sealed partial class SubmissionStore
         if (!ColumnExists("stock_count_sessions", "wolvox_count_id")) Exec("ALTER TABLE stock_count_sessions ADD COLUMN wolvox_count_id INTEGER");
         if (!ColumnExists("stock_count_sessions", "posted_at")) Exec("ALTER TABLE stock_count_sessions ADD COLUMN posted_at TEXT");
         if (!ColumnExists("stock_count_sessions", "post_detail")) Exec("ALTER TABLE stock_count_sessions ADD COLUMN post_detail TEXT");
+        // Geçiş: tersine sayım (2026-10-23): reversal_of = geri alan oturum → geri alınan oturum; reversed_by = geri alınan oturum → geri alan oturum
+        if (!ColumnExists("stock_count_sessions", "reversal_of")) Exec("ALTER TABLE stock_count_sessions ADD COLUMN reversal_of TEXT");
+        if (!ColumnExists("stock_count_sessions", "reversed_by")) Exec("ALTER TABLE stock_count_sessions ADD COLUMN reversed_by TEXT");
     }
 
     private static string Dec(decimal v) => v.ToString(CultureInfo.InvariantCulture);
@@ -49,22 +52,22 @@ public sealed partial class SubmissionStore
     public void InsertStockCountSession(StockCountSession s)
     {
         lock (_gate)
-            Exec("INSERT INTO stock_count_sessions(id, title, depo, status, created_by, created_at, updated_at) VALUES ($id, $t, $d, $s, $cb, $ca, $ua)",
-                null, ("$id", s.Id), ("$t", s.Title), ("$d", s.Depo), ("$s", s.Status), ("$cb", s.CreatedBy), ("$ca", Ts(s.CreatedAt)), ("$ua", Ts(s.UpdatedAt)));
+            Exec("INSERT INTO stock_count_sessions(id, title, depo, status, created_by, created_at, updated_at, reversal_of) VALUES ($id, $t, $d, $s, $cb, $ca, $ua, $r)",
+                null, ("$id", s.Id), ("$t", s.Title), ("$d", s.Depo), ("$s", s.Status), ("$cb", s.CreatedBy), ("$ca", Ts(s.CreatedAt)), ("$ua", Ts(s.UpdatedAt)), ("$r", s.ReversalOf));
     }
 
     private const string SessionSelect = """
         SELECT s.id, s.title, s.depo, s.status, s.created_by, s.created_at, s.updated_at,
                (SELECT COUNT(*) FROM stock_count_items i WHERE i.session_id = s.id),
                COALESCE((SELECT SUM(CAST(i.counted AS REAL)) FROM stock_count_items i WHERE i.session_id = s.id), 0),
-               s.wolvox_count_id, s.posted_at, s.post_detail
+               s.wolvox_count_id, s.posted_at, s.post_detail, s.reversal_of, s.reversed_by
         FROM stock_count_sessions s
         """;
 
     private static StockCountSession ReadSession(SqliteDataReader r) => new(
         r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4), ParseTs(r.GetString(5)), ParseTs(r.GetString(6)),
         r.GetInt32(7), (decimal)r.GetDouble(8), r.IsDBNull(9) ? null : r.GetInt64(9), r.IsDBNull(10) ? null : ParseTs(r.GetString(10)),
-        r.IsDBNull(11) ? null : r.GetString(11));
+        r.IsDBNull(11) ? null : r.GetString(11), r.IsDBNull(12) ? null : r.GetString(12), r.IsDBNull(13) ? null : r.GetString(13));
 
     /// <summary>Tüm oturumlar, en yeni önce.</summary>
     public IReadOnlyList<StockCountSession> ListStockCountSessions()
@@ -224,6 +227,37 @@ public sealed partial class SubmissionStore
             cmd.Parameters.AddWithValue("$d", (object?)detail ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$id", sessionId);
             cmd.Parameters.AddWithValue("$p", StockCountStatus.Posting);
+            return cmd.ExecuteNonQuery() == 1;
+        }
+    }
+
+    /// <summary>Bu oturumu geri almak için açılmış, henüz işlenmemiş (OPEN) ters sayım oturumları.</summary>
+    public IReadOnlyList<StockCountSession> ListOpenReversalSessions(string originalId)
+    {
+        lock (_gate)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = SessionSelect + " WHERE s.reversal_of = $o AND s.status = $open";
+            cmd.Parameters.AddWithValue("$o", originalId);
+            cmd.Parameters.AddWithValue("$open", StockCountStatus.Open);
+            using var r = cmd.ExecuteReader();
+            var list = new List<StockCountSession>();
+            while (r.Read()) list.Add(ReadSession(r));
+            return list;
+        }
+    }
+
+    /// <summary>Ters sayım WOLVOX'a işlendi: geri alınan oturuma işaret koyar (yalnız POSTED ve henüz geri alınmamışsa). Yoksa false.</summary>
+    public bool MarkStockCountReversed(string originalId, string reversalSessionId)
+    {
+        lock (_gate)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "UPDATE stock_count_sessions SET reversed_by = $r, updated_at = $at WHERE id = $o AND status = $posted AND reversed_by IS NULL";
+            cmd.Parameters.AddWithValue("$r", reversalSessionId);
+            cmd.Parameters.AddWithValue("$at", Ts(DateTimeOffset.Now));
+            cmd.Parameters.AddWithValue("$o", originalId);
+            cmd.Parameters.AddWithValue("$posted", StockCountStatus.Posted);
             return cmd.ExecuteNonQuery() == 1;
         }
     }

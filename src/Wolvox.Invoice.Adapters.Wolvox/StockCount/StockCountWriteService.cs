@@ -40,7 +40,7 @@ public sealed class StockCountWriteService(WolvoxReadOnlyDb db)
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()))).ToLowerInvariant()[..16];
     }
 
-    public async Task<StockCountWritePlanResult> PlanAsync(string depo, IReadOnlyList<StockCountItemInput> items, string user, DateTime now, CancellationToken ct = default)
+    public async Task<StockCountWritePlanResult> PlanAsync(string depo, IReadOnlyList<StockCountItemInput> items, string user, DateTime now, CancellationToken ct = default, string? headerNote = null)
     {
         var errors = new List<string>();
         var warnings = new List<string>();
@@ -76,7 +76,7 @@ public sealed class StockCountWriteService(WolvoxReadOnlyDb db)
         if (errors.Count > 0) return new StockCountWritePlanResult(canonical, at, null, null, lines, errors, warnings, null, hash);
 
         var counter = await new WolvoxWriteContextReader(db).ReadCounterAsync(shIds[0], ct);
-        var input = new StockCountWriteInput(canonical, at, now, user, counter, lines);
+        var input = new StockCountWriteInput(canonical, at, now, user, counter, lines, HeaderNote: headerNote);
         var plan = StockCountPlanBuilder.Build(input);
         var total = lines.Where(l => l.Diff != 0).Select(StockCountPlanBuilder.LineTotal).Where(t => t is not null).Sum(t => t);
         var withoutCost = lines.Count(l => l.Diff != 0 && l.UnitCost is null);

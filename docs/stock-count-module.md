@@ -118,6 +118,17 @@ Kullanıcı "yazma aşamasına başla" dedi (2026-10-23). Claude WOLVOX'a (WEB t
 - **Denendi:** 480 .NET testi; plan referans fişlerle; yalıtılmış örnekte (001 canlı WOLVOX salt okunur, DRY_RUN) UI akışı: okut → önizle → prova → `PREVIEW_STALE`. **Gerçek WOLVOX yazımı hiç çalıştırılmadı.**
 - **İlk gerçek deneme (kullanıcıyla, sırayla):** (1) **WEB test DB yedeği**, (2) sunucu `.env`'inde WEB test DB'ye geçici hedef + `WOLVOX_ALLOW_STOCKCOUNT_WRITE=true`, (3) 1–2 ürünlü küçük sayım, önce prova, sonra işle, (4) WOLVOX'ta Stok Sayımı ekranında fişi aç, `stock-count-plan <yeni fiş>` ile referans karşılaştır, bakiyeyi stok kartında kontrol et. Production'a (001/007) ancak bu doğrulamadan sonra, kullanıcı açar.
 
+## 11. Tersine sayım (geri alma, 2026-10-23)
+
+Kullanıcı isteği: işlenmiş sayımdan sonra "tersine sayım" düğmesiyle geri alabilmek. Uygulamada kayıt silme yok; geri alma **ters yönde yeni bir sayım fişi** yazar (eski fiş kalır, iz kaybolmaz).
+
+- **Akış:** işlenmiş (POSTED) sayımda **Tersine sayım** → sayfa içi onay → `POST /stockcount/{id}/reverse` yeni bir **açık oturum** hazırlar (WOLVOX'a yazmaz) → kullanıcı normal önizleme + **WOLVOX'a işle** onayıyla yazar. Yazılınca asıl sayım "Geri alındı" olur.
+- **Hesap** (`StockCountReversalPlanner`, saf): WOLVOX fişinin fark satırları (`STOK_SAYIM_SONUC_DT.MIKTARI_FARK`, silinmişse hata) okunur; her ürün için **hedef adet = şimdiki depo bakiyesi − orijinal fark** → yazılacak yeni fark = −orijinal fark (arada başka hareket olduysa o hareketlere dokunulmaz). Hedef eksi çıkıyorsa (ürün sayımdan sonra satılmış vb.) **ya hepsi ya hiçbiri**: ters sayım açılmaz, hangi ürün olduğu söylenir.
+- **Kurallar:** yalnız POSTED + `wolvox_count_id` dolu; bir sayım **bir kez** geri alınır (`reversed_by`); geri alma sayımı tekrar geri alınmaz; eski açık ters sayım taslağı yenisiyle iptal edilip bakiyeler tazelenir; yazım anında asıl sayım hâlâ geri alınmamış olmalı. Fiş başlığı açıklaması `Sayım Düzenleme (geri alma: fiş N)`; satır/hareket biçimi aynı (referans fişlerle doğrulanan hat, `STOKHR.ACIKLAMA` değişmez).
+- **Depo:** `stock_count_sessions.reversal_of` / `reversed_by` sütunları (geçişle eklenir). Ekran: listede "Geri alma" / "Geri alındı" etiketleri, işlenmiş sayımda düğme.
+- **Salt okunur kanıt (`stock-count-reverse-plan <fiş>`, 001 gerçek fişleri):** fiş 35/36 (ürün ADAD9UNI0001, bakiye 25) **mümkün** (hedef 20/15); fiş 28 ve 33'te sonradan stok hareketi/negatif bakiye nedeniyle **mümkün değil** (ya hepsi ya hiçbiri kuralı doğru çalıştı).
+- **Denendi:** 484 .NET testi (planlayıcı, depo bağlantıları, başlık notu); ekran akışı yalıtılmış örnekte sunucu yanıtları taklit edilerek (işlenmiş oturum yerelde üretilemediği için): düğme görünürlüğü, onay, geri alma oturumu, önizleme/işleme metinleri, "Geri alındı" etiketi. **Gerçek bir ters yazım henüz çalıştırılmadı** (sayım yazımının kendisi de gerçek WOLVOX'ta denenmemişti).
+
 ## 7. Kullanıcı kararları (2026-10-22)
 
 - **Çok depo:** Çarşıyapı ve Belsa (`DEPO_ADI` değerleri keşifte WOLVOX'tan okunup eşlenecek). Sayım oturumu tek depoya bağlıdır; depo oturum açılırken seçilir.
