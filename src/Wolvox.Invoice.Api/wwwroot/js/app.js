@@ -3153,6 +3153,18 @@
   $("submit-btn").addEventListener("click", submit);
   $("ai-btn").addEventListener("click", fillFromMessage);
   $("recent-btn").addEventListener("click", loadRecent);
+  // "Son kesilenler" açılır panel: ok düğmesi (ya da başlığa tıklama) açar/kapatır; seçim tarayıcıda hatırlanır, varsayılan kapalı
+  const RECENT_KEY = "kf-recent-open";
+  function setRecentOpen(open, remember) {
+    $("recent-body").hidden = !open;
+    $("recent-btn").hidden = !open;
+    $("recent-toggle").setAttribute("aria-expanded", open ? "true" : "false");
+    $("recent-card").classList.toggle("open", open);
+    if (remember) { try { localStorage.setItem(RECENT_KEY, open ? "1" : "0"); } catch { /* gizli pencere */ } }
+  }
+  (() => { let open = false; try { open = localStorage.getItem(RECENT_KEY) === "1"; } catch { /* gizli pencere */ } setRecentOpen(open, false); })();
+  $("recent-toggle").addEventListener("click", () => setRecentOpen($("recent-body").hidden, true));
+  $("recent-head").addEventListener("click", (e) => { if (!e.target.closest("button")) setRecentOpen($("recent-body").hidden, true); });
   $("new-btn").addEventListener("click", reset);
   for (const b of document.querySelectorAll("#price-cur button")) b.addEventListener("click", () => setPriceCurrency(b.dataset.cur));
   for (const b of document.querySelectorAll("#doc-cur button")) b.addEventListener("click", () => setDocCurrency(b.dataset.cur));

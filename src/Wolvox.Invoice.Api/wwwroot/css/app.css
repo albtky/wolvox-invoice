@@ -961,3 +961,13 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
 .ct-write:empty { display: none; }
 .ct-write-info { display: flex; flex-direction: column; gap: .2rem; }
 .ct-write-actions { display: flex; gap: .6rem; flex-wrap: wrap; }
+
+/* ---------- Son kesilenler: açılır panel ---------- */
+.recent-card .card-head { margin-bottom: 0; cursor: pointer; }
+.recent-card.open .card-head { margin-bottom: 1.1rem; }
+.recent-card .card-head .btn { cursor: pointer; }
+.recent-toggle { flex: none; margin-left: auto; padding: 0 .6rem; }
+.recent-card.open .recent-toggle { margin-left: .4rem; }
+.recent-toggle .chev { transition: transform .2s ease; }
+.recent-toggle[aria-expanded="true"] .chev { transform: rotate(180deg); }
+.recent-card #recent-btn { margin-left: auto; }

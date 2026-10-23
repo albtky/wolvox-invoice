@@ -41,6 +41,7 @@
     <symbol id="i-box-plus" viewBox="0 0 24 24"><path d="M21 10V8l-9-5-9 5v8l9 5 2-1.1"/><path d="m3 8 9 5 9-5M12 13v8"/><path d="M19 15v6M16 18h6"/></symbol>
     <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 4v14M18 12l-6 6-6-6"/><path d="M5 21h14"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6"/></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
     <symbol id="i-barcode" viewBox="0 0 24 24"><path d="M3 5v14M7 5v14M11 5v14M14 5v14M18 5v14M21 5v14"/></symbol>
   </svg>
 
@@ -263,14 +264,18 @@
             <strong id="sum-total">0,00 ₺</strong>
           </div>
         </section>
-        <section class="card">
-          <div class="card-head">
+        <!-- Açılır panel: varsayılan kapalı (sağ sütun soldaki sayfayla aynı boyda kalır), ok düğmesiyle açılır -->
+        <section class="card recent-card" id="recent-card">
+          <div class="card-head" id="recent-head">
             <span class="icon-tile" aria-hidden="true"><svg class="i"><use href="#i-clock"/></svg></span>
             <div><h2>Son kesilenler</h2></div>
-            <button id="recent-btn" class="btn btn-soft btn-sm card-head-end" type="button"><svg class="i"><use href="#i-refresh"/></svg><span>Yenile</span></button>
+            <button id="recent-btn" class="btn btn-soft btn-sm card-head-end" type="button" hidden><svg class="i"><use href="#i-refresh"/></svg><span>Yenile</span></button>
+            <button id="recent-toggle" class="btn btn-ghost btn-sm recent-toggle" type="button" aria-expanded="false" aria-controls="recent-body" title="Son kesilenleri aç / kapat"><svg class="i chev"><use href="#i-chevron-down"/></svg></button>
           </div>
-          <div id="recent"></div>
-          <a class="recent-all" href="#faturalar">Tüm faturalar<svg class="i"><use href="#i-arrow-right"/></svg></a>
+          <div id="recent-body" hidden>
+            <div id="recent"></div>
+            <a class="recent-all" href="#faturalar">Tüm faturalar<svg class="i"><use href="#i-arrow-right"/></svg></a>
+          </div>
         </section>
       </aside>
     </div>
