@@ -129,8 +129,15 @@ html[data-theme="soft"] .summary-total .total-icon { background: rgba(255, 255, 
 
   html[data-theme="soft"] .top-nav + .user-menu { margin-left: 0; }
   html[data-theme="soft"] .user-menu { flex-direction: column; align-items: stretch; gap: .6rem; padding-top: .8rem; border-top: 1px solid var(--border); margin-top: .4rem; }
-  html[data-theme="soft"] .company-box { display: flex; }
-  html[data-theme="soft"] .company-select { width: 100%; }
+  /* firma seçici: yan menüden çıkıp sayfanın SAĞ ÜSTÜNDE sabit durur (fixed'in menü kutusuna bağlanmaması için backdrop-filter kapalı) */
+  html[data-theme="soft"] .topbar-inner { backdrop-filter: none; -webkit-backdrop-filter: none; }
+  html[data-theme="soft"] .company-box {
+    position: fixed; z-index: 25; top: 1.1rem; right: 1.5rem; display: flex; padding: .3rem; border-radius: 16px;
+    background: #fff; box-shadow: var(--shadow-sm);
+  }
+  html[data-theme="soft"] .company-box[hidden] { display: none; }
+  html[data-theme="soft"] .company-select { width: clamp(220px, 22vw, 320px); border: 0; background-color: transparent; font-weight: 650; }
+  html[data-theme="soft"] body.multi-company .page { padding-top: 4.6rem; }   /* seçici sayfa başlığının üstünde yer bulsun */
   html[data-theme="soft"] .user-link { padding: .3rem; border-radius: 14px; }
   html[data-theme="soft"] .user-link[href]:hover, html[data-theme="soft"] .user-link.active { background: var(--surface-2); box-shadow: none; }
   html[data-theme="soft"] .user-name { display: inline; font-weight: 700; color: var(--text); }
