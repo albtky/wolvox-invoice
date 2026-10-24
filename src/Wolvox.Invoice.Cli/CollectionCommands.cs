@@ -18,6 +18,8 @@ static class CollectionCommands
         "cari-hr-deleted" => await Deleted(args, db),
         "stock-price" => await StockPriceCheck(args, db),
         "stock-web-scan" => await StockWebScan(db),
+        "row-dump" => await RowDump(args, db),
+        "stock-web-detail" => await StockWebDetail(db),
         "collection-capture-defaults" => await CaptureDefaults(args, db),
         "collection-plan" => await PlanCompare(args, db),
         _ => 2,
@@ -76,6 +78,59 @@ static class CollectionCommands
         foreach (var r in problems) Console.WriteLine($"  FARK {r.Verdict} {r.Table}.{r.Column} (plan {r.Plan ?? "∅"} / WOLVOX {r.Golden ?? "∅"})");
         if (problems.Count == 0) Console.WriteLine("  Fark yok: plan referans kayıtla birebir.");
         return problems.Count == 0 ? 0 : 3;
+    }
+
+    private static async Task<long> Count(WolvoxReadOnlyDb db, string sql) => await db.QueryAsync(sql, null, async r => { await r.ReadAsync(); return r.GetInt64(0); });
+
+    /// <summary>Web'de görünür stokların resim / e-ticaret açıklaması / kategori / varyant ile kesişimi (WOLVOX'un web+resim alanlarını anlamak için). Salt okunur.</summary>
+    private static async Task<int> StockWebDetail(WolvoxReadOnlyDb db)
+    {
+        Console.WriteLine($"  web=1: {await Count(db, "SELECT COUNT(*) FROM STOK WHERE WEBDE_GORUNSUN = 1")}");
+        Console.WriteLine($"  web=1 ve resim yolu dolu: {await Count(db, "SELECT COUNT(*) FROM STOK WHERE WEBDE_GORUNSUN = 1 AND RESIM_YOLU IS NOT NULL AND TRIM(RESIM_YOLU) <> ''")}");
+        Console.WriteLine($"  resim yolu dolu (tümü): {await Count(db, "SELECT COUNT(*) FROM STOK WHERE RESIM_YOLU IS NOT NULL AND TRIM(RESIM_YOLU) <> ''")}");
+        Console.WriteLine($"  web=1 ve e-ticaret açıklaması dolu: {await Count(db, "SELECT COUNT(*) FROM STOK WHERE WEBDE_GORUNSUN = 1 AND ETICARET_ACIKLAMA IS NOT NULL")}");
+        Console.WriteLine($"  e-ticaret açıklaması dolu (tümü): {await Count(db, "SELECT COUNT(*) FROM STOK WHERE ETICARET_ACIKLAMA IS NOT NULL")}");
+        Console.WriteLine($"  web=1 ve STOK_KATEGORI kaydı var: {await Count(db, "SELECT COUNT(*) FROM STOK S WHERE S.WEBDE_GORUNSUN = 1 AND EXISTS (SELECT 1 FROM STOK_KATEGORI K WHERE K.BLSTKODU = S.BLKODU)")}");
+        Console.WriteLine($"  STOK_KATEGORI satırı: {await Count(db, "SELECT COUNT(*) FROM STOK_KATEGORI")} · STOK_ETICVARYANT satırı: {await Count(db, "SELECT COUNT(*) FROM STOK_ETICVARYANT")}");
+        var dirs = await db.QueryAsync("SELECT RESIM_YOLU FROM STOK WHERE RESIM_YOLU IS NOT NULL AND TRIM(RESIM_YOLU) <> ''", null, async r =>
+        {
+            var list = new List<string>();
+            while (await r.ReadAsync()) list.Add(WolvoxReadOnlyDb.GetString(r, 0) ?? "");
+            return list;
+        });
+        foreach (var g in dirs.GroupBy(p => { var i = p.LastIndexOf('\\'); return i > 0 ? p[..i] : "(klasörsüz: " + p + ")"; }).OrderByDescending(g => g.Count()))
+            Console.WriteLine($"  resim klasörü: {g.Key} × {g.Count()}");
+        return 0;
+    }
+
+    /// <summary>Tablodan koşula uyan ilk satırlar, dolu alanlar. Tablo/kolon adı yalnızca [A-Z0-9_]. Salt okunur.</summary>
+    private static async Task<int> RowDump(string[] args, WolvoxReadOnlyDb db)
+    {
+        if (args.Length < 4 || !System.Text.RegularExpressions.Regex.IsMatch(args[1], "^[A-Z0-9_]+$") || !System.Text.RegularExpressions.Regex.IsMatch(args[2], "^[A-Z0-9_]+$"))
+        { Console.Error.WriteLine("row-dump <TABLO> <KOLON> <değer> [--limit n]"); return 2; }
+        var limit = int.Parse(Opt(args, "--limit") ?? "3", Inv);
+        var rows = await db.QueryAsync($"SELECT FIRST {Math.Clamp(limit, 1, 20)} * FROM {args[1]} WHERE {args[2]} = @v", p => p.Add("@v", long.TryParse(args[3], out var n) ? n : args[3]), async r =>
+        {
+            var list = new List<Dictionary<string, object?>>();
+            while (await r.ReadAsync())
+            {
+                var row = new Dictionary<string, object?>(StringComparer.Ordinal);
+                for (var i = 0; i < r.FieldCount; i++) row[r.GetName(i).Trim()] = r.IsDBNull(i) ? null : r.GetValue(i);
+                list.Add(row);
+            }
+            return list;
+        });
+        foreach (var row in rows)
+        {
+            Console.WriteLine("  #");
+            foreach (var (col, val) in row)
+            {
+                var s = val switch { null => null, string str => str.TrimEnd(), byte[] b => $"<{b.Length} byte: {System.Text.Encoding.GetEncoding(1254).GetString(b, 0, Math.Min(b.Length, 120)).Replace('\r', ' ').Replace('\n', ' ')}>", DateTime d => d.ToString("yyyy-MM-dd HH:mm:ss", Inv), IFormattable f => f.ToString(null, Inv), _ => val.ToString() };
+                if (string.IsNullOrEmpty(s) || s == "0") continue;
+                Console.WriteLine($"     {col} = {s}");
+            }
+        }
+        return 0;
     }
 
     /// <summary>STOK.WEBDE_GORUNSUN / RESIM_YOLU kullanımı ve örnek yollar (resim/web alanı keşfi). Salt okunur.</summary>

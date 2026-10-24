@@ -76,6 +76,8 @@ try
         case "cari-hr-deleted":
         case "stock-price":
         case "stock-web-scan":
+        case "row-dump":
+        case "stock-web-detail":
         case "collection-capture-defaults":
         case "collection-plan":
             return await CollectionCommands.RunAsync(args, db);
