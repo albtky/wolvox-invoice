@@ -74,6 +74,7 @@ try
         case "counters-list":
         case "collection-tl-scan":
         case "cari-hr-deleted":
+        case "stock-price":
         case "collection-capture-defaults":
         case "collection-plan":
             return await CollectionCommands.RunAsync(args, db);

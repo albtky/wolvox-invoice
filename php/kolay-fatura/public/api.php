@@ -403,6 +403,11 @@ switch ("$method $route") {
     case 'GET /stocks':
         forward($gateway, 'GET', $route, $username, $ip, ['q' => mb_substr((string)($_GET['q'] ?? ''), 0, 100)]);
 
+    case 'GET /prices/lookup':
+        // Fiyat gör: barkod/stok kodu (el terminali/okuyucu hızlı okutabilir); WOLVOX salt okunur
+        limit('pricelookup:' . strtolower($username), 3000, 3600);
+        forward($gateway, 'GET', $route, $username, $ip, ['code' => mb_substr((string)($_GET['code'] ?? ''), 0, 100)]);
+
     case 'GET /rate':
     case 'GET /invoices/recent':
         forward($gateway, 'GET', $route, $username, $ip);

@@ -38,6 +38,7 @@
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
     <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20h16"/><path d="M7 16v-5M12 16V7M17 16v-8"/></symbol>
     <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6h.01M4 12h.01M4 18h.01"/></symbol>
+    <symbol id="i-tag" viewBox="0 0 24 24"><path d="M20.5 12.5 12 21l-9-9V3h9l8.500 8.500z"/><circle cx="7.500" cy="7.500" r="1.500"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
     <symbol id="i-user-plus" viewBox="0 0 24 24"><circle cx="10" cy="8" r="4"/><path d="M2 21a8 8 0 0 1 13.3-6"/><path d="M19 14v6M16 17h6"/></symbol>
     <symbol id="i-box-plus" viewBox="0 0 24 24"><path d="M21 10V8l-9-5-9 5v8l9 5 2-1.1"/><path d="m3 8 9 5 9-5M12 13v8"/><path d="M19 15v6M16 18h6"/></symbol>
@@ -57,6 +58,7 @@
       </a>
       <div id="env-badges" class="badges"></div>
       <nav class="top-nav" aria-label="Sayfalar">
+        <a id="nav-price" class="nav-btn" href="#fiyat" title="Fiyat gör: barkod okut, satış fiyatı 1 (KDV hariç / dahil; dövizliyse TL karşılığı)"><svg class="i"><use href="#i-tag"/></svg><span>Fiyat gör</span></a>
         <a id="nav-customer" class="nav-btn" href="#cari-ekle" title="WOLVOX'a yeni cari kartı"><svg class="i"><use href="#i-user-plus"/></svg><span>Cari ekle</span></a>
         <a id="nav-stock" class="nav-btn" href="#stok-ekle" title="WOLVOX'a yeni stok kartı"><svg class="i"><use href="#i-box-plus"/></svg><span>Stok ekle</span></a>
         <a id="nav-invoices" class="nav-btn" href="#faturalar" title="Kesilen faturalar"><svg class="i"><use href="#i-list"/></svg><span>Faturalar</span></a>
@@ -770,6 +772,38 @@
     <div id="sc-result"></div>
    </div>
 
+   <!-- Fiyat gör: barkod / stok kodu okut (kamera, okuyucu, el terminali), satış fiyatı 1'i KDV hariç ve dahil göster. WOLVOX salt okunur. -->
+   <div id="price-view" hidden>
+    <div class="page-head">
+      <div>
+        <h1>Fiyat gör</h1>
+        <p>Barkodu okutun ya da stok kodu / adı yazın: satış fiyatı 1, KDV hariç ve KDV dahil görünür. Dövizli kartlarda TL karşılığı da gösterilir.</p>
+      </div>
+    </div>
+    <div id="pr-warnings"></div>
+    <section class="card card-form">
+      <form id="pr-form" class="pr-scan" autocomplete="off">
+        <label class="pr-code"><span class="lbl">Barkod / stok kodu / ad</span>
+          <input id="pr-code" maxlength="100" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Okutun ya da yazıp Enter'a basın">
+        </label>
+        <button id="pr-go" class="btn btn-primary btn-lg" type="submit"><svg class="i"><use href="#i-search"/></svg><span>Sorgula</span></button>
+        <button id="pr-cam" class="btn btn-ghost btn-lg" type="button"><svg class="i"><use href="#i-barcode"/></svg><span>Kamera</span></button>
+      </form>
+      <label class="check-line ct-kbd"><input id="pr-nokbd" type="checkbox"><span>Ekran klavyesini gizle (okuyucu / el terminali kullanıyorum)</span></label>
+      <div id="pr-cam-box" class="ct-cam-box" hidden>
+        <video id="pr-video" class="ct-video" playsinline muted></video>
+        <div class="ct-cam-bar"><small id="pr-cam-msg" class="muted"></small><button id="pr-cam-stop" class="btn btn-ghost btn-sm" type="button"><svg class="i"><use href="#i-x"/></svg><span>Kamerayı kapat</span></button></div>
+      </div>
+    </section>
+    <div id="pr-result"></div>
+    <section id="pr-history-card" class="card" hidden>
+      <div class="card-head">
+        <span class="icon-tile" aria-hidden="true"><svg class="i"><use href="#i-list"/></svg></span>
+        <div><h2>Son sorgulananlar</h2><p>Birine dokunarak tekrar görün.</p></div>
+      </div>
+      <div id="pr-history"></div>
+    </section>
+   </div>
    <!-- Cari tahsilat / tediye (kasa; TL ve döviz): önizleme salt okunur, "WOLVOX'a işle" sunucuda yazma bayrağı açıksa yazar. -->
    <div id="collection-view" hidden>
     <div class="page-head">

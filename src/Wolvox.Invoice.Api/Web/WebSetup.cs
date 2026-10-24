@@ -38,6 +38,7 @@ public static class WebSetup
         s.AddScoped<IncomingPurchaseService>();
         s.AddScoped<RecurringService>();   // periyodik faturalar (plan + hatırlatma; WOLVOX'a yazmaz)
         s.AddScoped<StockCountService>();  // stok sayımı: oturum + barkod + önizleme (WOLVOX salt okunur; yazma yok)
+        s.AddScoped<PriceLookupService>();  // fiyat gör: barkodla stok satış fiyatı 1 (salt okunur)
         s.AddScoped<CollectionService>();  // cari tahsilat / tediye (kasa; TL + döviz): önizleme + WOLVOX'a işle (WOLVOX_ALLOW_COLLECTION_WRITE)
         s.AddScoped<AccountantService>();  // mali müşavir (GİB) ayarı: şirket başına, şifreli parola (yalnızca PHP Ayarlar sayfası, geçit)
         s.AddScoped<InvoiceReportService>();   // Rapor ekranı + Zirve Excel dökümü (salt okunur)   // gelen e-fatura → alış faturası önizlemesi (yazım yok)
@@ -297,6 +298,9 @@ public static class WebSetup
 
         auth.MapGet("/stocks", async (string? q, WebInvoiceService svc, CancellationToken ct) =>
             Results.Json(await svc.SearchStocksAsync(q, ct)));
+
+        auth.MapGet("/prices/lookup", async (string? code, PriceLookupService svc, CancellationToken ct) =>
+            Results.Json(await svc.LookupAsync(code, ct)));
 
         auth.MapGet("/rate", async (WebInvoiceService svc, CancellationToken ct) => Results.Json(await svc.RateAsync(ct)));
 

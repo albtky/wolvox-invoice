@@ -3347,8 +3347,178 @@
   }
   initCollection();
 
+  // ---------- Fiyat gör ----------
+  // Barkod / stok kodu okut (kamera, USB okuyucu, el terminali: "yaz + Enter"), stok kartının satış fiyatı 1'i KDV hariç ve dahil göster.
+  // Dövizli kartta döviz tutarı + TL karşılığı (TCMB döviz satış). WOLVOX salt okunur; hiçbir şey yazılmaz.
+  const pr = { rate: null, rateTried: false, history: [], busy: false, queue: [], cam: { stream: null, timer: null, detector: null, lastCode: "", lastAt: 0, interval: 180 } };
+  const PR_NOKBD = "kf-price-nokbd";
+  const prFx = new Intl.NumberFormat("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+  const prMsg = (list, cls) => alerts(clear($("pr-warnings")), list, cls);
+
+  async function prLoadRate() {
+    if (pr.rate || pr.rateTried) return;
+    pr.rateTried = true;
+    try { const r = await api("/rate"); pr.rate = r.tcmb && r.tcmb.sell > 0 ? r.tcmb : null; } catch { pr.rate = null; }
+  }
+
+  function prPriceBoxes(it) {
+    const fx = it.currency !== "TL";
+    const rate = pr.rate && pr.rate.sell > 0 ? pr.rate.sell : null;
+    const mk = (label, value, cls) => {
+      const main = fx ? prFx.format(value) + " " + it.currency : money.format(value) + " ₺";
+      const tl = fx ? (rate ? el("div", { class: "pr-sub", text: "≈ " + money.format(round(value * rate, 2)) + " ₺" }) : el("div", { class: "pr-sub muted", text: "TL karşılığı için kur okunamadı" })) : null;
+      return el("div", { class: "pr-box " + cls }, el("span", { class: "pr-lbl", text: label }), el("strong", { class: "pr-main", text: main }), tl);
+    };
+    return [mk("KDV hariç", it.price_excl, ""), mk("KDV dahil (%" + num.format(it.vat_percent) + ")", it.price_incl, "pr-incl")];
+  }
+
+  function prShow(it, remember) {
+    const box = clear($("pr-result"));
+    const hasPrice = it.price_excl !== null && it.price_excl !== undefined && it.price_excl > 0;
+    const note = it.currency !== "TL" && hasPrice
+      ? el("div", { class: "pr-note", text: pr.rate
+        ? "Kart fiyatı " + it.currency + " cinsinden; TL karşılığı TCMB döviz satış kuruyla (" + rate4.format(pr.rate.sell) + (pr.rate.date ? ", " + shortDate(pr.rate.date) : "") + ")."
+        : "Kart fiyatı " + it.currency + " cinsinden; TCMB kuru okunamadığı için TL karşılığı gösterilemiyor." }) : null;
+    const body = el("div", { class: "pr-item" },
+      el("div", {}, el("h2", { text: it.name || it.code }),
+        el("div", { class: "pr-meta" }, el("span", { text: it.code }), it.barcode ? el("span", { text: "Barkod " + it.barcode }) : null, it.unit ? el("span", { text: it.unit }) : null)),
+      hasPrice ? el("div", { class: "pr-prices" }, prPriceBoxes(it)) : el("div", { class: "alert alert-warn" }, el("div", { text: "Bu stokta satış fiyatı 1 tanımlı değil (0 ya da boş)." })),
+      note);
+    box.append(el("section", { class: "card" }, body));
+    if (remember) {
+      pr.history = [it, ...pr.history.filter((h) => h.code !== it.code)].slice(0, 8);
+      prRenderHistory();
+    }
+    box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  function prRenderHistory() {
+    $("pr-history-card").hidden = !pr.history.length;
+    const list = clear($("pr-history"));
+    list.append(el("div", { class: "ct-sessions" }, pr.history.map((h) => el("div", { class: "ct-sess" },
+      el("button", { class: "btn btn-ghost pr-hist", type: "button", onclick: () => prShow(h, false) },
+        el("span", {}, el("strong", { text: h.name || h.code }), el("small", { class: "muted", text: " " + h.code })),
+        el("strong", { class: "num", text: h.price_excl > 0 ? (h.currency === "TL" ? money.format(h.price_incl) + " ₺" : prFx.format(h.price_incl) + " " + h.currency) + " (KDV dahil)" : "fiyat yok" }))))));
+  }
+
+  async function prSearchByName(text) {
+    let list;
+    try { list = await api("/stocks?q=" + encodeURIComponent(text)); } catch (e) { prMsg([e.message], "alert-error"); return; }
+    const box = clear($("pr-result"));
+    beep(false);
+    if (!Array.isArray(list) || !list.length) { prMsg(["Stok bulunamadı: " + text], "alert-error"); return; }
+    box.append(el("section", { class: "card" }, el("div", { class: "card-head" }, el("div", {}, el("h2", { text: "“" + text + "” için bulunanlar" }), el("p", { text: "Birini seçin." }))),
+      el("div", { class: "results" }, [suggestHint(list), ...list.map((s) => el("button", { class: "result", type: "button", onclick: () => prLookup(s.code, true) },
+        el("div", { class: "result-main" }, el("strong", { text: s.name }), el("small", { text: [s.code, s.barcode].filter(Boolean).join(" · ") }))))].filter(Boolean))));
+  }
+
+  async function prLookup(raw, exact) {
+    const code = String(raw || "").trim();
+    if (!code) return;
+    if (pr.busy) { pr.queue.push(code); return; }   // okuyucu hızlı okutursa sıraya al
+    pr.busy = true;
+    try {
+      prMsg([], "");
+      await prLoadRate();
+      let r;
+      try { r = await api("/prices/lookup?code=" + encodeURIComponent(code)); } catch (e) { prMsg([e.message], "alert-error"); return; }
+      if (r.error_code === "STOCK_NOT_FOUND" && !exact && code.length >= 2) { await prSearchByName(code); return; }   // kesin eşleşme yok: ada göre ara
+      if (r.error_code === "AMBIGUOUS_STOCK") {
+        beep(false);
+        clear($("pr-result")).append(el("section", { class: "card" }, el("div", { class: "alert alert-warn" }, el("div", { text: "Bu barkod/kod birden fazla stoğa ait; birini seçin:" })),
+          el("div", { class: "results" }, (r.candidates || []).map((c) => el("button", { class: "result", type: "button", onclick: () => prLookup(c.code, true) },
+            el("div", { class: "result-main" }, el("strong", { text: c.name }), el("small", { text: [c.code, c.barcode].filter(Boolean).join(" · ") })))))));
+        return;
+      }
+      if (r.error_code) { beep(false); clear($("pr-result")); prMsg(r.errors, "alert-error"); return; }
+      beep(true);
+      prShow(r.item, true);
+    } finally {
+      pr.busy = false;
+      const next = pr.queue.shift();
+      if (next) prLookup(next);
+    }
+  }
+
+  // ---- kamera (sayımdaki ile aynı okuyucular: BarcodeDetector, yoksa ZXing) ----
+  function prCamMsg(text, isError) { const m = $("pr-cam-msg"); m.textContent = text; m.className = isError ? "ct-neg" : "muted"; }
+
+  async function prStartCamera() {
+    $("pr-cam-box").hidden = false;
+    $("pr-video").hidden = true;
+    if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { prCamMsg("Kamera yalnızca güvenli bağlantıda (https) açılır.", true); return; }
+    try {
+      if ("BarcodeDetector" in window) {
+        const supported = await window.BarcodeDetector.getSupportedFormats();
+        const want = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "itf", "codabar", "qr_code", "data_matrix"].filter((f) => supported.includes(f));
+        pr.cam.detector = new window.BarcodeDetector(want.length ? { formats: want } : undefined);
+        pr.cam.interval = 180;
+      } else {
+        prCamMsg("Barkod okuyucu hazırlanıyor…", false);
+        await loadZxing();
+        pr.cam.detector = makeZxingDetector();
+        pr.cam.interval = 250;
+      }
+      pr.cam.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
+    } catch (e) {
+      prStopCamera(true);
+      prCamMsg(e && e.name === "NotAllowedError" ? "Kamera izni verilmedi. Tarayıcı ayarlarından bu site için kamerayı açın." : "Kamera açılamadı: " + (e && e.message ? e.message : "bilinmeyen hata"), true);
+      return;
+    }
+    const v = $("pr-video");
+    v.hidden = false;
+    v.srcObject = pr.cam.stream;
+    try { await v.play(); } catch { /* kullanıcı hareketi gerekebilir */ }
+    prCamMsg("Barkodu çerçeveye tutun; okununca fiyat görünür.", false);
+    const tick = async () => {
+      if (!pr.cam.stream) return;
+      try {
+        if (v.readyState >= 2) {
+          const found = await pr.cam.detector.detect(v);
+          const code = found && found[0] && found[0].rawValue;
+          const now = Date.now();
+          if (code && !(code === pr.cam.lastCode && now - pr.cam.lastAt < 2500)) { pr.cam.lastCode = code; pr.cam.lastAt = now; await prLookup(code, true); }
+          else if (code) pr.cam.lastAt = now;
+        }
+      } catch { /* kare okunamadı: bir sonrakinde dener */ }
+      if (pr.cam.stream) pr.cam.timer = setTimeout(tick, pr.cam.interval || 180);
+    };
+    pr.cam.timer = setTimeout(tick, 300);
+  }
+
+  function prStopCamera(keepBox) {
+    clearTimeout(pr.cam.timer); pr.cam.timer = null;
+    if (pr.cam.stream) for (const t of pr.cam.stream.getTracks()) t.stop();
+    pr.cam.stream = null; pr.cam.lastCode = "";
+    const v = $("pr-video"); if (v) v.srcObject = null;
+    if (!keepBox) $("pr-cam-box").hidden = true;
+  }
+
+  function initPrice() {
+    let nokbd = false;
+    try { nokbd = localStorage.getItem(PR_NOKBD) === "1"; } catch { /* gizli pencere */ }
+    $("pr-nokbd").checked = nokbd;
+    $("pr-code").inputMode = nokbd ? "none" : "text";
+    $("pr-nokbd").addEventListener("change", (e) => {
+      $("pr-code").inputMode = e.target.checked ? "none" : "text";
+      try { localStorage.setItem(PR_NOKBD, e.target.checked ? "1" : "0"); } catch { /* gizli pencere */ }
+      $("pr-code").focus();
+    });
+    $("pr-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const code = $("pr-code").value;
+      $("pr-code").value = "";
+      prLookup(code);
+      $("pr-code").focus();
+    });
+    $("pr-cam").addEventListener("click", () => (pr.cam.stream ? prStopCamera() : prStartCamera()));
+    $("pr-cam-stop").addEventListener("click", () => prStopCamera());
+    document.addEventListener("visibilitychange", () => { if (document.hidden) prStopCamera(); });   // arka plana geçince kamera kapanır
+  }
+  initPrice();
+
   // ---------- görünüm: sihirbaz / Faturalar / Cari ekle / Stok ekle ----------
-  const VIEWS = { "#tahsilat": "collection-view","#faturalar": "invoices-view", "#gelen-faturalar": "incoming-view", "#periyodik": "recurring-view", "#ayarlar": "settings-view", "#rapor": "report-view", "#cari-ekle": "customer-card-view", "#stok-ekle": "stock-card-view", "#sayim": "count-view" };
+  const VIEWS = { "#fiyat": "price-view", "#tahsilat": "collection-view","#faturalar": "invoices-view", "#gelen-faturalar": "incoming-view", "#periyodik": "recurring-view", "#ayarlar": "settings-view", "#rapor": "report-view", "#cari-ekle": "customer-card-view", "#stok-ekle": "stock-card-view", "#sayim": "count-view" };
   function route() {
     const view = VIEWS[location.hash] || "wizard-view";
     for (const id of ["wizard-view", ...Object.values(VIEWS)]) $(id).hidden = id !== view;
@@ -3358,6 +3528,8 @@
     $("nav-recurring").classList.toggle("active", view === "recurring-view");
     $("nav-count").classList.toggle("active", view === "count-view");
     $("nav-collection").classList.toggle("active", view === "collection-view");
+    $("nav-price").classList.toggle("active", view === "price-view");
+    if (view === "price-view") { prLoadRate(); $("pr-code").focus(); } else prStopCamera();   // fiyat sayfasında kur hazır, alan odakta; başka sayfada kamera kapalı
     if (view === "collection-view") loadCollection();   // her gelişte güncel yazma durumu ve son hareketler
     if (view === "count-view") loadCount(); else stopCamera();   // sayıma her gelişte güncel liste; başka sayfada kamera kapalı
     $("user-link").classList.toggle("active", view === "settings-view");

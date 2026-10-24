@@ -16,6 +16,7 @@ static class CollectionCommands
         "counters-list" => await Counters(db),
         "collection-tl-scan" => await TlScan(args, db),
         "cari-hr-deleted" => await Deleted(args, db),
+        "stock-price" => await StockPriceCheck(args, db),
         "collection-capture-defaults" => await CaptureDefaults(args, db),
         "collection-plan" => await PlanCompare(args, db),
         _ => 2,
@@ -74,6 +75,30 @@ static class CollectionCommands
         foreach (var r in problems) Console.WriteLine($"  FARK {r.Verdict} {r.Table}.{r.Column} (plan {r.Plan ?? "∅"} / WOLVOX {r.Golden ?? "∅"})");
         if (problems.Count == 0) Console.WriteLine("  Fark yok: plan referans kayıtla birebir.");
         return problems.Count == 0 ? 0 : 3;
+    }
+
+    /// <summary>Son satış faturası satırı olan stoklarda kart fiyatı 1 ↔ satırdaki KDV hariç birim fiyat (FIYATI'nın KDV hariç olduğunun kanıtı). Salt okunur.</summary>
+    private static async Task<int> StockPriceCheck(string[] args, WolvoxReadOnlyDb db)
+    {
+        var reader = new Wolvox.Invoice.Adapters.Wolvox.StockCount.StockPriceReader(db);
+        var rows = await db.QueryAsync("""
+            SELECT FIRST 25 H.BLSTKODU, H.KPB_FIYATI, H.KDV_ORANI
+            FROM FATURAHR H JOIN FATURA F ON F.BLKODU = H.BLFTKODU
+            WHERE F.FATURA_DURUMU = 1 AND COALESCE(F.SILINDI, 0) = 0 AND H.BLSTKODU IS NOT NULL
+            ORDER BY H.BLKODU DESC
+            """, null, async r =>
+        {
+            var list = new List<(long, double, double)>();
+            while (await r.ReadAsync()) list.Add((r.GetInt64(0), r.IsDBNull(1) ? 0 : r.GetDouble(1), r.IsDBNull(2) ? 0 : r.GetDouble(2)));
+            return list;
+        });
+        foreach (var (id, linePrice, vat) in rows.DistinctBy(x => x.Item1))
+        {
+            var p = await reader.ReadAsync(id);
+            if (p is null) continue;
+            Console.WriteLine($"{p.Code,-10} kart fiyat1={(p.Price?.ToString(Inv) ?? "∅")} {p.Currency} KDV%={p.VatRate.ToString(Inv)} · son satış satırı KPB_FIYATI={linePrice.ToString(Inv)} KDV%={vat.ToString(Inv)}");
+        }
+        return 0;
     }
 
     /// <summary>WOLVOX'ta silinmiş (SILINDI=1) kasa tahsilat/tediye cari hareketleri ve bağlı kasa satırlarının silinme durumu (silme biçimi kanıtı).</summary>

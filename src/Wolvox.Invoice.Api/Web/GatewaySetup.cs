@@ -71,6 +71,9 @@ public static class GatewaySetup
         g.MapGet("/stocks", async (string? q, WebInvoiceService svc, CancellationToken ct) =>
             Results.Json(await svc.SearchStocksAsync(q, ct)));
 
+        g.MapGet("/prices/lookup", async (string? code, PriceLookupService svc, CancellationToken ct) =>
+            Results.Json(await svc.LookupAsync(code, ct)));
+
         g.MapGet("/rate", async (WebInvoiceService svc, CancellationToken ct) => Results.Json(await svc.RateAsync(ct)));
 
         g.MapPost("/parse", async (WebMessage b, HttpContext ctx, WebInvoiceService svc, CancellationToken ct) =>
