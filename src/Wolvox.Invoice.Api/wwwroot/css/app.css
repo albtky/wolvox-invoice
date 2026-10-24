@@ -1063,3 +1063,10 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
 .sc-img-row { display: flex; align-items: center; gap: .8rem; flex-wrap: wrap; }
 .sc-img-row input[type=file] { flex: 1 1 14rem; min-width: 0; }
 .sc-thumb { width: 72px; height: 72px; object-fit: cover; border-radius: 12px; border: 1px solid var(--border-strong); background: var(--surface-2); }
+
+/* Telefon: 9 sayfa simgesi tek satıra sığar (eşit paylaşır, daralabilir) */
+@media (max-width: 700px) {
+  .top-nav, body.multi-company .top-nav { flex-wrap: nowrap; justify-content: space-between; gap: .2rem; }
+  .top-nav .nav-btn { flex: 1 1 0; min-width: 0; padding-left: 0; padding-right: 0; justify-content: center; }
+  .top-nav .nav-btn svg.i { flex: none; }
+}
