@@ -77,6 +77,7 @@ try
         case "stock-price":
         case "stock-web-scan":
         case "row-dump":
+        case "stock-refs":
         case "stock-web-detail":
         case "collection-capture-defaults":
         case "collection-plan":

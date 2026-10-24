@@ -19,6 +19,7 @@ static class CollectionCommands
         "stock-price" => await StockPriceCheck(args, db),
         "stock-web-scan" => await StockWebScan(db),
         "row-dump" => await RowDump(args, db),
+        "stock-refs" => await StockRefs(args, db),
         "stock-web-detail" => await StockWebDetail(db),
         "collection-capture-defaults" => await CaptureDefaults(args, db),
         "collection-plan" => await PlanCompare(args, db),
@@ -91,6 +92,13 @@ static class CollectionCommands
         Console.WriteLine($"  web=1 ve e-ticaret açıklaması dolu: {await Count(db, "SELECT COUNT(*) FROM STOK WHERE WEBDE_GORUNSUN = 1 AND ETICARET_ACIKLAMA IS NOT NULL")}");
         Console.WriteLine($"  e-ticaret açıklaması dolu (tümü): {await Count(db, "SELECT COUNT(*) FROM STOK WHERE ETICARET_ACIKLAMA IS NOT NULL")}");
         Console.WriteLine($"  web=1 ve STOK_KATEGORI kaydı var: {await Count(db, "SELECT COUNT(*) FROM STOK S WHERE S.WEBDE_GORUNSUN = 1 AND EXISTS (SELECT 1 FROM STOK_KATEGORI K WHERE K.BLSTKODU = S.BLKODU)")}");
+        var webent = await db.QueryAsync("SELECT MODUL, DURUMU, COUNT(*), MIN(TARIHI), MAX(TARIHI) FROM WEBENT_LOG_TABLE GROUP BY 1, 2 ORDER BY 3 DESC", null, async r =>
+        {
+            var list = new List<string>();
+            while (await r.ReadAsync()) list.Add($"MODUL={WolvoxReadOnlyDb.GetString(r, 0)} DURUMU={WolvoxReadOnlyDb.GetString(r, 1)} → {r.GetInt64(2)} satır ({(r.IsDBNull(3) ? "" : r.GetDateTime(3).ToString("yyyy-MM-dd"))} .. {(r.IsDBNull(4) ? "" : r.GetDateTime(4).ToString("yyyy-MM-dd"))})");
+            return list;
+        });
+        foreach (var l in webent) Console.WriteLine("  WEBENT_LOG_TABLE: " + l);
         Console.WriteLine($"  STOK_KATEGORI satırı: {await Count(db, "SELECT COUNT(*) FROM STOK_KATEGORI")} · STOK_ETICVARYANT satırı: {await Count(db, "SELECT COUNT(*) FROM STOK_ETICVARYANT")}");
         var dirs = await db.QueryAsync("SELECT RESIM_YOLU FROM STOK WHERE RESIM_YOLU IS NOT NULL AND TRIM(RESIM_YOLU) <> ''", null, async r =>
         {
@@ -100,6 +108,37 @@ static class CollectionCommands
         });
         foreach (var g in dirs.GroupBy(p => { var i = p.LastIndexOf('\\'); return i > 0 ? p[..i] : "(klasörsüz: " + p + ")"; }).OrderByDescending(g => g.Count()))
             Console.WriteLine($"  resim klasörü: {g.Key} × {g.Count()}");
+        return 0;
+    }
+
+    /// <summary>Bir stok kartına başvuran tüm tablolar (BLSTKODU / STOKKODU / BARKODU kolonları) ve satır sayıları; resim/web kaydının nerede tutulduğunu bulmak için. Salt okunur.</summary>
+    private static async Task<int> StockRefs(string[] args, WolvoxReadOnlyDb db)
+    {
+        if (args.Length < 4 || !long.TryParse(args[1], out var id)) { Console.Error.WriteLine("stock-refs <STOK.BLKODU> <STOKKODU> <BARKOD>"); return 2; }
+        var code = args[2]; var barcode = args[3];
+        var cols = await db.QueryAsync("""
+            SELECT TRIM(F.RDB$RELATION_NAME), TRIM(F.RDB$FIELD_NAME)
+            FROM RDB$RELATION_FIELDS F JOIN RDB$RELATIONS R ON R.RDB$RELATION_NAME = F.RDB$RELATION_NAME
+            WHERE COALESCE(R.RDB$SYSTEM_FLAG, 0) = 0 AND R.RDB$VIEW_BLR IS NULL
+              AND (F.RDB$FIELD_NAME STARTING WITH 'BLSTKODU' OR TRIM(F.RDB$FIELD_NAME) IN ('STOKKODU', 'BARKODU', 'STOK_KODU', 'BLSTOKKODU', 'BLSTKODU1'))
+            ORDER BY 1, 2
+            """, null, async r =>
+        {
+            var list = new List<(string T, string C)>();
+            while (await r.ReadAsync()) list.Add((WolvoxReadOnlyDb.GetString(r, 0)!, WolvoxReadOnlyDb.GetString(r, 1)!));
+            return list;
+        });
+        foreach (var (t, c) in cols)
+        {
+            if (t is "STOK" or "STOKHR" or "FATURAHR") continue;   // hareket tabloları gürültü
+            try
+            {
+                var isId = c.StartsWith("BL", StringComparison.Ordinal);
+                var n = await db.QueryAsync($"SELECT COUNT(*) FROM {t} WHERE {c} = @v", p => p.Add("@v", isId ? id : c == "BARKODU" ? barcode : code), async r => { await r.ReadAsync(); return r.GetInt64(0); });
+                if (n > 0) Console.WriteLine($"  {t}.{c} → {n} satır");
+            }
+            catch (Exception ex) { Console.WriteLine($"  {t}.{c} → okunamadı ({ex.Message.Split('\n')[0]})"); }
+        }
         return 0;
     }
 
