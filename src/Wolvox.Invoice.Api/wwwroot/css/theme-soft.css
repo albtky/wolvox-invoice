@@ -233,3 +233,9 @@ html[data-theme="soft"] .login-card { border: 0; box-shadow: var(--shadow); }
   html[data-theme="soft"] .user-menu .btn { min-height: 34px; padding-top: .2rem; padding-bottom: .2rem; }
   html[data-theme="soft"] .user-link { padding: .15rem; }
 }
+
+/* Yan menü: menü satırları boş yüksekliği paylaşıp aşağıdaki kullanıcı alanına kadar uzar (sığmayan ekranda sıkılaşma kuralları geçerli) */
+@media (min-width: 1081px) {
+  html[data-theme="soft"] .top-nav { justify-content: stretch; }
+  html[data-theme="soft"] .top-nav > .nav-btn { flex: 1 1 auto; max-height: 5rem; }
+}
