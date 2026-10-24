@@ -5,6 +5,7 @@ namespace Wolvox.Invoice.Adapters.Wolvox.StockCount;
 /// <summary>
 /// "Fiyat gör": stok kartının satış fiyatı 1 (STOK_FIYAT: ALIS_SATIS = 2, FIYAT_NO = 1; WOLVOX'ta "SATIŞ FİYATI -1"). Salt okunur.
 /// <see cref="Price"/> KDV HARİÇ fiyattır (kart yazımı da KDV hariç yazar, CardPlanBuilder); KDV dahil = hariç × (1 + oran).
+/// Aynı kartta "SATIŞ FİYATI -1" birden çok satır olabilir (SPR1601026: eski boş TL satırı + $ 785 satırı); fiyatı DOLU olan satır, yoksa en yeni satır alınır.
 /// <see cref="Currency"/>: "TL" ya da döviz simgesi (STOK_FIYAT.HESAP; KPB_MI 2 = döviz). Fiyat yoksa <see cref="Price"/> null.
 /// </summary>
 public sealed record StockPrice(long Id, string Code, string? Name, string? Barcode, string? Unit, decimal VatRate, string Currency, decimal? Price);
@@ -28,7 +29,7 @@ public sealed class StockPriceReader(WolvoxReadOnlyDb db)
         var price = await db.QueryAsync("""
             SELECT FIRST 1 FIYATI, TRIM(HESAP), KPB_MI FROM STOK_FIYAT
             WHERE BLSTKODU = @id AND ALIS_SATIS = 2 AND FIYAT_NO = 1
-            ORDER BY BLKODU DESC
+            ORDER BY CASE WHEN COALESCE(FIYATI, 0) <> 0 THEN 0 ELSE 1 END, BLKODU DESC
             """, p => p.Add("@id", stockId), async r =>
         {
             if (!await r.ReadAsync(ct)) return ((decimal?)null, "TL");
