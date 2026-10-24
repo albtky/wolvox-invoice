@@ -3400,8 +3400,15 @@
   async function prLoadRate() {
     if (pr.rate || pr.rateTried) return;
     pr.rateTried = true;
-    try { const r = await api("/rate"); pr.rate = r.tcmb && r.tcmb.sell > 0 ? r.tcmb : null; } catch { pr.rate = null; }
+    // Varsayılan kur: İş Bankası satış (kullanıcı kararı 2026-10-24); okunamazsa TCMB döviz satış
+    try {
+      const r = await api("/rate");
+      pr.rate = r.isbank && r.isbank.sell > 0 ? { sell: r.isbank.sell, date: r.isbank.at, source: "İş Bankası satış" }
+        : r.tcmb && r.tcmb.sell > 0 ? { sell: r.tcmb.sell, date: r.tcmb.date, source: "TCMB döviz satış (İş Bankası kuru okunamadı)" } : null;
+    } catch { pr.rate = null; }
   }
+
+  const prRateDate = (d) => { const x = new Date(d); return isNaN(x) ? String(d) : (String(d).length > 10 ? x.toLocaleString("tr-TR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : shortDate(String(d).slice(0, 10))); };
 
   function prPriceBoxes(it) {
     const fx = it.currency !== "TL";
@@ -3419,8 +3426,8 @@
     const hasPrice = it.price_excl !== null && it.price_excl !== undefined && it.price_excl > 0;
     const note = it.currency !== "TL" && hasPrice
       ? el("div", { class: "pr-note", text: pr.rate
-        ? "Kart fiyatı " + it.currency + " cinsinden; TL karşılığı TCMB döviz satış kuruyla (" + rate4.format(pr.rate.sell) + (pr.rate.date ? ", " + shortDate(pr.rate.date) : "") + ")."
-        : "Kart fiyatı " + it.currency + " cinsinden; TCMB kuru okunamadığı için TL karşılığı gösterilemiyor." }) : null;
+        ? "Kart fiyatı " + it.currency + " cinsinden; TL karşılığı " + pr.rate.source + " kuruyla (" + rate4.format(pr.rate.sell) + (pr.rate.date ? ", " + prRateDate(pr.rate.date) : "") + ")."
+        : "Kart fiyatı " + it.currency + " cinsinden; döviz kuru okunamadığı için TL karşılığı gösterilemiyor." }) : null;
     const body = el("div", { class: "pr-item" },
       el("div", {}, el("h2", { text: it.name || it.code }),
         el("div", { class: "pr-meta" }, el("span", { text: it.code }), it.barcode ? el("span", { text: "Barkod " + it.barcode }) : null, it.unit ? el("span", { text: it.unit }) : null)),
