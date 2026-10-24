@@ -2378,7 +2378,7 @@
   // ---------- tema (Ayarlar → Görünüm): seçim anında önizlenir, "Kaydet" ile bu tarayıcıda kalıcı olur (localStorage "kf-theme") ----------
   const THEME_KEY = "kf-theme";
   const THEME_NAMES = { classic: "Klasik", soft: "Soft" };
-  const savedTheme = () => { try { return localStorage.getItem(THEME_KEY) === "soft" ? "soft" : "classic"; } catch { return "classic"; } };
+  const savedTheme = () => { try { return localStorage.getItem(THEME_KEY) === "classic" ? "classic" : "soft"; } catch { return "soft"; } };   // varsayılan Soft (2026-10-25)
   let themeShown = savedTheme();   // ekranda uygulanan (kaydedilmemiş olabilir)
   function applyTheme(t) {
     themeShown = t === "soft" ? "soft" : "classic";
