@@ -1070,3 +1070,10 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
   .top-nav .nav-btn { flex: 1 1 0; min-width: 0; padding-left: 0; padding-right: 0; justify-content: center; }
   .top-nav .nav-btn svg.i { flex: none; }
 }
+
+/* Stok ekle: etiketten oku */
+.sc-label-row { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem .9rem; }
+.sc-label-row .field-hint { flex: 1 1 16rem; margin: 0; }
+.sc-label-row #sc-label-result { flex: 1 1 100%; }
+.sc-label-row .alert { margin-top: .2rem; }
+.sc-label-sug { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .35rem; }

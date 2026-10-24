@@ -129,6 +129,7 @@ public sealed class CompanyRuntime : IDisposable
         s.AddSingleton(_ => _root.GetRequiredService<WebUserStore>());
         s.AddSingleton(_ => _root.GetRequiredService<AiOptions>());
         s.AddTransient(_ => _root.GetRequiredService<AiInvoiceParser>());
+        s.AddTransient(_ => _root.GetRequiredService<AiLabelReader>());
         s.AddSingleton(_ => _root.GetRequiredService<TcmbRates>());
         s.AddSingleton(_ => _root.GetRequiredService<IsbankRates>());
         s.AddSingleton(_ => _root.GetRequiredService<WebOptions>());

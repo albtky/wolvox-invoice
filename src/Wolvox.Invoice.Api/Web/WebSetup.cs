@@ -34,6 +34,7 @@ public static class WebSetup
         var ai = AiOptions.FromEnv(env);
         s.AddSingleton(ai);
         s.AddHttpClient<AiInvoiceParser>(c => c.Timeout = ai.Timeout + TimeSpan.FromSeconds(5));
+        s.AddHttpClient<AiLabelReader>(c => c.Timeout = ai.Timeout + TimeSpan.FromSeconds(5));   // etiket fotoğrafı okuma (görüntü destekli model)
         s.AddScoped<WebInvoiceService>();
         s.AddScoped<IncomingPurchaseService>();
         s.AddScoped<RecurringService>();   // periyodik faturalar (plan + hatırlatma; WOLVOX'a yazmaz)
@@ -298,6 +299,10 @@ public static class WebSetup
 
         auth.MapGet("/stocks", async (string? q, WebInvoiceService svc, CancellationToken ct) =>
             Results.Json(await svc.SearchStocksAsync(q, ct)));
+
+        // Stok ekle → "Etiketten oku": etiket fotoğrafından ürün adı / barkod önerisi (yapay zekâ; WOLVOX'a yazmaz, yalnızca formu doldurur)
+        auth.MapPost("/cards/stocks/label", async (LabelRequest r, HttpContext ctx, AiLabelReader reader, WebUserStore users, CancellationToken ct) =>
+            await AiLabelReader.HandleAsync(r, reader, users, ctx.User.Identity!.Name!, Ip(ctx), ct)).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
 
         auth.MapGet("/prices/lookup", async (string? code, PriceLookupService svc, CancellationToken ct) =>
             Results.Json(await svc.LookupAsync(code, ct)));

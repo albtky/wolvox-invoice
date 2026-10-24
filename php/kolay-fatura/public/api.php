@@ -29,6 +29,7 @@ use KolayFatura\Mailer;
 use KolayFatura\WhatsApp;
 
 const MAX_BODY_BYTES = 256 * 1024;
+const MAX_IMAGE_BODY_BYTES = 5 * 1024 * 1024;   // etiket / stok resmi (base64 JPEG) taşıyan istekler
 
 $config = kf_config();
 Http::securityHeaders($config, true);
@@ -45,10 +46,10 @@ if (!in_array($method, ['GET', 'POST'], true)) {
 }
 
 /** JSON gövde: boyut sınırı + geçerli nesne. @return array{0: array<string, mixed>, 1: string} */
-function body(): array
+function body(int $max = MAX_BODY_BYTES): array
 {
-    $raw = (string)file_get_contents('php://input', false, null, 0, MAX_BODY_BYTES + 1);
-    if (strlen($raw) > MAX_BODY_BYTES) {
+    $raw = (string)file_get_contents('php://input', false, null, 0, $max + 1);
+    if (strlen($raw) > $max) {
         Http::error('VALIDATION_ERROR', 'İstek çok büyük.', 413);
     }
     $data = json_decode($raw, true);
@@ -512,13 +513,20 @@ switch ("$method $route") {
 
     case 'POST /cards/customers/preview':
     case 'POST /cards/stocks/preview':
-        [, $raw] = body();
+        [, $raw] = body(MAX_IMAGE_BODY_BYTES);   // stok kartı resim (base64) taşıyabilir; .NET tarafı 3 MB'ı doğrular
+        forward($gateway, 'POST', $route, $username, $ip, null, $raw);
+
+    case 'POST /cards/stocks/label':
+        // Etiket fotoğrafı (base64 JSON, en fazla ~4 MB): yapay zekâ ile ürün adı/barkod önerisi; WOLVOX'a yazmaz
+        limit('ai:' . strtolower($username), 20, 60);
+        limit('label:' . strtolower($username), 60, 3600);
+        [, $raw] = body(MAX_IMAGE_BODY_BYTES);
         forward($gateway, 'POST', $route, $username, $ip, null, $raw);
 
     case 'POST /cards/customers':
     case 'POST /cards/stocks':
         limit('card:' . strtolower($username), 30, 3600);   // kart açma: kullanıcı başına saatte 30
-        [, $raw] = body();
+        [, $raw] = body(MAX_IMAGE_BODY_BYTES);
         forward($gateway, 'POST', $route, $username, $ip, null, $raw);
 
     default:

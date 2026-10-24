@@ -1747,6 +1747,84 @@
     updateSave(kind);
   }
 
+
+  // ---- Stok ekle → "Etiketten oku": etiket fotoğrafından ürün adı + barkod (barkod önce tarayıcıda çözülür, ad yapay zekâ ile okunur). WOLVOX'a yazmaz, yalnızca formu doldurur ----
+  async function scDetectBarcode(canvas) {
+    try {
+      const view = Object.assign(canvas, { videoWidth: canvas.width, videoHeight: canvas.height });   // makeZxingDetector video biçimini bekler
+      if ("BarcodeDetector" in window) {
+        const supported = await window.BarcodeDetector.getSupportedFormats();
+        const want = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "itf"].filter((f) => supported.includes(f));
+        const found = await new window.BarcodeDetector(want.length ? { formats: want } : undefined).detect(canvas);
+        if (found && found[0] && found[0].rawValue) return found[0].rawValue;
+      }
+      await loadZxing();
+      const found = await makeZxingDetector().detect(view);
+      return found && found[0] && found[0].rawValue ? found[0].rawValue : null;
+    } catch { return null; }
+  }
+
+  function scFileToCanvas(file, maxSide) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("Fotoğraf okunamadı."));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error("Fotoğraf açılamadı (desteklenmeyen biçim olabilir)."));
+        img.onload = () => {
+          const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+          const c = document.createElement("canvas");
+          c.width = Math.max(1, Math.round(img.naturalWidth * scale)); c.height = Math.max(1, Math.round(img.naturalHeight * scale));
+          const g = c.getContext("2d");
+          g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+          g.drawImage(img, 0, 0, c.width, c.height);
+          resolve(c);
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function scApplyField(id, value, label, box) {
+    const input = $(id);
+    const set = () => { input.value = value; input.dispatchEvent(new Event("input", { bubbles: true })); input.dispatchEvent(new Event("change", { bubbles: true })); };
+    if (!input.value.trim()) { set(); box.append(el("div", { class: "muted small-note", text: label + " forma yazıldı: " + value })); return; }
+    if (input.value.trim() === value) return;
+    box.append(el("div", { class: "sc-label-sug" }, el("span", { text: label + " önerisi: " + value }),
+      el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Bununla değiştir", onclick: (e) => { set(); e.currentTarget.closest(".sc-label-sug").remove(); } })));
+  }
+
+  async function scReadLabel(file) {
+    const box = clear($("sc-label-result")), btn = $("sc-label-btn");
+    if (!file) return;
+    if (!/^image\//.test(file.type)) { alerts(box, ["Lütfen bir fotoğraf seçin."], "alert-error"); return; }
+    btn.disabled = true;
+    box.append(el("div", { class: "row muted" }, el("span", { class: "spinner" }), "Etiket okunuyor…"));
+    try {
+      const canvas = await scFileToCanvas(file, 1280);
+      const local = await scDetectBarcode(canvas);   // barkod çizgilerinden çözülen değer yapay zekâ metninden daha güvenilir
+      const url = canvas.toDataURL("image/jpeg", 0.82);
+      let r;
+      try { r = await api("/cards/stocks/label", { method: "POST", body: { image_base64: url.slice(url.indexOf(",") + 1) } }); }
+      catch (e) { clear(box); alerts(box, [e.message], "alert-error"); if (local) scApplyField("sc-barcode", local, "Barkod", box); return; }
+      clear(box);
+      if (r.error_code) {
+        alerts(box, r.errors, "alert-error");
+        if (local) scApplyField("sc-barcode", local, "Barkod", box);   // yapay zekâ olmasa da çözülen barkod kullanılır
+        return;
+      }
+      const barcode = local || r.barcode || null;
+      if (!r.product_name && !barcode) { alerts(box, ["Etiketten okunabilen bir bilgi bulunamadı. Daha net ve yakından çekmeyi deneyin."], "alert-warn"); return; }
+      if (r.product_name) scApplyField("sc-name", r.product_name, "Ürün adı", box);
+      if (barcode) scApplyField("sc-barcode", barcode, "Barkod" + (local ? " (barkod çizgilerinden)" : " (etiket yazısından)"), box);
+      if (r.brand || r.model) box.append(el("div", { class: "muted small-note", text: [r.brand, r.model].filter(Boolean).join(" · ") }));
+      box.append(el("div", { class: "muted small-note", text: "Yapay zekâ okuması hata yapabilir: ad ve barkodu kontrol edin." }));
+    } catch (e) { clear(box); alerts(box, [e.message || "Etiket okunamadı."], "alert-error"); }
+    finally { btn.disabled = false; $("sc-label-file").value = ""; }
+  }
+  $("sc-label-btn").addEventListener("click", () => $("sc-label-file").click());
+  $("sc-label-file").addEventListener("change", (e) => scReadLabel(e.target.files && e.target.files[0]));
   // ---- stok fiyatı TL ↔ $ (TCMB döviz satış; kullanıcı kararı 2026-10-06) ----
   const scConv = { rate: null, info: null, last: null };   // last: {tl, usd} son çevirme (kur değişince yeniden hesaplanır)
 
@@ -1977,7 +2055,7 @@
     form.reset();
     form.hidden = false;
     if (kind === "cc") segSet("cc-einv", "");
-    else { segSet("sc-cur", "USD"); segSet("sc-vatmode", "excl"); scConv.last = null; scClearImage(); $("sc-image-hint").textContent = SC_IMAGE_HINT; renderCardMode(); }
+    else { segSet("sc-cur", "USD"); segSet("sc-vatmode", "excl"); scConv.last = null; scClearImage(); $("sc-image-hint").textContent = SC_IMAGE_HINT; clear($("sc-label-result")); renderCardMode(); }
     Object.assign(cardState[kind], { key: null, ok: false, busy: false });
     clear($(kind + "-check")); clear($(kind + "-result"));
     updateSave(kind);

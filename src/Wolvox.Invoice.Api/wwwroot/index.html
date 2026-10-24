@@ -733,6 +733,12 @@
         <div><h2>Ürün bilgileri</h2><p>Satış fiyatı WOLVOX'ta "Satış fiyatı 1" olarak, KDV hariç kaydedilir.</p></div>
       </div>
       <div class="form-grid">
+        <div class="span-all field-block sc-label-row">
+          <input id="sc-label-file" type="file" accept="image/*" hidden>
+          <button id="sc-label-btn" class="btn btn-soft" type="button"><svg class="i"><use href="#i-barcode"/></svg><span>Etiketten oku</span></button>
+          <span class="field-hint" id="sc-label-hint">Ürün etiketinin fotoğrafını çekin ya da seçin: ürün adı ve barkod forma yazılır. Okunanı kontrol edip düzeltin.</span>
+          <div id="sc-label-result"></div>
+        </div>
         <label class="span2"><span class="lbl">Ürün adı <span class="req" aria-hidden="true">*</span></span>
           <input id="sc-name" maxlength="250" required>
         </label>
