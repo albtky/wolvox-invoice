@@ -128,18 +128,29 @@ public sealed class WebCardService(
     {
         var (card, errors) = CardValidator.Stock(r, options.AllowedVatRates);
         if (card is null) return Fail("VALIDATION_ERROR", errors);
+        // Resim: WOLVOX yalnızca dosya yolunu tutar (STOK.RESIM_YOLU); dosya sunucudaki resim klasörüne kaydedilir (.env WOLVOX_STOCK_IMAGE_DIR; yazım gerçekleşirken)
+        string? imagePath = null;
+        if (card.ImageBytes is not null)
+        {
+            var dir = env.GetValueOrDefault("WOLVOX_STOCK_IMAGE_DIR")?.Trim();
+            if (string.IsNullOrEmpty(dir))
+                return Fail("IMAGE_DIR_MISSING", new() { "Resim klasörü tanımlı değil (sunucu .env WOLVOX_STOCK_IMAGE_DIR). Kartı resimsiz kaydedebilirsiniz." });
+            imagePath = Path.Combine(dir, $"stok-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..6]}.{card.ImageExtension}");
+            if (imagePath.Length > 150) return Fail("IMAGE_PATH_TOO_LONG", new() { $"Resim yolu WOLVOX alanına sığmıyor (en fazla 150 karakter): {imagePath.Length}. Daha kısa bir resim klasörü tanımlayın." });
+        }
         if (write) await _writeLock.WaitAsync(ct);
         try
         {
             if (write) directory.Invalidate();
-            var built = await cards.PlanStockAsync(card, StockCounter, DateTime.Now, WriteUser, ct);
+            var built = await cards.PlanStockAsync(card, StockCounter, DateTime.Now, WriteUser, ct, imagePath);
             var warnings = built.Warnings;
             var sameName = (await directory.SearchStocksAsync(card.Name, 20, ct))
                 .Where(h => !h.Suggested && TurkishSearch.Normalize(h.Entry.Name) == TurkishSearch.Normalize(card.Name)).Select(h => h.Entry.Code).ToList();
             var summary = new
             {
                 card.Name, card.Barcode, card.VatRate, PriceExclVat = card.PriceExclVat, card.PriceCurrency,
-                Unit = (await cards.ReadSettingsAsync(ct)).Unit,
+                Unit = (await cards.ReadSettingsAsync(ct)).Unit, card.WebVisible,
+                Image = imagePath is null ? null : new { Path = imagePath, Bytes = card.ImageBytes!.Length },
             };
             if (built.Errors.Count > 0)
             {
@@ -154,13 +165,13 @@ public sealed class WebCardService(
                 warnings.Add(msg + ".");
             }
             if (!write) return new CardResult(null, new(), warnings, built.NextCode, DryRun: !WriteEnabled, Card: summary);
-            return await WriteAsync(built, "card_stock", user!, ip, warnings, null, null, summary, ct);
+            return await WriteAsync(built, "card_stock", user!, ip, warnings, null, null, summary, ct, card.ImageBytes, imagePath);
         }
         finally { if (write) _writeLock.Release(); }
     }
 
     private async Task<CardResult> WriteAsync(CardPlan built, string action, string user, string? ip, List<string> warnings,
-        string? eInvoice, bool? gibListed, object summary, CancellationToken ct)
+        string? eInvoice, bool? gibListed, object summary, CancellationToken ct, byte[]? imageBytes = null, string? imagePath = null)
     {
         if (options.DryRun || !options.AllowDirectDbWrite)
         {
@@ -181,10 +192,26 @@ public sealed class WebCardService(
             return Fail("WRITE_DENIED", new() { ex.Message }, warnings);
         }
 
+        // Resim dosyası kartın RESIM_YOLU'ndan önce yazılır (kart yazımı başarısız olursa silinir)
+        if (imageBytes is not null && imagePath is not null)
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(imagePath)!);
+                await File.WriteAllBytesAsync(imagePath, imageBytes, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                log.LogError(ex, "Stok resmi kaydedilemedi: {Path}", imagePath);
+                users.Audit(user, action, "IMAGE_WRITE_FAILED", ip: ip, detail: ex.GetType().Name);
+                return Fail("IMAGE_WRITE_FAILED", new() { "Resim klasörüne yazılamadı (kart eklenmedi): " + ex.Message.Split('\n')[0] }, warnings);
+            }
+        }
         CardWriteOutcome outcome;
         try { outcome = await cards.WriteAsync(built, profile, ct); }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            if (imagePath is not null) { try { File.Delete(imagePath); } catch { /* yetim resim kalabilir */ } }
             log.LogError(ex, "Kart yazılamadı ({Action})", action);
             users.Audit(user, action, "WOLVOX_ERROR", ip: ip, detail: ex.GetType().Name);
             return Fail("WOLVOX_ERROR", new() { "Kart WOLVOX'a yazılamadı (işlem geri alındı): " + ex.Message.Split('\n')[0] }, warnings);

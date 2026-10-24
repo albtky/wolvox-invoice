@@ -41,6 +41,12 @@ public sealed class StockCardRequest
 
     /// <summary>Aynı adda stok varken yine de eklensin (kullanıcı önizlemede gördü).</summary>
     public bool AllowDuplicateName { get; set; }
+
+    /// <summary>WOLVOX "Web'de görünsün" kutusu (STOK.WEBDE_GORUNSUN = 1).</summary>
+    public bool WebVisible { get; set; }
+
+    /// <summary>İsteğe bağlı kart resmi (base64; JPEG ya da PNG). Sunucudaki resim klasörüne kaydedilir, yolu STOK.RESIM_YOLU'na yazılır.</summary>
+    public string? ImageBase64 { get; set; }
 }
 
 /// <summary>Doğrulanmış ve WOLVOX biçimine getirilmiş cari kartı.</summary>
@@ -49,7 +55,8 @@ public sealed record NormalizedCustomerCard(
     string TaxOffice, string Address, string City, string District, string? Phone, string? Email, int? EInvoiceUsage);
 
 /// <summary>Doğrulanmış stok kartı. Fiyat KDV hariç, para biriminde (TL 4, $ 3 hane — WOLVOX fiyat hassasiyeti).</summary>
-public sealed record NormalizedStockCard(string Name, string? Barcode, decimal? PriceExclVat, string PriceCurrency, decimal VatRate);
+public sealed record NormalizedStockCard(string Name, string? Barcode, decimal? PriceExclVat, string PriceCurrency, decimal VatRate,
+    bool WebVisible = false, byte[]? ImageBytes = null, string? ImageExtension = null);
 
 /// <summary>
 /// Kart formlarının doğrulaması ve WOLVOX biçimi (referans kartlar: CARI 7195/7196/7197, STOK 12006/12007/11841):
@@ -163,6 +170,27 @@ public static partial class CardValidator
     /// <summary>TL fiyat 4 hane, dolar fiyat 3 hane (AYAR.STOK_FIYAT_HASSASIYETI; web fatura ekranıyla aynı).</summary>
     public static int PricePrecision(string currency) => currency == "USD" ? 3 : 4;
 
+    public const int ImageMaxBytes = 3 * 1024 * 1024;
+
+    /// <summary>Resim: base64 çözülür, boyut ≤ 3 MB, içerik JPEG ya da PNG imzasıyla doğrulanır (uzantı içerikten, istemci adından değil).</summary>
+    public static (byte[]? Bytes, string? Extension, string? Error) DecodeImage(string base64)
+    {
+        var s = base64.Trim();
+        if (s.StartsWith("data:", StringComparison.OrdinalIgnoreCase))   // "data:image/jpeg;base64,...." biçimi de kabul edilir
+        {
+            var comma = s.IndexOf(',', StringComparison.Ordinal);
+            if (comma > 0) s = s[(comma + 1)..];
+        }
+        byte[] bytes;
+        try { bytes = Convert.FromBase64String(s); }
+        catch (FormatException) { return (null, null, "Resim okunamadı (geçersiz veri)."); }
+        if (bytes.Length == 0) return (null, null, "Resim boş.");
+        if (bytes.Length > ImageMaxBytes) return (null, null, "Resim en fazla 3 MB olabilir.");
+        if (bytes.Length > 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) return (bytes, "jpg", null);
+        if (bytes.Length > 8 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47) return (bytes, "png", null);
+        return (null, null, "Resim JPEG ya da PNG olmalı.");
+    }
+
     public static (NormalizedStockCard? Card, List<string> Errors) Stock(StockCardRequest r, IReadOnlySet<decimal> allowedVatRates)
     {
         var errors = new List<string>();
@@ -188,7 +216,13 @@ public static partial class CardValidator
                 price = r.PriceIncludesVat ? Math.Round(p / (1 + r.VatRate / 100m), precision, MidpointRounding.AwayFromZero) : p;
             }
         }
+        var (image, ext) = (default(byte[]), default(string));
+        if (!string.IsNullOrWhiteSpace(r.ImageBase64))
+        {
+            (image, ext, var imageError) = DecodeImage(r.ImageBase64);
+            if (imageError is not null) errors.Add(imageError);
+        }
         if (errors.Count > 0) return (null, errors);
-        return (new NormalizedStockCard(name, barcode.Length == 0 ? null : barcode, price, r.PriceCurrency, r.VatRate), errors);
+        return (new NormalizedStockCard(name, barcode.Length == 0 ? null : barcode, price, r.PriceCurrency, r.VatRate, r.WebVisible, image, ext), errors);
     }
 }

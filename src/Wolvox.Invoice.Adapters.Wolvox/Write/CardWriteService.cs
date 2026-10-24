@@ -129,7 +129,7 @@ public sealed class CardWriteService(WolvoxReadOnlyDb db)
     }
 
     /// <summary>Stok kartı planı. Barkod başka stokta varsa durur; aynı ad kontrolünü çağıran yapar (önbellekli ad araması).</summary>
-    public async Task<CardPlan> PlanStockAsync(NormalizedStockCard card, long counterId, DateTime now, string user, CancellationToken ct = default)
+    public async Task<CardPlan> PlanStockAsync(NormalizedStockCard card, long counterId, DateTime now, string user, CancellationToken ct = default, string? imagePath = null)
     {
         var errors = new List<string>();
         var counter = await ReadCounterAsync(counterId, "ST", ct);
@@ -137,7 +137,7 @@ public sealed class CardWriteService(WolvoxReadOnlyDb db)
         if (card.Barcode is { } b)
             foreach (var code in await FindStocksByBarcodeAsync(b, ct))
                 errors.Add($"Bu barkod başka stokta kayıtlı: {code}");
-        var plan = CardPlanBuilder.Stock(new CardPlanBuilder.StockInput(card, settings, counter, now, user));
+        var plan = CardPlanBuilder.Stock(new CardPlanBuilder.StockInput(card, settings, counter, now, user, imagePath));
         return new CardPlan(plan, counter, await NextCodeAsync(counter, ct), errors, new List<string>());
     }
 

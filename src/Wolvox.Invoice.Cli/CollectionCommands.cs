@@ -17,6 +17,7 @@ static class CollectionCommands
         "collection-tl-scan" => await TlScan(args, db),
         "cari-hr-deleted" => await Deleted(args, db),
         "stock-price" => await StockPriceCheck(args, db),
+        "stock-web-scan" => await StockWebScan(db),
         "collection-capture-defaults" => await CaptureDefaults(args, db),
         "collection-plan" => await PlanCompare(args, db),
         _ => 2,
@@ -75,6 +76,36 @@ static class CollectionCommands
         foreach (var r in problems) Console.WriteLine($"  FARK {r.Verdict} {r.Table}.{r.Column} (plan {r.Plan ?? "∅"} / WOLVOX {r.Golden ?? "∅"})");
         if (problems.Count == 0) Console.WriteLine("  Fark yok: plan referans kayıtla birebir.");
         return problems.Count == 0 ? 0 : 3;
+    }
+
+    /// <summary>STOK.WEBDE_GORUNSUN / RESIM_YOLU kullanımı ve örnek yollar (resim/web alanı keşfi). Salt okunur.</summary>
+    private static async Task<int> StockWebScan(WolvoxReadOnlyDb db)
+    {
+        var rows = await db.QueryAsync("""
+            SELECT COALESCE(WEBDE_GORUNSUN, 0), CASE WHEN RESIM_YOLU IS NOT NULL AND TRIM(RESIM_YOLU) <> '' THEN 'resimli' ELSE '-' END, COUNT(*)
+            FROM STOK GROUP BY 1, 2 ORDER BY 3 DESC
+            """, null, async r =>
+        {
+            var list = new List<string>();
+            while (await r.ReadAsync()) list.Add($"WEBDE_GORUNSUN={WolvoxReadOnlyDb.GetInt(r, 0)} · {WolvoxReadOnlyDb.GetString(r, 1)} → {r.GetInt64(2)} stok");
+            return list;
+        });
+        foreach (var l in rows) Console.WriteLine("  " + l);
+        var samples = await db.QueryAsync("SELECT FIRST 8 STOKKODU, WEBDE_GORUNSUN, RESIM_YOLU FROM STOK WHERE RESIM_YOLU IS NOT NULL AND TRIM(RESIM_YOLU) <> '' ORDER BY BLKODU DESC", null, async r =>
+        {
+            var list = new List<string>();
+            while (await r.ReadAsync()) list.Add($"{WolvoxReadOnlyDb.GetString(r, 0)} web={WolvoxReadOnlyDb.GetInt(r, 1)} yol={WolvoxReadOnlyDb.GetString(r, 2)}");
+            return list;
+        });
+        foreach (var l in samples) Console.WriteLine("  örnek: " + l);
+        var webs = await db.QueryAsync("SELECT FIRST 4 BLKODU, STOKKODU FROM STOK WHERE WEBDE_GORUNSUN = 1 ORDER BY BLKODU DESC", null, async r =>
+        {
+            var list = new List<string>();
+            while (await r.ReadAsync()) list.Add($"BLKODU {r.GetInt64(0)} {WolvoxReadOnlyDb.GetString(r, 1)}");
+            return list;
+        });
+        foreach (var l in webs) Console.WriteLine("  web görünür: " + l);
+        return 0;
     }
 
     /// <summary>Son satış faturası satırı olan stoklarda kart fiyatı 1 ↔ satırdaki KDV hariç birim fiyat (FIYATI'nın KDV hariç olduğunun kanıtı). Salt okunur.</summary>

@@ -1058,3 +1058,8 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
 .pr-hist { flex-wrap: wrap; height: auto; white-space: normal; padding-top: .55rem; padding-bottom: .55rem; }
 .pr-hist > span, .pr-hist > strong { min-width: 0; overflow-wrap: anywhere; }
 .pr-hist > span { flex: 1 1 12rem; }
+
+/* Stok ekle: resim seçimi */
+.sc-img-row { display: flex; align-items: center; gap: .8rem; flex-wrap: wrap; }
+.sc-img-row input[type=file] { flex: 1 1 14rem; min-width: 0; }
+.sc-thumb { width: 72px; height: 72px; object-fit: cover; border-radius: 12px; border: 1px solid var(--border-strong); background: var(--surface-2); }

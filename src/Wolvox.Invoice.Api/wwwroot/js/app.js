@@ -1663,7 +1663,47 @@
       name: $("sc-name").value.trim(), barcode: $("sc-barcode").value.trim() || null, vat_rate: Number($("sc-vat").value),
       price: raw === "" ? null : parseTr(raw), price_currency: segValue("sc-cur"), price_includes_vat: segValue("sc-vatmode") === "incl",
       allow_duplicate_name: !!($("sc-dup") && $("sc-dup").checked),
+      web_visible: $("sc-web").checked, image_base64: scImage.b64,
     };
+  }
+
+  // ---- stok resmi: seçilen dosya tarayıcıda küçültülür (en çok 1200 px, JPEG) ve base64 olarak gönderilir; sunucu resim klasörüne kaydedip yolunu WOLVOX'a yazar ----
+  const scImage = { b64: null };
+  const SC_IMAGE_HINT = $("sc-image-hint").textContent;
+  function scClearImage() {
+    scImage.b64 = null;
+    $("sc-image").value = "";
+    $("sc-image-thumb").hidden = true; $("sc-image-thumb").removeAttribute("src");
+    $("sc-image-clear").hidden = true;
+    $("sc-image-hint").classList.remove("ct-neg");
+  }
+  function scLoadImage(file) {
+    const hint = $("sc-image-hint");
+    hint.classList.remove("ct-neg");
+    if (!file) { scClearImage(); cardChanged("sc"); return; }
+    if (!/^image\//.test(file.type)) { scClearImage(); hint.textContent = "Lütfen bir resim dosyası seçin."; hint.classList.add("ct-neg"); return; }
+    const fail = (msg) => { scClearImage(); hint.textContent = msg; hint.classList.add("ct-neg"); cardChanged("sc"); };
+    const reader = new FileReader();
+    reader.onerror = () => fail("Resim okunamadı.");
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => fail("Resim açılamadı (desteklenmeyen biçim olabilir).");
+      img.onload = () => {
+        const scale = Math.min(1, 1200 / Math.max(img.naturalWidth, img.naturalHeight));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(img.naturalWidth * scale)); canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+        const g = canvas.getContext("2d");
+        g.fillStyle = "#fff"; g.fillRect(0, 0, canvas.width, canvas.height);   // saydam PNG beyaz zemine
+        g.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const url = canvas.toDataURL("image/jpeg", 0.88);
+        scImage.b64 = url.slice(url.indexOf(",") + 1);
+        $("sc-image-thumb").src = url; $("sc-image-thumb").hidden = false; $("sc-image-clear").hidden = false;
+        hint.textContent = "Resim hazır (" + canvas.width + "×" + canvas.height + ", " + Math.round(scImage.b64.length * 0.75 / 1024) + " KB).";
+        cardChanged("sc");
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
   }
 
   const cardBody = (kind) => kind === "cc" ? customerCardBody() : stockCardBody();
@@ -1810,6 +1850,8 @@
       rows.push(["Satış fiyatı 1", c.price_excl_vat === null || c.price_excl_vat === undefined ? "Yazılmaz"
         : num.format(c.price_excl_vat) + curSign(c.price_currency) + " (KDV hariç)"]);
       if (c.barcode) rows.push(["Barkod", c.barcode]);
+      if (c.web_visible) rows.push(["Web", "Web'de görünür (WOLVOX kutusu işaretli)"]);
+      if (c.image) rows.push(["Resim", c.image.path + " (" + Math.round(c.image.bytes / 1024) + " KB)"]);
     }
     return el("dl", { class: "card-summary" }, rows.flatMap(([k, v]) => [el("dt", { text: k }), el("dd", { text: v })]));
   }
@@ -1935,7 +1977,7 @@
     form.reset();
     form.hidden = false;
     if (kind === "cc") segSet("cc-einv", "");
-    else { segSet("sc-cur", "USD"); segSet("sc-vatmode", "excl"); scConv.last = null; renderCardMode(); }
+    else { segSet("sc-cur", "USD"); segSet("sc-vatmode", "excl"); scConv.last = null; scClearImage(); $("sc-image-hint").textContent = SC_IMAGE_HINT; renderCardMode(); }
     Object.assign(cardState[kind], { key: null, ok: false, busy: false });
     clear($(kind + "-check")); clear($(kind + "-result"));
     updateSave(kind);
@@ -3626,6 +3668,8 @@
     $("pdf-frame").removeAttribute("src");
     if (pdfUrl) { URL.revokeObjectURL(pdfUrl); pdfUrl = null; }
   });
+  $("sc-image").addEventListener("change", (e) => scLoadImage(e.target.files && e.target.files[0]));
+  $("sc-image-clear").addEventListener("click", () => { scClearImage(); $("sc-image-hint").textContent = SC_IMAGE_HINT; cardChanged("sc"); });
   for (const kind of ["cc", "sc"]) {
     $(kind + "-form").addEventListener("input", () => cardChanged(kind));
     $(kind + "-form").addEventListener("change", () => cardChanged(kind));

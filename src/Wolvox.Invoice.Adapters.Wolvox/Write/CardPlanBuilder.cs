@@ -44,7 +44,7 @@ public static class CardPlanBuilder
     public sealed record CustomerInput(NormalizedCustomerCard Card, int EInvoiceUsage, CardSettings Settings, InvoiceCounter Counter,
         DateTime Now, string User);
 
-    public sealed record StockInput(NormalizedStockCard Card, CardSettings Settings, InvoiceCounter Counter, DateTime Now, string User);
+    public sealed record StockInput(NormalizedStockCard Card, CardSettings Settings, InvoiceCounter Counter, DateTime Now, string User, string? ImagePath = null);
 
     public static WritePlan Customer(CustomerInput input)
     {
@@ -90,7 +90,7 @@ public static class CardPlanBuilder
 
     public static WritePlan Stock(StockInput input)
     {
-        var (s, settings, counter, now, user) = input;
+        var (s, settings, counter, now, user, imagePath) = input;
         var plan = new WritePlan();
         var id = plan.Generator("STOK_GEN", StockAlias);
         var no = plan.Generator(counter.GeneratorName, CounterAlias);
@@ -125,6 +125,9 @@ public static class CardPlanBuilder
             .Set("BARKOD_TIPI", settings.BarcodeType);
         // Şirket ayarı: sıfırda yazılmaz (001 davranışı değişmez; yazım profili 0 doldurur)
         if (settings.BalanceWarning != 0) plan.RowsOf("STOK").Single().Set("BAKIYE_UYARI", settings.BalanceWarning);
+        // İsteğe bağlı: WOLVOX "Web'de görünsün" kutusu ve resim yolu (STOK.RESIM_YOLU VARCHAR(150): WOLVOX yalnızca dosya yolunu tutar)
+        if (s.WebVisible) plan.RowsOf("STOK").Single().Set("WEBDE_GORUNSUN", 1);
+        if (!string.IsNullOrEmpty(imagePath)) plan.RowsOf("STOK").Single().Set("RESIM_YOLU", imagePath);
 
         if (s.PriceExclVat is { } price)
         {

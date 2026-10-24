@@ -75,6 +75,7 @@ try
         case "collection-tl-scan":
         case "cari-hr-deleted":
         case "stock-price":
+        case "stock-web-scan":
         case "collection-capture-defaults":
         case "collection-plan":
             return await CollectionCommands.RunAsync(args, db);
@@ -1018,6 +1019,7 @@ static async Task<int> CardGoldenRequest(string kind, long id, WolvoxReadOnlyDb 
             VatRate = Convert.ToDecimal(s["KDV_ORANI"] ?? 0m),
             Price = sale is null ? null : Math.Round(Convert.ToDecimal(sale["FIYATI"] ?? 0d), 4),
             PriceCurrency = (sale?["HESAP"] as string)?.Trim() == "$" ? "USD" : "TRY",
+            WebVisible = Convert.ToInt32(s.GetValueOrDefault("WEBDE_GORUNSUN") ?? 0) == 1,
         };
     }
     var dir = Path.Combine(CliRoot.Dir, "docs", "diff");
