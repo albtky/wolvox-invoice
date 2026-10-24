@@ -210,3 +210,26 @@ html[data-theme="soft"] .login-card { border: 0; box-shadow: var(--shadow); }
   html[data-theme="soft"] .company-box:hover::after, html[data-theme="soft"] .company-box:focus-within::after { left: calc(100% - 26px); }
   html[data-theme="soft"] .company-box:hover .company-select, html[data-theme="soft"] .company-box:focus-within .company-select { width: 100%; }
 }
+
+/* Yan menü kaydırma gerektirmesin: ekran yüksekliğine göre sıkılaşır (ortalama 9 menü + logo + kullanıcı alanı) */
+@media (min-width: 1081px) and (max-height: 900px) {
+  html[data-theme="soft"] .topbar-inner { padding: .8rem .75rem; gap: .35rem; }
+  html[data-theme="soft"] .brand-logo { padding-bottom: .6rem; margin-bottom: .35rem; }
+  html[data-theme="soft"] .brand-logo img { height: 32px; }
+  html[data-theme="soft"] .top-nav { gap: .15rem; }
+  html[data-theme="soft"] .nav-btn, html[data-theme="soft"] body.multi-company .nav-btn:not(.active) { padding: .32rem .5rem; gap: .7rem; font-size: .9rem; }
+  html[data-theme="soft"] .nav-btn svg.i { width: 30px; height: 30px; padding: 7px; border-radius: 10px; }
+  html[data-theme="soft"] .user-menu { gap: .4rem; padding-top: .55rem; margin-top: .2rem; }
+}
+@media (min-width: 1081px) and (max-height: 740px) {
+  html[data-theme="soft"] .topbar { padding-top: .6rem; padding-bottom: .6rem; }
+  html[data-theme="soft"] .topbar-inner { padding: .55rem .65rem; gap: .2rem; }
+  html[data-theme="soft"] .brand-logo { padding-bottom: .4rem; margin-bottom: .2rem; }
+  html[data-theme="soft"] .brand-logo img { height: 28px; }
+  html[data-theme="soft"] .top-nav { gap: .05rem; }
+  html[data-theme="soft"] .nav-btn, html[data-theme="soft"] body.multi-company .nav-btn:not(.active) { padding: .2rem .45rem; gap: .6rem; font-size: .86rem; }
+  html[data-theme="soft"] .nav-btn svg.i { width: 26px; height: 26px; padding: 6px; border-radius: 9px; }
+  html[data-theme="soft"] .user-menu { gap: .3rem; padding-top: .4rem; margin-top: .1rem; }
+  html[data-theme="soft"] .user-menu .btn { min-height: 34px; padding-top: .2rem; padding-bottom: .2rem; }
+  html[data-theme="soft"] .user-link { padding: .15rem; }
+}
