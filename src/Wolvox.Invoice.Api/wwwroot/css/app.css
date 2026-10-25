@@ -1122,3 +1122,8 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
 .mp-error { font-size: .85rem; }
 .mp-error summary { cursor: pointer; color: var(--muted); }
 .mp-error small { display: block; white-space: normal; margin-top: .2rem; }
+.mp-fold { border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-2); }
+.mp-sum { display: flex; align-items: center; gap: .6rem; padding: .55rem .8rem; cursor: pointer; }
+.mp-sum .mp-status { margin-left: .2rem; }
+.mp-fold > .mp-row, .mp-list .mp-fold > .mp-row.mp-row-manual { border: 0; background: transparent; padding-top: .1rem; }
+.mp-sum .mp-ico { width: 30px; height: 30px; border-radius: 9px; font-size: .85rem; }

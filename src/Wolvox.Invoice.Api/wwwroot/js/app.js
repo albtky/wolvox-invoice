@@ -1906,10 +1906,16 @@
         try { paste.value = await navigator.clipboard.readText(); paste.dispatchEvent(new Event("input", { bubbles: true })); if (paste.value.trim()) read.click(); }
         catch { paste.focus(); clear(found).append(el("small", { class: "muted", text: "Pano okunamadı; metni kutuya elle yapıştırın (Ctrl+V)." })); }
       } }, el("span", { text: "Panodan yapıştır" }));
-      return { s, auto, row: el("div", { class: "mp-row mp-row-manual" },
-        el("span", { class: "mp-ico mp-" + s.key, "aria-hidden": "true", text: MP_ICON[s.key] }),
-        el("div", { class: "mp-main" }, el("strong", { text: s.name }), found, paste),
-        el("div", { class: "mp-actions mp-actions-manual" }, auto, link, pbtn, read, price, use)) };
+      // Fiyatı okunamayan pazar yeri komple kapanır (başlık satırındaki okla açılır); fiyat okunanlar açık kalır
+      const status = el("small", { class: "muted mp-status" });
+      const fold = el("details", { class: "mp-fold" },
+        el("summary", { class: "mp-sum" }, el("span", { class: "mp-ico mp-" + s.key, "aria-hidden": "true", text: MP_ICON[s.key] }), el("strong", { text: s.name }), status),
+        el("div", { class: "mp-row mp-row-manual" },
+          el("div", { class: "mp-main" }, found, paste),
+          el("div", { class: "mp-actions mp-actions-manual" }, auto, link, pbtn, read, price, use)));
+      fold.open = true;
+      found._fold = { fold, status };
+      return { s, auto, row: fold };
     });
     const all = el("button", { class: "btn btn-primary btn-sm", type: "button", onclick: () => { for (const r of rows) r.auto.click(); } }, el("span", { text: "Dördünde otomatik ara" }));
     box.append(
@@ -1919,13 +1925,15 @@
       el("div", { class: "mp-list" }, rows.map((r) => r.row)));
   }
 
-  /** Erişim hatası: kapalı başlıkla (ok), tıklayınca ayrıntı. */
-  function scMarketError(title, text) {
-    return el("details", { class: "mp-error" }, el("summary", { text: title }), el("small", { class: "muted", text }));
+  /** Pazar yeri satırının açık/kapalı durumu ve başlıktaki durum yazısı; fiyatı okunamayan satır komple kapanır. */
+  function scMarketFold(found, open, text) {
+    const f = found._fold; if (!f) return;
+    f.fold.open = open; f.status.textContent = text ? "— " + text : "";
   }
 
   function scMarketItems(found, res, price) {
     const items = (res.items || []).filter((o) => o.price_try !== null && o.price_try !== undefined);
+    scMarketFold(found, items.length > 0, items.length ? items.length + " sonuç" : "fiyat bulunamadı");
     if (!items.length) found.append(el("small", { class: "muted", text: "Aranan ürünle uyumlu, fiyatı okunabilen sonuç yok. Fiyatı elle de yazabilirsiniz." }));
     for (const o of items) {
       const exact = o.exact === true && !(o.notes || []).length;
@@ -1949,11 +1957,11 @@
     found.append(el("small", { class: "muted", text: "Aranıyor…" }));
     let res;
     try { res = await api("/cards/stocks/market-search", { method: "POST", body: { name, market: site.key } }); }
-    catch (e) { clear(found).append(el("small", { class: "ct-neg", text: e.message })); btn.disabled = false; return; }
+    catch (e) { clear(found).append(el("small", { class: "ct-neg", text: e.message })); btn.disabled = false; scMarketFold(found, false, "hata"); return; }
     btn.disabled = false;
     clear(found);
     if (res.error_code) { found.append(el("small", { class: "ct-neg", text: (res.errors || []).join(" ") })); return; }
-    if (res.error) { found.append(scMarketError(site.name + " okunamadı", res.error)); return; }
+    if (res.error) { found.append(el("small", { class: "muted", text: res.error })); scMarketFold(found, false, "okunamadı"); return; }
     scMarketItems(found, res, price);
   }
 
