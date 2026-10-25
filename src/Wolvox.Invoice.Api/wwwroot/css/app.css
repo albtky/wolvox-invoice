@@ -1119,3 +1119,6 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
 .mp-rejected { font-size: .8rem; color: var(--muted); }
 .mp-rejected summary { cursor: pointer; }
 .mp-rejected small { display: block; white-space: normal; margin-top: .2rem; }
+.mp-error { font-size: .85rem; }
+.mp-error summary { cursor: pointer; color: var(--muted); }
+.mp-error small { display: block; white-space: normal; margin-top: .2rem; }

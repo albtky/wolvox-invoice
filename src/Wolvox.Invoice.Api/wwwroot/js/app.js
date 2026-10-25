@@ -1,4 +1,5 @@
-"use strict";
+const items = (res.items || []).filter((o) => o.price_try !== null && o.price_try !== undefined);
+    if (!items.length) found.append(el("small", { class: "muted", text: "Aranan ürünle uyumlu, fiyatı okunabilen sonuç yok. Fiyatı elle de yazabilirsiniz." }));"use strict";
 // Kolay Fatura: 4 adımlı sihirbaz. Tüm metinler textContent ile yazılır (HTML enjeksiyonu yok); satır içi betik/stil yok (CSP).
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -1919,9 +1920,14 @@
       el("div", { class: "mp-list" }, rows.map((r) => r.row)));
   }
 
+  /** Erişim hatası: kapalı başlıkla (ok), tıklayınca ayrıntı. */
+  function scMarketError(title, text) {
+    return el("details", { class: "mp-error" }, el("summary", { text: title }), el("small", { class: "muted", text }));
+  }
+
   function scMarketItems(found, res, price) {
-    const items = res.items || [], rejected = res.rejected || [];
-    if (!items.length) found.append(el("small", { class: "muted", text: "Aranan ürünle uyumlu sonuç yok" + (res.total ? " (" + res.total + " sonuç okundu, hepsi elendi)" : "") + ". Fiyatı elle de yazabilirsiniz." }));
+    const items = (res.items || []).filter((o) => o.price_try !== null && o.price_try !== undefined);
+    if (!items.length) found.append(el("small", { class: "muted", text: "Aranan ürünle uyumlu, fiyatı okunabilen sonuç yok. Fiyatı elle de yazabilirsiniz." }));
     for (const o of items) {
       const exact = o.exact === true && !(o.notes || []).length;
       const cart = o.cart_price_try !== null && o.cart_price_try !== undefined;
@@ -1936,10 +1942,6 @@
           hasPrice ? el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Liste fiyatını yaz", onclick: () => { price.value = String(o.price_try).replace(".", ","); price.dispatchEvent(new Event("input", { bubbles: true })); } }) : null,
           cart ? el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Sepet fiyatını yaz", onclick: () => { price.value = String(o.cart_price_try).replace(".", ","); price.dispatchEvent(new Event("input", { bubbles: true })); } }) : null)));
     }
-    if (rejected.length) {
-      found.append(el("details", { class: "mp-rejected" }, el("summary", { text: rejected.length + (res.total > rejected.length + items.length ? "+" : "") + " sonuç elendi (farklı model/özellik)" }),
-        ...rejected.map((x) => el("small", { class: "muted", text: x.title + " — " + (x.reasons || []).join(" ") }))));
-    }
   }
 
   async function scMarketAuto(site, name, btn, found, price) {
@@ -1952,7 +1954,7 @@
     btn.disabled = false;
     clear(found);
     if (res.error_code) { found.append(el("small", { class: "ct-neg", text: (res.errors || []).join(" ") })); return; }
-    if (res.error) { found.append(el("small", { class: "ct-neg", text: res.error })); return; }
+    if (res.error) { found.append(scMarketError(site.name + " okunamadı", res.error)); return; }
     scMarketItems(found, res, price);
   }
 
