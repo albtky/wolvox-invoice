@@ -1,5 +1,4 @@
-const items = (res.items || []).filter((o) => o.price_try !== null && o.price_try !== undefined);
-    if (!items.length) found.append(el("small", { class: "muted", text: "Aranan ürünle uyumlu, fiyatı okunabilen sonuç yok. Fiyatı elle de yazabilirsiniz." }));"use strict";
+"use strict";
 // Kolay Fatura: 4 adımlı sihirbaz. Tüm metinler textContent ile yazılır (HTML enjeksiyonu yok); satır içi betik/stil yok (CSP).
 (() => {
   const $ = (id) => document.getElementById(id);
