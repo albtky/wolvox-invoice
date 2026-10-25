@@ -74,6 +74,9 @@ public static class GatewaySetup
         g.MapPost("/cards/stocks/label", async (LabelRequest r, HttpContext ctx, AiLabelReader reader, WebUserStore users, CancellationToken ct) =>
             await AiLabelReader.HandleAsync(r, reader, users, AuditUser(ctx), ClientIp(ctx), ct)).RequireRateLimiting("gateway-ai");
 
+        g.MapPost("/cards/stocks/market-prices", async (MarketPriceRequest r, HttpContext ctx, MarketPriceService svc, WebUserStore users, CancellationToken ct) =>
+            await MarketPriceService.HandleAsync(r, svc, users, AuditUser(ctx), ClientIp(ctx), ct)).RequireRateLimiting("gateway-ai");
+
         g.MapGet("/prices/lookup", async (string? code, PriceLookupService svc, CancellationToken ct) =>
             Results.Json(await svc.LookupAsync(code, ct)));
 

@@ -735,9 +735,22 @@
       <div class="form-grid">
         <div class="span-all field-block sc-label-row">
           <input id="sc-label-file" type="file" accept="image/*" hidden>
-          <button id="sc-label-btn" class="btn btn-soft" type="button"><svg class="i"><use href="#i-barcode"/></svg><span>Etiketten oku</span></button>
+          <button id="sc-label-btn" class="btn btn-soft" type="button" title="Etiket fotoğrafını dosyadan seç ya da telefonda çek"><svg class="i"><use href="#i-doc"/></svg><span>Etiketten oku</span></button>
+          <button id="sc-label-cam" class="btn btn-soft" type="button" title="Kamerayı aç, etiketi çerçeveleyip fotoğraf çek"><svg class="i"><use href="#i-barcode"/></svg><span>Kameradan oku</span></button>
+          <button id="sc-market-btn" class="btn btn-soft" type="button" title="Ürün adıyla Trendyol, Hepsiburada, n11 ve İdefix liste fiyatlarını araştır"><svg class="i"><use href="#i-tag"/></svg><span>Sanal pazar fiyatı</span></button>
           <span class="field-hint" id="sc-label-hint">Ürün etiketinin fotoğrafını çekin ya da seçin: ürün adı ve barkod forma yazılır. Okunanı kontrol edip düzeltin.</span>
+          <div id="sc-cam-box" class="ct-cam-box" hidden>
+            <video id="sc-cam-video" class="ct-video" playsinline muted></video>
+            <div class="ct-cam-bar">
+              <small id="sc-cam-msg" class="muted"></small>
+              <span class="sc-cam-actions">
+                <button id="sc-cam-shot" class="btn btn-primary btn-sm" type="button"><svg class="i"><use href="#i-check"/></svg><span>Fotoğraf çek ve oku</span></button>
+                <button id="sc-cam-close" class="btn btn-ghost btn-sm" type="button"><svg class="i"><use href="#i-x"/></svg><span>Kapat</span></button>
+              </span>
+            </div>
+          </div>
           <div id="sc-label-result"></div>
+          <div id="sc-market-result"></div>
         </div>
         <label class="span2"><span class="lbl">Ürün adı <span class="req" aria-hidden="true">*</span></span>
           <input id="sc-name" maxlength="250" required>

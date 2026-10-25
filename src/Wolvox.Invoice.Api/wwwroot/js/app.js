@@ -1796,13 +1796,19 @@
   }
 
   async function scReadLabel(file) {
-    const box = clear($("sc-label-result")), btn = $("sc-label-btn");
+    const box = clear($("sc-label-result"));
     if (!file) return;
     if (!/^image\//.test(file.type)) { alerts(box, ["Lütfen bir fotoğraf seçin."], "alert-error"); return; }
-    btn.disabled = true;
+    try { await scReadLabelCanvas(await scFileToCanvas(file, 1280)); }
+    catch (e) { clear(box); alerts(box, [e.message || "Etiket okunamadı."], "alert-error"); }
+    finally { $("sc-label-file").value = ""; }
+  }
+
+  async function scReadLabelCanvas(canvas) {
+    const box = clear($("sc-label-result")), btn = $("sc-label-btn");
+    btn.disabled = true; $("sc-label-cam").disabled = true;
     box.append(el("div", { class: "row muted" }, el("span", { class: "spinner" }), "Etiket okunuyor…"));
     try {
-      const canvas = await scFileToCanvas(file, 1280);
       const local = await scDetectBarcode(canvas);   // barkod çizgilerinden çözülen değer yapay zekâ metninden daha güvenilir
       const url = canvas.toDataURL("image/jpeg", 0.82);
       let r;
@@ -1821,8 +1827,87 @@
       if (r.brand || r.model) box.append(el("div", { class: "muted small-note", text: [r.brand, r.model].filter(Boolean).join(" · ") }));
       box.append(el("div", { class: "muted small-note", text: "Yapay zekâ okuması hata yapabilir: ad ve barkodu kontrol edin." }));
     } catch (e) { clear(box); alerts(box, [e.message || "Etiket okunamadı."], "alert-error"); }
-    finally { btn.disabled = false; $("sc-label-file").value = ""; }
+    finally { btn.disabled = false; $("sc-label-cam").disabled = false; }
   }
+
+  // ---- "Kameradan oku": kamerayı aç, etiketi çerçevele, fotoğraf çek → aynı okuma hattı ----
+  const scCam = { stream: null };
+  function scCamMsg(text, isError) { const m = $("sc-cam-msg"); m.textContent = text; m.className = isError ? "ct-neg" : "muted"; }
+  function scCamStop() {
+    if (scCam.stream) for (const t of scCam.stream.getTracks()) t.stop();
+    scCam.stream = null;
+    const v = $("sc-cam-video"); if (v) v.srcObject = null;
+    $("sc-cam-box").hidden = true;
+  }
+  async function scCamStart() {
+    const msg = clear($("sc-label-result"));
+    $("sc-cam-box").hidden = false;
+    scCamMsg("Kamera açılıyor…", false);
+    if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { scCamMsg("Kamera yalnızca güvenli bağlantıda (https) açılır.", true); return; }
+    try { scCam.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 } }, audio: false }); }
+    catch (e) {
+      scCamStop();
+      alerts(msg, [e && e.name === "NotAllowedError" ? "Kamera izni verilmedi. Tarayıcı ayarlarından bu site için kamerayı açın." : "Kamera açılamadı: " + (e && e.message ? e.message : "bilinmeyen hata")], "alert-error");
+      return;
+    }
+    const v = $("sc-cam-video");
+    v.srcObject = scCam.stream;
+    try { await v.play(); } catch { /* kullanıcı hareketi gerekebilir */ }
+    scCamMsg("Etiketi çerçeveye alıp “Fotoğraf çek ve oku”ya basın.", false);
+  }
+  async function scCamShot() {
+    const v = $("sc-cam-video");
+    if (!scCam.stream || !v.videoWidth) { scCamMsg("Kamera henüz hazır değil.", true); return; }
+    const scale = Math.min(1, 1280 / Math.max(v.videoWidth, v.videoHeight));
+    const c = document.createElement("canvas");
+    c.width = Math.round(v.videoWidth * scale); c.height = Math.round(v.videoHeight * scale);
+    c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+    scCamStop();
+    await scReadLabelCanvas(c);
+  }
+  // ---- "Sanal pazar fiyatı": ürün adıyla Trendyol / Hepsiburada / n11 / İdefix liste fiyatı TAHMİNİ (web arama + yapay zekâ). Seçilen fiyat forma (KDV dahil ₺) yazılır ----
+  const MP_ICON = { trendyol: "T", hepsiburada: "H", n11: "n11", idefix: "i" };
+  async function scMarket() {
+    const box = clear($("sc-market-result")), btn = $("sc-market-btn");
+    const name = $("sc-name").value.trim();
+    if (name.length < 3) { alerts(box, ["Önce ürün adını yazın (ya da etiketten okutun); araştırma ürün adıyla yapılır."], "alert-warn"); return; }
+    btn.disabled = true;
+    box.append(el("div", { class: "row muted" }, el("span", { class: "spinner" }), "Pazar yerlerinde fiyat araştırılıyor… (10-30 sn)"));
+    let r;
+    try { r = await api("/cards/stocks/market-prices", { method: "POST", body: { name, barcode: $("sc-barcode").value.trim() || null } }); }
+    catch (e) { clear(box); alerts(box, [e.message], "alert-error"); btn.disabled = false; return; }
+    btn.disabled = false;
+    clear(box);
+    if (r.error_code) { alerts(box, r.errors, "alert-error"); return; }
+    const items = r.items || [];
+    if (!items.length) { alerts(box, ["Bu ürün için pazar yerlerinde sonuç bulunamadı. Adı sadeleştirip (marka + model) yeniden deneyin."], "alert-warn"); return; }
+    box.append(el("div", { class: "mp-list" }, items.map((o) => {
+      const priced = o.price_try !== null && o.price_try !== undefined;
+      const actions = [el("a", { class: "btn btn-ghost btn-sm", href: o.url, target: "_blank", rel: "noopener noreferrer" }, el("span", { text: "Ürüne git" }))];
+      if (priced) actions.push(el("button", { class: "btn btn-primary btn-sm", type: "button", onclick: () => scUseMarketPrice(o.price_try, o.marketplace) }, el("span", { text: "Bu fiyatı kullan" })));
+      return el("div", { class: "mp-row" },
+        el("span", { class: "mp-ico mp-" + o.key, "aria-hidden": "true", text: MP_ICON[o.key] || "?" }),
+        el("div", { class: "mp-main" }, el("strong", { text: o.marketplace }), el("small", { text: o.title || o.url, title: o.title || "" }),
+          o.same_product === false ? el("small", { class: "ct-neg", text: "Farklı ürün olabilir — bağlantıdan doğrulayın" }) : null),
+        el("span", { class: "mp-price", text: priced ? money.format(o.price_try) + " ₺" : "fiyat yok" }),
+        el("div", { class: "mp-actions" }, actions));
+    })));
+    box.append(el("div", { class: "muted small-note", text: "Fiyatlar arama özetinden okunan TAHMİNİ liste fiyatlarıdır (tüketici, KDV dahil); kampanya/güncellik garanti değil. “Bu fiyatı kullan” fiyatı KDV dahil ₺ olarak forma yazar; kendi satış fiyatınızı kontrol edin." }));
+  }
+  function scUseMarketPrice(value, market) {
+    segSet("sc-cur", "TRY"); segSet("sc-vatmode", "incl");
+    const input = $("sc-price");
+    input.value = String(value).replace(".", ",");
+    input.dispatchEvent(new Event("input", { bubbles: true })); input.dispatchEvent(new Event("change", { bubbles: true }));
+    scConv.last = null;
+    const box = $("sc-market-result");
+    for (const n of box.querySelectorAll(".mp-used")) n.remove();
+    box.append(el("div", { class: "alert alert-ok mp-used" }, el("div", { text: market + " fiyatı forma yazıldı: " + money.format(value) + " ₺ (KDV dahil). Satış fiyatı alanını kontrol edin." })));
+  }
+  $("sc-market-btn").addEventListener("click", scMarket);  $("sc-label-cam").addEventListener("click", () => (scCam.stream ? scCamStop() : scCamStart()));
+  $("sc-cam-shot").addEventListener("click", scCamShot);
+  $("sc-cam-close").addEventListener("click", scCamStop);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) scCamStop(); });
   $("sc-label-btn").addEventListener("click", () => $("sc-label-file").click());
   $("sc-label-file").addEventListener("change", (e) => scReadLabel(e.target.files && e.target.files[0]));
   // ---- stok fiyatı TL ↔ $ (TCMB döviz satış; kullanıcı kararı 2026-10-06) ----
@@ -3656,7 +3741,8 @@
     $("nav-count").classList.toggle("active", view === "count-view");
     $("nav-collection").classList.toggle("active", view === "collection-view");
     $("nav-price").classList.toggle("active", view === "price-view");
-    if (view === "price-view") { prLoadRate(); $("pr-code").focus(); } else prStopCamera();   // fiyat sayfasında kur hazır, alan odakta; başka sayfada kamera kapalı
+    if (view === "price-view") { prLoadRate(); $("pr-code").focus(); } else prStopCamera();
+    if (view !== "stock-card-view") scCamStop();   // etiket kamerası yalnızca Stok ekle sayfasında açık kalır   // fiyat sayfasında kur hazır, alan odakta; başka sayfada kamera kapalı
     if (view === "collection-view") loadCollection();   // her gelişte güncel yazma durumu ve son hareketler
     if (view === "count-view") loadCount(); else stopCamera();   // sayıma her gelişte güncel liste; başka sayfada kamera kapalı
     $("user-link").classList.toggle("active", view === "settings-view");

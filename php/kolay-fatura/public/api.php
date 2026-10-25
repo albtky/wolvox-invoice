@@ -516,6 +516,13 @@ switch ("$method $route") {
         [, $raw] = body(MAX_IMAGE_BODY_BYTES);   // stok kartı resim (base64) taşıyabilir; .NET tarafı 3 MB'ı doğrular
         forward($gateway, 'POST', $route, $username, $ip, null, $raw);
 
+    case 'POST /cards/stocks/market-prices':
+        // Sanal pazar fiyat araştırması (arama API'si kotası sınırlı): kullanıcı başına dakikada 5, saatte 40
+        limit('ai:' . strtolower($username), 5, 60);
+        limit('market:' . strtolower($username), 40, 3600);
+        [, $raw] = body();
+        forward($gateway, 'POST', $route, $username, $ip, null, $raw);
+
     case 'POST /cards/stocks/label':
         // Etiket fotoğrafı (base64 JSON, en fazla ~4 MB): yapay zekâ ile ürün adı/barkod önerisi; WOLVOX'a yazmaz
         limit('ai:' . strtolower($username), 20, 60);
