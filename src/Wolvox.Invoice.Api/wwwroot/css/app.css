@@ -1111,3 +1111,7 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
 .mp-item { display: flex; flex-direction: column; gap: .1rem; padding: .4rem .6rem; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); }
 .mp-item .mp-item-title { white-space: normal; color: var(--text); }
 .mp-item small { white-space: normal; }
+.mp-list .mp-row.mp-row-manual { display: flex; flex-wrap: wrap; align-items: flex-start; }
+.mp-row-manual .mp-main { flex: 1 1 0; min-width: 0; }
+.mp-list .mp-row-manual .mp-actions-manual { flex: 1 1 100%; }
+.mp-row-manual .mp-main small { white-space: normal; }
