@@ -1115,3 +1115,7 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
 .mp-row-manual .mp-main { flex: 1 1 0; min-width: 0; }
 .mp-list .mp-row-manual .mp-actions-manual { flex: 1 1 100%; }
 .mp-row-manual .mp-main small { white-space: normal; }
+.mp-all { margin-top: .5rem; }
+.mp-rejected { font-size: .8rem; color: var(--muted); }
+.mp-rejected summary { cursor: pointer; }
+.mp-rejected small { display: block; white-space: normal; margin-top: .2rem; }

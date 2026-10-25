@@ -77,6 +77,9 @@ public static class GatewaySetup
         g.MapPost("/cards/stocks/market-paste", (MarketPasteRequest r, HttpContext ctx, WebUserStore users) =>
             MarketPasteParser.Handle(r, users, AuditUser(ctx), ClientIp(ctx)));
 
+        g.MapPost("/cards/stocks/market-search", async (MarketSearchRequest r, HttpContext ctx, WebUserStore users, CancellationToken ct) =>
+            await MarketSearch.HandleAsync(r, users, AuditUser(ctx), ClientIp(ctx), ct)).RequireRateLimiting("gateway-ai");
+
         g.MapGet("/prices/lookup", async (string? code, PriceLookupService svc, CancellationToken ct) =>
             Results.Json(await svc.LookupAsync(code, ct)));
 

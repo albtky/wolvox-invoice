@@ -13,7 +13,8 @@ public sealed class MarketPasteRequest
 }
 
 /// <summary>Yapıştırılan sayfa metninden okunan bir ürün. <see cref="PriceTry"/> liste (sayfada görünen) fiyat; <see cref="CartPriceTry"/> "SEPETTE" fiyatı varsa o.</summary>
-public sealed record PastedOffer(string Title, decimal PriceTry, decimal? CartPriceTry, bool? Exact, string? SpecNote, int Relevance);
+public sealed record PastedOffer(string Title, decimal PriceTry, decimal? CartPriceTry, bool? Exact, List<string> Notes, int Relevance);
+public sealed record PasteResult(List<PastedOffer> Items, List<object> Rejected, int Total);
 
 /// <summary>
 /// Pazar yerlerinin arama sayfası, otomatik okumaya (sunucudan, Selenium'suz) kapalı; fakat KULLANICININ KENDİ TARAYICISI sayfayı sorunsuz açar. Bu yüzden
@@ -47,18 +48,6 @@ public static partial class MarketPasteParser
 
     private static string Norm(string s) => new string(s.Where(char.IsAsciiLetterOrDigit).ToArray()).ToUpperInvariant();
 
-    private static readonly Regex SpecPattern = new(@"(?<![\dA-Za-z])(\d{1,4})\s?(GB|TB|MB)(?![A-Za-z])", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-
-    private static HashSet<string> Specs(string s) => SpecPattern.Matches(s).Select(m => m.Groups[1].Value + m.Groups[2].Value.ToUpperInvariant()).ToHashSet();
-
-    /// <summary>Aranan ürün adı ile sonuç başlığındaki bellek/depolama (GB/TB) değerleri farklıysa kısa not ("sayfada 8GB 512GB, sizde 16GB 1TB"); ikisinde de değer yoksa ya da aynıysa null.</summary>
-    public static string? SpecNote(string searched, string title)
-    {
-        var a = Specs(searched); var b = Specs(title);
-        if (a.Count == 0 || b.Count == 0 || a.SetEquals(b)) return null;
-        static string J(IEnumerable<string> x) => string.Join(" ", x.OrderBy(v => v, StringComparer.Ordinal));
-        return $"Bellek/depolama farklı: sayfada {J(b)}, sizde {J(a)}";
-    }
 
     private static HashSet<string> Tokens(string s) =>
         Regex.Split(s.ToLowerInvariant(), @"[^\p{L}\p{N}]+").Where(t => t.Length >= 3).ToHashSet();
@@ -107,7 +96,15 @@ public static partial class MarketPasteParser
     /// Metindeki ürün bloklarını (başlık + fiyatlar) çıkarır. Fiyat kuralı: "SEPETTE" işaretli fiyat sepet fiyatıdır, ondan önceki son fiyat liste fiyatıdır;
     /// işaret yoksa bloktaki SON fiyat (eski üstü çizili fiyat önce, güncel sonra gelir). Taksit tutarları ("6 x / 7.283 TL") ve "300 TL Kupon" gibi satırlar fiyat sayılmaz.
     /// </summary>
-    public static List<PastedOffer> Parse(string? text, string searchedName)
+    public static List<PastedOffer> Parse(string? text, string searchedName) => ParseAll(text, searchedName).Items;
+
+    /// <summary>
+    /// Metindeki ürün bloklarını (başlık + fiyatlar) çıkarır ve aranan ürünle karşılaştırır (<see cref="MarketHardware.Assess"/>): açık özellik/tür/model çelişkisi
+    /// olanlar ELENİR (<see cref="PasteResult.Rejected"/>, nedenleriyle), kalanlar model kodu eşleşmesi, ilgi puanı ve düşük fiyata göre sıralanır.
+    /// Fiyat kuralı: "SEPETTE" işaretli fiyat sepet fiyatıdır, ondan önceki fiyat liste fiyatıdır; işaret yoksa bloktaki SON fiyat (üstü çizili eski fiyat önce, güncel sonra gelir).
+    /// Taksit tutarları ("6 x / 7.283 TL"), "300 TL Kupon", filtre aralıkları ve "Premium ile" sonrası koşullu fiyatlar fiyat sayılmaz.
+    /// </summary>
+    public static PasteResult ParseAll(string? text, string searchedName)
     {
         var lines = (text ?? "").Replace("\r", "").Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
         var blocks = new List<Block>();
@@ -125,23 +122,17 @@ public static partial class MarketPasteParser
         }
 
         var code = ModelCode(searchedName);
-        var want = Tokens(searchedName);
-        var list = new List<PastedOffer>();
-        foreach (var b in blocks.Where(b => b.Prices.Count > 0))
+        var kept = new List<PastedOffer>(); var rejected = new List<object>(); var total = 0;
+        foreach (var b in blocks.Where(b => b.Prices.Count > 0).DistinctBy(b => (b.Title, b.Prices[^1])))
         {
+            total++;
+            var a = MarketHardware.Assess(searchedName, b.Title);
+            if (a.Rejected) { if (rejected.Count < 6) rejected.Add(new { title = b.Title, reasons = a.Conflicts }); continue; }
             var listPrice = b.Cart is not null ? b.Prices[0] : b.Prices[^1];
-            var titleTokens = Tokens(b.Title);
-            var relevance = want.Count == 0 ? 0 : (int)Math.Round(100.0 * want.Count(t => titleTokens.Contains(t)) / want.Count);
-            list.Add(new PastedOffer(b.Title, listPrice, b.Cart, code is null ? null : Norm(b.Title).Contains(code, StringComparison.Ordinal), SpecNote(searchedName, b.Title), relevance));
+            kept.Add(new PastedOffer(b.Title, listPrice, b.Cart, code is null ? null : Norm(b.Title).Contains(code, StringComparison.Ordinal), [.. a.Missing], (int)Math.Round(a.Score * 100)));
         }
-        // Aynı başlık+fiyat tekrarı (liste hem üstte hem altta) elenir; aynı model + konfigürasyon uyumlu olanlar önce, sonra ilgi puanı, sonra düşük fiyat
-        return list.DistinctBy(o => (o.Title, o.PriceTry))
-            .OrderByDescending(o => o.Exact == true && o.SpecNote is null)
-            .ThenByDescending(o => o.Exact == true)
-            .ThenByDescending(o => o.SpecNote is null)
-            .ThenByDescending(o => o.Relevance)
-            .ThenBy(o => o.PriceTry)
-            .Take(8).ToList();
+        var items = kept.OrderByDescending(o => o.Exact == true).ThenByDescending(o => o.Relevance).ThenBy(o => o.PriceTry).Take(8).ToList();
+        return new PasteResult(items, rejected, total);
     }
 
     /// <summary>Uç mantığı: doğrula, ayrıştır, işlem kaydı (metin/ürün adı yazılmaz). Dışarıya istek yapılmaz.</summary>
@@ -152,8 +143,8 @@ public static partial class MarketPasteParser
             return Results.Json(new { error_code = "VALIDATION_ERROR", errors = new[] { "Önce ürün adını yazın (3-200 karakter); sonuçlar bu adla eşleştirilir." } }, statusCode: 400);
         if (string.IsNullOrWhiteSpace(r.Text) || r.Text.Length > MaxTextLength)
             return Results.Json(new { error_code = "VALIDATION_ERROR", errors = new[] { $"Yapıştırılan sayfa metni 1-{MaxTextLength:N0} karakter olmalı." } }, statusCode: 400);
-        var items = Parse(r.Text, name);
-        users.Audit(user, "market_paste", items.Count > 0 ? "OK" : "EMPTY", null, ip, null);
-        return Results.Json(new { model_code = ModelCode(name), items });
+        var res = ParseAll(r.Text, name);
+        users.Audit(user, "market_paste", res.Items.Count > 0 ? "OK" : "EMPTY", null, ip, null);
+        return Results.Json(new { model_code = ModelCode(name), items = res.Items, rejected = res.Rejected, total = res.Total });
     }
 }

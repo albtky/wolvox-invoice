@@ -51,15 +51,14 @@ public class MarketPasteParserTests
         """;
 
     [Fact]
-    public void Trendyol_AyniModelOnde_DigerModelUyariyla()
+    public void Trendyol_AyniModelKalir_DigerModelElenir()
     {
-        var items = MarketPasteParser.Parse(Trendyol, Searched);
-        Assert.Equal(2, items.Count);
-        Assert.Equal(30799m, items[0].PriceTry);
-        Assert.True(items[0].Exact);
-        Assert.Null(items[0].SpecNote);
-        Assert.Equal(40999m, items[1].PriceTry);
-        Assert.False(items[1].Exact);
+        var r = MarketPasteParser.ParseAll(Trendyol, Searched);
+        var o = Assert.Single(r.Items);
+        Assert.Equal(30799m, o.PriceTry);
+        Assert.True(o.Exact);
+        Assert.Single(r.Rejected);   // NJ412 / i5 / 16GB
+        Assert.Equal(2, r.Total);
     }
 
     [Fact]
@@ -80,10 +79,11 @@ public class MarketPasteParserTests
     }
 
     [Fact]
-    public void BellekFarkiUyarilir()
+    public void BellekFarkiElenir()
     {
-        var items = MarketPasteParser.Parse(Trendyol, "Asus Vivobook 15 X1504VA-BQ5456 Core 7 16GB 1TB SSD");
-        Assert.NotNull(items.First(i => i.PriceTry == 30799m).SpecNote);
+        var r = MarketPasteParser.ParseAll(Trendyol, "Asus Vivobook 15 X1504VA-BQ5456 Core 7 150U 16GB 1TB SSD");
+        Assert.Empty(r.Items);
+        Assert.Equal(2, r.Rejected.Count);
     }
 
     [Fact]

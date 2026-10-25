@@ -307,6 +307,9 @@ public static class WebSetup
         // Stok ekle → "Sanal pazar fiyatı": kullanıcının pazar yerinden kopyalayıp yapıştırdığı sayfa metninden fiyat okur (dışarıya istek yok; WOLVOX'a yazmaz)
         auth.MapPost("/cards/stocks/market-paste", (MarketPasteRequest r, HttpContext ctx, WebUserStore users) =>
             MarketPasteParser.Handle(r, users, ctx.User.Identity!.Name!, Ip(ctx))).AddEndpointFilter(Csrf);
+        // Sanal pazar fiyatı → "Otomatik ara": pazar yerinin arama sayfasını (yalnızca kendi alan adı, https) okuyup JSON-LD fiyat verisini ayıklar; erişim engeli açık hata döner
+        auth.MapPost("/cards/stocks/market-search", async (MarketSearchRequest r, HttpContext ctx, WebUserStore users, CancellationToken ct) =>
+            await MarketSearch.HandleAsync(r, users, ctx.User.Identity!.Name!, Ip(ctx), ct)).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
 
         auth.MapGet("/prices/lookup", async (string? code, PriceLookupService svc, CancellationToken ct) =>
             Results.Json(await svc.LookupAsync(code, ct)));

@@ -522,6 +522,12 @@ switch ("$method $route") {
         [, $raw] = body(MAX_IMAGE_BODY_BYTES);
         forward($gateway, 'POST', $route, $username, $ip, null, $raw);
 
+    case 'POST /cards/stocks/market-search':
+        // Sanal pazar otomatik arama: .NET sunucusu pazar yerini okur; PHP yalnızca aktarır
+        limit('market:' . strtolower($username), 200, 3600);
+        [, $raw] = body();
+        forward($gateway, 'POST', $route, $username, $ip, null, $raw);
+
     case 'POST /cards/stocks/label':
         // Etiket fotoğrafı (base64 JSON, en fazla ~4 MB): yapay zekâ ile ürün adı/barkod önerisi; WOLVOX'a yazmaz
         limit('ai:' . strtolower($username), 20, 60);
