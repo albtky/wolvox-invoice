@@ -1883,17 +1883,31 @@
     if (!items.length) { alerts(box, ["Bu ürün için pazar yerlerinde sonuç bulunamadı. Adı sadeleştirip (marka + model) yeniden deneyin."], "alert-warn"); return; }
     box.append(el("div", { class: "mp-list" }, items.map((o) => {
       const priced = o.price_try !== null && o.price_try !== undefined;
-      const actions = [el("a", { class: "btn btn-ghost btn-sm", href: o.url, target: "_blank", rel: "noopener noreferrer" }, el("span", { text: "Ürüne git" }))];
+      // Bağlantı yeni sekmede açılır (rel=noopener); açılmazsa/engellenirse "Kopyala" ile adres panoya alınır ve altta host+yol görünür
+      const actions = [el("a", { class: "btn btn-ghost btn-sm", href: o.url, target: "_blank", rel: "noopener" }, el("span", { text: "Ürüne git" })),
+        el("button", { class: "btn btn-ghost btn-sm", type: "button", onclick: (e) => scCopyLink(o.url, e.currentTarget) }, el("span", { text: "Bağlantıyı kopyala" }))];
       if (priced) actions.push(el("button", { class: "btn btn-primary btn-sm", type: "button", onclick: () => scUseMarketPrice(o.price_try, o.marketplace) }, el("span", { text: "Bu fiyatı kullan" })));
       return el("div", { class: "mp-row" },
         el("span", { class: "mp-ico mp-" + o.key, "aria-hidden": "true", text: MP_ICON[o.key] || "?" }),
         el("div", { class: "mp-main" }, el("strong", { text: o.marketplace }), el("small", { text: o.title || o.url, title: o.title || "" }),
+          el("small", { class: "mp-url", text: (() => { try { const u = new URL(o.url); return u.host + u.pathname; } catch { return o.url; } })() }),
           o.same_product === false ? el("small", { class: "ct-neg", text: "Farklı ürün olabilir — bağlantıdan doğrulayın" }) : null),
         el("span", { class: "mp-price", text: priced ? money.format(o.price_try) + " ₺" : "fiyat yok" }),
         el("div", { class: "mp-actions" }, actions));
     })));
     box.append(el("div", { class: "muted small-note", text: "Fiyatlar arama özetinden okunan TAHMİNİ liste fiyatlarıdır (tüketici, KDV dahil); kampanya/güncellik garanti değil. “Bu fiyatı kullan” fiyatı KDV dahil ₺ olarak forma yazar; kendi satış fiyatınızı kontrol edin." }));
   }
+  async function scCopyLink(url, btn) {
+    const label = btn.querySelector("span");
+    try { await navigator.clipboard.writeText(url); label.textContent = "Kopyalandı"; }
+    catch {
+      const t = document.createElement("textarea"); t.value = url; t.setAttribute("readonly", ""); t.className = "sr-only"; document.body.append(t); t.select();
+      try { document.execCommand("copy"); label.textContent = "Kopyalandı"; } catch { label.textContent = "Kopyalanamadı"; }
+      t.remove();
+    }
+    setTimeout(() => { label.textContent = "Bağlantıyı kopyala"; }, 2000);
+  }
+
   function scUseMarketPrice(value, market) {
     segSet("sc-cur", "TRY"); segSet("sc-vatmode", "incl");
     const input = $("sc-price");

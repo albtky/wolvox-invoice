@@ -1092,3 +1092,4 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
 .mp-price { font-size: 1.15rem; font-weight: 750; font-variant-numeric: tabular-nums; text-align: right; }
 .mp-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: .5rem; justify-content: flex-end; }
 @media (min-width: 701px) { .mp-row { grid-template-columns: auto minmax(0, 1fr) auto auto; } .mp-actions { grid-column: auto; } }
+.mp-main .mp-url { font-size: .75rem; opacity: .8; }
