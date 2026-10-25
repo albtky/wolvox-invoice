@@ -234,8 +234,11 @@ html[data-theme="soft"] .login-card { border: 0; box-shadow: var(--shadow); }
   html[data-theme="soft"] .user-link { padding: .15rem; }
 }
 
-/* Yan menü: menü satırları boş yüksekliği paylaşıp aşağıdaki kullanıcı alanına kadar uzar (sığmayan ekranda sıkılaşma kuralları geçerli) */
+/* Yan menü: menü satırları birbirine yakın, yukarıdan dizilir (kullanıcı isteği 2026-10-25; önceden aşağıdaki alana kadar uzuyordu) */
 @media (min-width: 1081px) {
-  html[data-theme="soft"] .top-nav { justify-content: stretch; }
-  html[data-theme="soft"] .top-nav > .nav-btn { flex: 1 1 auto; max-height: 5rem; }
+  html[data-theme="soft"] .top-nav { justify-content: flex-start; gap: .1rem; }
+  html[data-theme="soft"] .top-nav > .nav-btn { flex: 0 0 auto; }
+}
+@media (min-width: 1081px) and (min-height: 901px) {
+  html[data-theme="soft"] .top-nav > .nav-btn { padding-top: .35rem; padding-bottom: .35rem; }
 }
