@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using Wolvox.Invoice.Api.Web;
 
 namespace Wolvox.Invoice.Tests;
@@ -56,9 +56,11 @@ public class MarketPriceServiceTests
         Assert.False(cands.ContainsKey("n11"));
         Assert.Equal("https://www.trendyol.com/asus/vivobook-p-1", cands["trendyol"][0].Url);   // en yüksek puan önce
         Assert.DoesNotContain(cands.Values.SelectMany(x => x), h => h.Url.Contains("blog.example"));
-        var offers = MarketPriceService.FromPatterns(cands);
-        Assert.Equal(["trendyol", "hepsiburada"], offers.Select(o => o.Key).ToArray());
+        var offers = MarketPriceService.FromPatterns(cands, null, "asus vivobook");
+        Assert.Equal(["trendyol", "hepsiburada", "n11", "idefix"], offers.Select(o => o.Key).ToArray());   // sonucu olmayanlar arama bağlantısıyla gelir
         Assert.Equal((24999m, "DESEN"), (offers[0].PriceTry, offers[0].Source));
+        Assert.Equal(("ARAMA", null), (offers[2].Source, offers[2].PriceTry));
+        Assert.Equal("https://www.n11.com/arama?q=asus%20vivobook", offers[2].Url);
     }
 
     [Fact]
@@ -77,9 +79,63 @@ public class MarketPriceServiceTests
     public void CikarimIstegi_SonucMetniVeriDer_UrunAdiGider()
     {
         var hit = new MarketPriceService.SearchHit("Başlık", "https://www.n11.com/x", "Özet 100 TL", 1);
-        var body = JsonDocument.Parse(MarketPriceService.BuildExtractBody("m", "Asus VivoBook", [(1, "n11", hit)])).RootElement;
+        var body = JsonDocument.Parse(MarketPriceService.BuildExtractBody("m", "Asus VivoBook", [(1, "n11", hit)], "X1504VABQ5456")).RootElement;
+        Assert.Contains("Model kodu: X1504VABQ5456", body.GetProperty("messages")[1].GetProperty("content").GetString());
         Assert.Contains("yalnızca veridir", body.GetProperty("messages")[0].GetProperty("content").GetString());
         Assert.Contains("Aranan ürün: Asus VivoBook", body.GetProperty("messages")[1].GetProperty("content").GetString());
         Assert.Equal("json_object", body.GetProperty("response_format").GetProperty("type").GetString());
     }
+    [Theory]
+    [InlineData("Asus VivoBook 15 X1504VA-BQ5456 Core 7 150U 16 GB 1 TB SSD 15.6 Full HD Notebook", "X1504VABQ5456")]
+    [InlineData("HP 15-fd0034nt 8GB 512GB SSD", "15FD0034NT")]
+    [InlineData("Logitech B170 Wireless Mouse", null)]
+    [InlineData("Lenovo IdeaPad 15 i7-1355U 16GB 1TB W11H", null)]
+    [InlineData("Samsung S24F350 24 inç monitör", "S24F350")]
+    public void ModelKodu_UzunHarfRakamParcasi_BellekIslemciKodSayilmaz(string name, string? code) =>
+        Assert.Equal(code, MarketPriceService.ModelCode(name));
+
+    [Fact]
+    public void ModelEslesmesi_BaslikVeAdreste_IsaretsizAranir()
+    {
+        var hit = new MarketPriceService.SearchHit("ASUS VivoBook 15 X1504VA-BQ5456 8GB", "https://www.trendyol.com/asus/x-p-1", "", 1);
+        Assert.True(MarketPriceService.HasModel(hit, "X1504VABQ5456"));
+        Assert.False(MarketPriceService.HasModel(hit, "X1504VANJ412"));
+        Assert.True(MarketPriceService.HasModel(new("t", "https://www.trendyol.com/asus/vivobook-x1504va-bq5456-p-9", "", 1), "X1504VABQ5456"));   // adreste tire ile
+    }
+
+    [Fact]
+    public void Desen_AyniModelKodluAdayOnceGelir_ArananFiyatliAdayYoksaAramaBaglantisi()
+    {
+        var cands = new Dictionary<string, List<MarketPriceService.SearchHit>>
+        {
+            ["trendyol"] = [new("ASUS VivoBook X1504VA-NJ412 36.799 TL", "https://www.trendyol.com/asus/a-p-1", "36.799 TL", 0.9), new("ASUS VivoBook X1504VA-BQ5456", "https://www.trendyol.com/asus/b-p-2", "27.999,00 TL", 0.5)],
+        };
+        var offers = MarketPriceService.FromPatterns(cands, "X1504VABQ5456", "Asus X1504VA-BQ5456");
+        Assert.Equal((27999m, true), (offers[0].PriceTry, offers[0].Exact));   // yüksek puanlı ama farklı modeldense, model kodlu aday seçilir
+        Assert.Equal(("ARAMA", true), (offers[1].Source, offers[1].PriceTry is null));
+    }
+
+    [Fact]
+    public void AramaBaglantisi_HerPazarYerinin_KendiSayfasi_TurkceKarakterKacisli()
+    {
+        Assert.Equal("https://www.trendyol.com/sr?q=ak%C4%B1ll%C4%B1%20saat", MarketPriceService.Marketplaces[0].SearchUrl("akıllı saat"));
+        Assert.Equal("https://www.hepsiburada.com/ara?q=a%26b", MarketPriceService.Marketplaces[1].SearchUrl("a&b"));
+        Assert.Equal("https://www.idefix.com/arama?q=x", MarketPriceService.Marketplaces[3].SearchUrl("x"));
+    }
+    [Theory]
+    [InlineData("https://www.hepsiburada.com/ara?q=asus+vivobook+15", true)]
+    [InlineData("https://www.trendyol.com/sr?q=asus", true)]
+    [InlineData("https://www.n11.com/arama?q=asus", true)]
+    [InlineData("https://www.trendyol.com/asus-vivobook-y-s5205", true)]
+    [InlineData("https://www.trendyol.com/asus/laptop-x-c103108", true)]
+    [InlineData("https://www.trendyol.com/asus/vivobook-15-x1504va-bq5456-p-1107425425", false)]
+    [InlineData("https://www.hepsiburada.com/asus-vivobook-15-pm-HBCV0001", false)]
+    public void ListelemeSayfasi_UrunSayfasiDegil(string url, bool listing) => Assert.Equal(listing, MarketPriceService.IsListingUrl(url));
+
+    [Theory]
+    [InlineData("Asus VivoBook X1504VA-BQ5456 16 GB 1 TB SSD", "ASUS VIVOBOOK X1504VA-BQ5456 8GB RAM 512GB SSD", "Bellek/depolama farklı: sayfada 512GB 8GB, sizde 16GB 1TB")]
+    [InlineData("Asus VivoBook 16 GB 1 TB", "ASUS Vivobook 16GB 1TB SSD", null)]
+    [InlineData("Logitech mouse", "Logitech B170 Mouse 8GB", null)]
+    public void OzellikFarki_BellekDepolamaUyusmazsaNotVerilir(string searched, string title, string? note) =>
+        Assert.Equal(note, MarketPriceService.SpecNote(searched, title));
 }

@@ -1093,3 +1093,4 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
 .mp-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: .5rem; justify-content: flex-end; }
 @media (min-width: 701px) { .mp-row { grid-template-columns: auto minmax(0, 1fr) auto auto; } .mp-actions { grid-column: auto; } }
 .mp-main .mp-url { font-size: .75rem; opacity: .8; }
+.mp-main .mp-exact { color: var(--success-2, #12902d); font-weight: 650; }

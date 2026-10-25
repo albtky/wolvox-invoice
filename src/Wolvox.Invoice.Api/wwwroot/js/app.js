@@ -1880,22 +1880,27 @@
     clear(box);
     if (r.error_code) { alerts(box, r.errors, "alert-error"); return; }
     const items = r.items || [];
-    if (!items.length) { alerts(box, ["Bu ürün için pazar yerlerinde sonuç bulunamadı. Adı sadeleştirip (marka + model) yeniden deneyin."], "alert-warn"); return; }
+    if (!items.length) { alerts(box, ["Pazar yeri bilgisi alınamadı."], "alert-warn"); return; }
     box.append(el("div", { class: "mp-list" }, items.map((o) => {
-      const priced = o.price_try !== null && o.price_try !== undefined;
-      // Bağlantı yeni sekmede açılır (rel=noopener); açılmazsa/engellenirse "Kopyala" ile adres panoya alınır ve altta host+yol görünür
-      const actions = [el("a", { class: "btn btn-ghost btn-sm", href: o.url, target: "_blank", rel: "noopener" }, el("span", { text: "Ürüne git" })),
-        el("button", { class: "btn btn-ghost btn-sm", type: "button", onclick: (e) => scCopyLink(o.url, e.currentTarget) }, el("span", { text: "Bağlantıyı kopyala" }))];
-      if (priced) actions.push(el("button", { class: "btn btn-primary btn-sm", type: "button", onclick: () => scUseMarketPrice(o.price_try, o.marketplace) }, el("span", { text: "Bu fiyatı kullan" })));
+      const found = o.source !== "ARAMA";   // ARAMA: arama sonucunda bu pazar yerinden sayfa bulunamadı; yalnızca pazar yerinin kendi arama bağlantısı var
+      const priced = found && o.price_try !== null && o.price_try !== undefined;
+      const exact = found && o.exact === true && o.same_product !== false && !o.spec_note;   // model kodu aynı olsa da bellek/depolama farklıysa "aynı" sayılmaz
+      const actions = [];
+      if (found) actions.push(el("a", { class: "btn btn-ghost btn-sm", href: o.url, target: "_blank", rel: "noopener" }, el("span", { text: "Ürün sayfası" })));
+      actions.push(el("a", { class: "btn btn-ghost btn-sm", href: o.search_url, target: "_blank", rel: "noopener", title: "Pazar yerinde bu ürünü kendiniz arayın (her zaman açılır)" }, el("span", { text: "Pazar yerinde ara" })));
+      if (priced) actions.push(el("button", { class: "btn " + (exact ? "btn-primary" : "btn-ghost") + " btn-sm", type: "button", onclick: () => scUseMarketPrice(o.price_try, o.marketplace) }, el("span", { text: exact ? "Bu fiyatı kullan" : "Yine de kullan" })));
+      const status = !found ? "Sonuç bulunamadı — pazar yerinde arayın"
+        : exact ? null : o.spec_note ? "Aynı model kodu ama konfigürasyon farklı — doğrulayın" : o.exact === false || o.same_product === false ? "Benzer ürün (farklı model/konfigürasyon olabilir) — doğrulayın" : null;
       return el("div", { class: "mp-row" },
         el("span", { class: "mp-ico mp-" + o.key, "aria-hidden": "true", text: MP_ICON[o.key] || "?" }),
-        el("div", { class: "mp-main" }, el("strong", { text: o.marketplace }), el("small", { text: o.title || o.url, title: o.title || "" }),
-          el("small", { class: "mp-url", text: (() => { try { const u = new URL(o.url); return u.host + u.pathname; } catch { return o.url; } })() }),
-          o.same_product === false ? el("small", { class: "ct-neg", text: "Farklı ürün olabilir — bağlantıdan doğrulayın" }) : null),
-        el("span", { class: "mp-price", text: priced ? money.format(o.price_try) + " ₺" : "fiyat yok" }),
+        el("div", { class: "mp-main" }, el("strong", { text: o.marketplace }), found ? el("small", { text: o.title || o.url, title: o.title || "" }) : null,
+          exact ? el("small", { class: "mp-exact", text: "Aynı model kodu" }) : null,
+          status ? el("small", { class: "ct-neg", text: status }) : null,
+          o.spec_note ? el("small", { class: "ct-neg", text: o.spec_note }) : null),
+        el("span", { class: "mp-price", text: priced ? money.format(o.price_try) + " ₺" : "—" }),
         el("div", { class: "mp-actions" }, actions));
     })));
-    box.append(el("div", { class: "muted small-note", text: "Fiyatlar arama özetinden okunan TAHMİNİ liste fiyatlarıdır (tüketici, KDV dahil); kampanya/güncellik garanti değil. “Bu fiyatı kullan” fiyatı KDV dahil ₺ olarak forma yazar; kendi satış fiyatınızı kontrol edin." }));
+    box.append(el("div", { class: "muted small-note", text: "Bunlar arama motoru sonuçlarından okunan TAHMİNİ fiyatlardır: sayfa eski/kalkmış olabilir, kampanya yansımamış olabilir, farklı model/RAM/SSD konfigürasyonu çıkabilir. Fiyatı mutlaka “Pazar yerinde ara” ile kendiniz doğrulayıp sonra kullanın." }));
   }
   async function scCopyLink(url, btn) {
     const label = btn.querySelector("span");
