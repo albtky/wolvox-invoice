@@ -1867,40 +1867,69 @@
   }
   // ---- "Sanal pazar fiyatı": ürün adıyla Trendyol / Hepsiburada / n11 / İdefix liste fiyatı TAHMİNİ (web arama + yapay zekâ). Seçilen fiyat forma (KDV dahil ₺) yazılır ----
   const MP_ICON = { trendyol: "T", hepsiburada: "H", n11: "n11", idefix: "i" };
-  async function scMarket() {
-    const box = clear($("sc-market-result")), btn = $("sc-market-btn");
+  // Pazar yerlerinin kendi arama sayfaları (tarayıcıda doğrulandı: trendyol /sr?q=, n11 /arama?q=, idefix /arama?q=; hepsiburada /ara?q=)
+  const MP_SITES = [
+    { key: "trendyol", name: "Trendyol", url: "https://www.trendyol.com/sr?q=" },
+    { key: "hepsiburada", name: "Hepsiburada", url: "https://www.hepsiburada.com/ara?q=" },
+    { key: "n11", name: "n11", url: "https://www.n11.com/arama?q=" },
+    { key: "idefix", name: "İdefix", url: "https://www.idefix.com/arama?q=" },
+  ];
+
+  /** Pazar fiyatı girişi: "27.999" ya da "27.999,90" binlik ayraçlı Türk biçimidir (parseTr tek noktayı ondalık sayar: 27.999 → 27,999); gerisi parseTr. */
+  function parseMarketPrice(s) {
+    const x = String(s || "").trim().replace(/\s|₺|TL/gi, "");
+    if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(x)) return parseTr(x.replace(/\./g, ""));
+    return parseTr(x);
+  }
+
+  /** Sanal pazar fiyatı: GÜVENİLİR yol = her pazar yerinde ürünü arayıp gerçek fiyatı görmek ve yazmak. Otomatik tahmin (arama motoru özeti) yalnızca isteğe bağlı, yanlış çıkabilir. */
+  function scMarket() {
+    const box = clear($("sc-market-result"));
     const name = $("sc-name").value.trim();
-    if (name.length < 3) { alerts(box, ["Önce ürün adını yazın (ya da etiketten okutun); araştırma ürün adıyla yapılır."], "alert-warn"); return; }
+    if (name.length < 3) { alerts(box, ["Önce ürün adını yazın (ya da etiketten okutun); pazar yerlerinde bu adla aranır."], "alert-warn"); return; }
+    const q = el("input", { id: "mp-query", value: name, maxlength: "200", "aria-label": "Pazar yerlerinde aranacak ifade" });
+    const rows = MP_SITES.map((s) => {
+      const price = el("input", { class: "mp-input", inputmode: "decimal", placeholder: "Fiyat (₺, KDV dahil)", "aria-label": s.name + " fiyatı" });
+      const use = el("button", { class: "btn btn-primary btn-sm", type: "button", disabled: true, onclick: () => { const v = parseMarketPrice(price.value); if (v > 0) scUseMarketPrice(v, s.name); } }, el("span", { text: "Bu fiyatı kullan" }));
+      price.addEventListener("input", () => { use.disabled = !(parseMarketPrice(price.value) > 0); });
+      const link = el("a", { class: "btn btn-ghost btn-sm", target: "_blank", rel: "noopener", href: s.url + encodeURIComponent(name) }, el("span", { text: "Pazar yerinde ara" }));
+      q.addEventListener("input", () => { link.href = s.url + encodeURIComponent(q.value.trim() || name); });
+      const est = el("div", { class: "mp-est" });
+      return { s, price, est, row: el("div", { class: "mp-row mp-row-manual" },
+        el("span", { class: "mp-ico mp-" + s.key, "aria-hidden": "true", text: MP_ICON[s.key] }),
+        el("div", { class: "mp-main" }, el("strong", { text: s.name }), est),
+        el("div", { class: "mp-actions mp-actions-manual" }, link, price, use)) };
+    });
+    const auto = el("button", { class: "btn btn-ghost btn-sm", type: "button", onclick: () => scMarketAuto(q.value.trim() || name, rows, auto) }, el("span", { text: "Otomatik tahmin getir (deneysel)" }));
+    box.append(
+      el("div", { class: "muted small-note", text: "Her pazar yerinde “Pazar yerinde ara” ile ürünü açıp güncel fiyatı görün, fiyatı yazın ve “Bu fiyatı kullan”a basın (KDV dahil ₺ yazın). Fiyatı yazdığınız KDV hariç çevrilip WOLVOX'a öyle yazılır." }),
+      el("label", { class: "mp-q" }, el("span", { class: "lbl", text: "Aranacak ifade" }), q),
+      el("div", { class: "mp-list" }, rows.map((r) => r.row)),
+      el("div", { class: "mp-auto" }, auto, el("small", { class: "muted", text: "Arama motoru özetinden okunur; çoğu zaman farklı model/fiyat çıkar, güvenmeyin." })));
+  }
+
+  async function scMarketAuto(name, rows, btn) {
     btn.disabled = true;
-    box.append(el("div", { class: "row muted" }, el("span", { class: "spinner" }), "Pazar yerlerinde fiyat araştırılıyor… (10-30 sn)"));
-    let r;
-    try { r = await api("/cards/stocks/market-prices", { method: "POST", body: { name, barcode: $("sc-barcode").value.trim() || null } }); }
-    catch (e) { clear(box); alerts(box, [e.message], "alert-error"); btn.disabled = false; return; }
+    for (const r of rows) clear(r.est).append(el("small", { class: "muted", text: "Aranıyor…" }));
+    let res;
+    try { res = await api("/cards/stocks/market-prices", { method: "POST", body: { name, barcode: $("sc-barcode").value.trim() || null } }); }
+    catch (e) { for (const r of rows) clear(r.est); alerts($("sc-market-result"), [e.message], "alert-error"); btn.disabled = false; return; }
     btn.disabled = false;
-    clear(box);
-    if (r.error_code) { alerts(box, r.errors, "alert-error"); return; }
-    const items = r.items || [];
-    if (!items.length) { alerts(box, ["Pazar yeri bilgisi alınamadı."], "alert-warn"); return; }
-    box.append(el("div", { class: "mp-list" }, items.map((o) => {
-      const found = o.source !== "ARAMA";   // ARAMA: arama sonucunda bu pazar yerinden sayfa bulunamadı; yalnızca pazar yerinin kendi arama bağlantısı var
-      const priced = found && o.price_try !== null && o.price_try !== undefined;
-      const exact = found && o.exact === true && o.same_product !== false && !o.spec_note;   // model kodu aynı olsa da bellek/depolama farklıysa "aynı" sayılmaz
-      const actions = [];
-      if (found) actions.push(el("a", { class: "btn btn-ghost btn-sm", href: o.url, target: "_blank", rel: "noopener" }, el("span", { text: "Ürün sayfası" })));
-      actions.push(el("a", { class: "btn btn-ghost btn-sm", href: o.search_url, target: "_blank", rel: "noopener", title: "Pazar yerinde bu ürünü kendiniz arayın (her zaman açılır)" }, el("span", { text: "Pazar yerinde ara" })));
-      if (priced) actions.push(el("button", { class: "btn " + (exact ? "btn-primary" : "btn-ghost") + " btn-sm", type: "button", onclick: () => scUseMarketPrice(o.price_try, o.marketplace) }, el("span", { text: exact ? "Bu fiyatı kullan" : "Yine de kullan" })));
-      const status = !found ? "Sonuç bulunamadı — pazar yerinde arayın"
-        : exact ? null : o.spec_note ? "Aynı model kodu ama konfigürasyon farklı — doğrulayın" : o.exact === false || o.same_product === false ? "Benzer ürün (farklı model/konfigürasyon olabilir) — doğrulayın" : null;
-      return el("div", { class: "mp-row" },
-        el("span", { class: "mp-ico mp-" + o.key, "aria-hidden": "true", text: MP_ICON[o.key] || "?" }),
-        el("div", { class: "mp-main" }, el("strong", { text: o.marketplace }), found ? el("small", { text: o.title || o.url, title: o.title || "" }) : null,
-          exact ? el("small", { class: "mp-exact", text: "Aynı model kodu" }) : null,
-          status ? el("small", { class: "ct-neg", text: status }) : null,
-          o.spec_note ? el("small", { class: "ct-neg", text: o.spec_note }) : null),
-        el("span", { class: "mp-price", text: priced ? money.format(o.price_try) + " ₺" : "—" }),
-        el("div", { class: "mp-actions" }, actions));
-    })));
-    box.append(el("div", { class: "muted small-note", text: "Bunlar arama motoru sonuçlarından okunan TAHMİNİ fiyatlardır: sayfa eski/kalkmış olabilir, kampanya yansımamış olabilir, farklı model/RAM/SSD konfigürasyonu çıkabilir. Fiyatı mutlaka “Pazar yerinde ara” ile kendiniz doğrulayıp sonra kullanın." }));
+    for (const r of rows) clear(r.est);
+    if (res.error_code) { alerts($("sc-market-result"), res.errors, "alert-error"); return; }
+    for (const o of res.items || []) {
+      const r = rows.find((x) => x.s.key === o.key);
+      if (!r || o.source === "ARAMA") { if (r) r.est.append(el("small", { class: "muted", text: "Otomatik sonuç bulunamadı" })); continue; }
+      const exact = o.exact === true && o.same_product !== false && !o.spec_note;
+      const hasPrice = o.price_try !== null && o.price_try !== undefined;
+      r.est.append(
+        el("small", { text: o.title || "" }),
+        hasPrice ? el("small", { class: exact ? "mp-exact" : "ct-neg", text: "Tahmin: " + money.format(o.price_try) + " ₺ — " + (exact ? "aynı model kodu, yine de doğrulayın" : "FARKLI ürün/model olabilir") }) : el("small", { class: "muted", text: "Fiyat okunamadı" }),
+        o.spec_note ? el("small", { class: "ct-neg", text: o.spec_note }) : null,
+        el("span", { class: "mp-est-actions" },
+          el("a", { href: o.url, target: "_blank", rel: "noopener", text: "Bulunan sayfa" }),
+          hasPrice ? el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Tahmini yaz", onclick: () => { r.price.value = String(o.price_try).replace(".", ","); r.price.dispatchEvent(new Event("input", { bubbles: true })); r.price.focus(); } }) : null));
+    }
   }
   async function scCopyLink(url, btn) {
     const label = btn.querySelector("span");

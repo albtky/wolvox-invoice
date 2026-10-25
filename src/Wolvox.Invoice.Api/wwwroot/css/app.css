@@ -1094,3 +1094,15 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
 @media (min-width: 701px) { .mp-row { grid-template-columns: auto minmax(0, 1fr) auto auto; } .mp-actions { grid-column: auto; } }
 .mp-main .mp-url { font-size: .75rem; opacity: .8; }
 .mp-main .mp-exact { color: var(--success-2, #12902d); font-weight: 650; }
+
+/* Sanal pazar fiyatı: elle fiyat girişi (güvenilir yol) + isteğe bağlı otomatik tahmin */
+.mp-q { display: block; margin-top: .6rem; }
+.mp-q input { width: 100%; }
+.mp-row-manual { grid-template-columns: auto minmax(0, 1fr); }
+.mp-actions-manual { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; justify-content: flex-start; }
+.mp-actions-manual .mp-input { flex: 1 1 9rem; min-width: 0; max-width: 14rem; }
+.mp-est { display: flex; flex-direction: column; gap: .1rem; }
+.mp-est small { overflow: hidden; text-overflow: ellipsis; }
+.mp-est-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin-top: .2rem; }
+.mp-auto { margin-top: .7rem; display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+@media (min-width: 701px) { .mp-row-manual { grid-template-columns: auto minmax(0, 1fr) auto; } .mp-actions-manual { grid-column: auto; justify-content: flex-end; } }
