@@ -516,11 +516,10 @@ switch ("$method $route") {
         [, $raw] = body(MAX_IMAGE_BODY_BYTES);   // stok kartı resim (base64) taşıyabilir; .NET tarafı 3 MB'ı doğrular
         forward($gateway, 'POST', $route, $username, $ip, null, $raw);
 
-    case 'POST /cards/stocks/market-prices':
-        // Sanal pazar fiyat araştırması (arama API'si kotası sınırlı): kullanıcı başına dakikada 5, saatte 40
-        limit('ai:' . strtolower($username), 5, 60);
-        limit('market:' . strtolower($username), 40, 3600);
-        [, $raw] = body();
+    case 'POST /cards/stocks/market-paste':
+        // Sanal pazar fiyatı: yapıştırılan sayfa metni (en fazla 300.000 karakter) .NET'te ayrıştırılır; dışarıya istek yok
+        limit('market:' . strtolower($username), 120, 3600);
+        [, $raw] = body(MAX_IMAGE_BODY_BYTES);
         forward($gateway, 'POST', $route, $username, $ip, null, $raw);
 
     case 'POST /cards/stocks/label':

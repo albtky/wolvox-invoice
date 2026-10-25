@@ -35,7 +35,6 @@ public static class WebSetup
         s.AddSingleton(ai);
         s.AddHttpClient<AiInvoiceParser>(c => c.Timeout = ai.Timeout + TimeSpan.FromSeconds(5));
         s.AddHttpClient<AiLabelReader>(c => c.Timeout = ai.Timeout + TimeSpan.FromSeconds(5));
-        s.AddHttpClient<MarketPriceService>(c => c.Timeout = ai.Timeout + TimeSpan.FromSeconds(40));   // Tavily araması (≤ 25 sn × birkaç çağrı) + fiyat çıkarımı   // etiket fotoğrafı okuma (görüntü destekli model)
         s.AddScoped<WebInvoiceService>();
         s.AddScoped<IncomingPurchaseService>();
         s.AddScoped<RecurringService>();   // periyodik faturalar (plan + hatırlatma; WOLVOX'a yazmaz)
@@ -305,9 +304,9 @@ public static class WebSetup
         auth.MapPost("/cards/stocks/label", async (LabelRequest r, HttpContext ctx, AiLabelReader reader, WebUserStore users, CancellationToken ct) =>
             await AiLabelReader.HandleAsync(r, reader, users, ctx.User.Identity!.Name!, Ip(ctx), ct)).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
 
-        // Stok ekle → "Sanal pazar fiyatı": Trendyol / Hepsiburada / n11 / İdefix liste fiyatı tahmini (web arama API'si + yapay zekâ; yalnızca ürün adı dışarı gider; WOLVOX'a yazmaz)
-        auth.MapPost("/cards/stocks/market-prices", async (MarketPriceRequest r, HttpContext ctx, MarketPriceService svc, WebUserStore users, CancellationToken ct) =>
-            await MarketPriceService.HandleAsync(r, svc, users, ctx.User.Identity!.Name!, Ip(ctx), ct)).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
+        // Stok ekle → "Sanal pazar fiyatı": kullanıcının pazar yerinden kopyalayıp yapıştırdığı sayfa metninden fiyat okur (dışarıya istek yok; WOLVOX'a yazmaz)
+        auth.MapPost("/cards/stocks/market-paste", (MarketPasteRequest r, HttpContext ctx, WebUserStore users) =>
+            MarketPasteParser.Handle(r, users, ctx.User.Identity!.Name!, Ip(ctx))).AddEndpointFilter(Csrf);
 
         auth.MapGet("/prices/lookup", async (string? code, PriceLookupService svc, CancellationToken ct) =>
             Results.Json(await svc.LookupAsync(code, ct)));
