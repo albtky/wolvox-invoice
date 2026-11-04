@@ -461,6 +461,21 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
 /* Banka sayfası: kartlar arasında Gelen Faturalar sayfasındaki gibi boşluk */
 #bank-view > .card, #collection-view > .card, #customer-list-view > .card, #stock-list-view > .card { margin-bottom: 1.1rem; }
 #bank-view #bk-warnings:not(:empty), #collection-view #co-warnings:not(:empty), #customer-list-view #cl-msg:not(:empty), #stock-list-view #sl-msg:not(:empty) { margin-bottom: 1.1rem; }
+/* Sayım sayfası: üst düzey kartlar arası boşluk */
+#count-view > .card { margin-bottom: 1.1rem; }
+/* Sayım → Stok ara: depo kutucukları */
+#sk-card input[type=search] { width: 100%; }
+#sk-detail { margin-top: 1rem; }
+.sk-head { display: flex; flex-direction: column; gap: .15rem; margin-bottom: .8rem; }
+.sk-head strong { font-size: 1.05rem; overflow-wrap: anywhere; }
+.sk-sub { margin: 1.1rem 0 .5rem; font-size: .95rem; }
+.depo-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: .7rem; }
+.depo-tile { display: flex; flex-direction: column; gap: .15rem; padding: .8rem .9rem; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-2); min-width: 0; }
+.depo-name { font-size: .8rem; font-weight: 600; color: var(--muted); overflow-wrap: anywhere; }
+.depo-qty { font-size: 1.5rem; line-height: 1.15; }
+.depo-tile.zero { opacity: .55; }
+.depo-tile.neg .depo-qty { color: var(--danger, #b42318); }
+.depo-tile.total { border-color: var(--primary-100); background: var(--primary-50, #eef6ff); }
 #customer-list-view .filter-card input, #stock-list-view .filter-card input { width: 100%; }
 #customer-list-view .form-actions, #stock-list-view .form-actions { align-items: center; }
 .filter-form { display: flex; align-items: flex-end; gap: .85rem; flex-wrap: wrap; }
@@ -657,7 +672,7 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
   .page-head p { display: none; }
   .page-head .btn-lg { min-height: 38px; padding: 0 .85rem; font-size: .88rem; border-radius: var(--radius-sm); }
   .main-col, .side-col { gap: .8rem; }
-  #bank-view > .card, #collection-view > .card, #customer-list-view > .card, #stock-list-view > .card { margin-bottom: .8rem; }
+  #bank-view > .card, #collection-view > .card, #customer-list-view > .card, #stock-list-view > .card, #count-view > .card { margin-bottom: .8rem; }
   .quick .card-head { margin-bottom: .6rem; }
   .quick .card-head p { display: none; }
   .quick .icon-tile { width: 36px; height: 36px; }

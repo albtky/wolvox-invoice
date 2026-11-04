@@ -121,6 +121,7 @@ public sealed class CompanyRuntime : IDisposable
         s.AddScoped<StockCountService>();
         s.AddScoped<CollectionService>();
         s.AddScoped<BankService>();
+        s.AddScoped<StockLookupService>();
         s.AddScoped<PriceLookupService>();
         s.AddScoped<AccountantService>();
         s.AddScoped<InvoiceReportService>();

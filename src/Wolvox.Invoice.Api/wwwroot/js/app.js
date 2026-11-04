@@ -3009,6 +3009,7 @@
     const s = ct.session, open = !!s && s.status === "OPEN";
     $("ct-session").hidden = !s;
     $("ct-list-card").hidden = !!s;
+    $("sk-card").hidden = !!s;   // Stok ara yalnızca sayım listesinde (oturum açıkken gizli)
     $("ct-new").hidden = !!s;
     if (!s) return;
     $("ct-s-title").textContent = s.title;
@@ -3648,6 +3649,73 @@
     document.addEventListener("visibilitychange", () => { if (document.hidden) stopCamera(); });   // arka plana geçince kamera kapanır
   }
   initCount();
+
+  // ---------- Sayım → Stok ara: barkod / stok kodu / ürün adı → depo bazında güncel adet (kutucuklar) + hangi sayımlarda sayıldı (salt okunur) ----------
+  // GET /stockcount/find?q= (aday stoklar) · GET /stockcount/find/{id} (depo adetleri + sayımlar). Adet = WOLVOX STOKHR bakiyesi (Σ giriş − Σ çıkış, depo adına göre).
+  const sk = { seq: 0, detailSeq: 0, items: [] };
+
+  function skTile(name, qty, opts = {}) {
+    return el("div", { class: "depo-tile" + (qty === 0 ? " zero" : qty < 0 ? " neg" : "") + (opts.total ? " total" : "") },
+      el("span", { class: "depo-name", text: name }),
+      el("strong", { class: "depo-qty num", text: num.format(qty) }),
+      opts.note ? el("small", { class: "muted", text: opts.note }) : null);
+  }
+
+  async function skOpen(item) {
+    clear($("sk-results"));
+    const box = clear($("sk-detail")), seq = ++sk.detailSeq;
+    box.append(el("div", { class: "list-empty", text: "Yükleniyor…" }));
+    let r;
+    try { r = await api("/stockcount/find/" + item.id); }
+    catch (e) { if (seq === sk.detailSeq) { clear(box); alerts(box, [e.message], "alert-error"); } return; }
+    if (seq !== sk.detailSeq) return;
+    clear(box);
+    if (r.error_code) { alerts(box, r.errors, "alert-error"); return; }
+    const s = r.item;
+    box.append(el("div", { class: "sk-head" }, el("strong", { text: s.name || s.code }),
+      el("small", { class: "muted", text: [s.code, s.barcode ? "Barkod " + s.barcode : null, s.unit].filter(Boolean).join(" · ") })));
+    const tiles = r.depots.map((d) => skTile(d.name, d.qty, d.is_main ? { note: "ana depo" } : {}));
+    if (r.unassigned !== 0) tiles.push(skTile("Depo belirtilmemiş", r.unassigned, { note: "hareketinde depo adı yok" }));
+    tiles.push(skTile("Toplam", r.total, { total: true, note: r.as_of + " itibarıyla" }));
+    box.append(el("div", { class: "depo-tiles" }, tiles));
+    box.append(el("h3", { class: "sk-sub", text: "Sayımlarda" }));
+    if (!r.counts.length) box.append(el("div", { class: "list-empty", text: "Bu ürün henüz hiçbir sayımda okutulmamış." }));
+    else box.append(el("div", { class: "ct-sessions" }, r.counts.map((c) =>
+      el("div", { class: "ct-sess" },
+        el("div", { class: "ct-sess-main" }, el("strong", { text: c.title }), el("small", { class: "muted", text: [trDate(c.date), c.depo].filter(Boolean).join(" · ") })),
+        el("div", { class: "ct-sess-end" }, badge(c.status === "POSTED" ? "İşlendi" : c.status === "CANCELLED" ? "İptal" : "Açık", c.status === "POSTED" ? "badge-ok" : ""),
+          el("strong", { class: "num", text: num.format(c.counted) + " sayıldı" }),
+          el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Aç", onclick: () => openCount(c.session_id) }))))));
+  }
+
+  /** Arama: openFirst (Enter / okuyucu) ilk adayı hemen açar; aksi halde tek aday ya da kesin barkod/kod eşleşmesi otomatik açılır. */
+  async function skRun(q, openFirst) {
+    const res = clear($("sk-results")), seq = ++sk.seq;
+    if (!q.trim()) { clear($("sk-detail")); return; }
+    let r;
+    try { r = await api("/stockcount/find?q=" + encodeURIComponent(q.trim())); }
+    catch (e) { if (seq === sk.seq) res.append(empty(e.message)); return; }
+    if (seq !== sk.seq) return;
+    if (r.error_code) { res.append(empty((r.errors || [])[0] || "Arama yapılamadı.")); return; }
+    sk.items = r.items || [];
+    if (!sk.items.length) { clear($("sk-detail")); res.append(empty("Eşleşen stok bulunamadı.")); return; }
+    if (openFirst || sk.items.length === 1 || (sk.items[0].exact && !sk.items[1]?.exact)) { skOpen(sk.items[0]); return; }
+    clear($("sk-detail"));
+    res.append(...[suggestHint(sk.items), ...sk.items.map((it) => el("button", { class: "result", type: "button", onclick: () => skOpen(it) },
+      el("div", { class: "result-main" }, el("strong", { text: it.name || it.code }),
+        el("small", { text: [it.code, it.barcode ? "Barkod " + it.barcode : null, it.unit].filter(Boolean).join(" · ") }))))].filter(Boolean));
+  }
+  const skSearch = debounce((q) => skRun(q, false), 250);
+
+  function initStockFind() {
+    $("sk-q").addEventListener("input", (e) => skSearch(e.target.value));
+    $("sk-q").addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();   // okuyucu Enter gönderir: beklemeden ara ve ilk adayı aç
+      skRun(e.target.value, true);
+    });
+  }
+  initStockFind();
 
   // ---------- Cari listesi → Düzenle: WOLVOX cari kartında sınırlı düzenleme ----------
   // GET /cards/customers/{id} (kartın güncel hali) · POST /cards/customers/{id}/update (ünvan/ad-soyad, vergi dairesi, adres, il, ilçe, telefon, e-posta).

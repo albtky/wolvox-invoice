@@ -176,6 +176,8 @@ public static class GatewaySetup
             Results.Json(await svc.ReverseAsync(id, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
         g.MapPost("/stockcount/{id}/cancel", (string id, HttpContext ctx, StockCountService svc) =>
             Results.Json(svc.Cancel(id, AuditUser(ctx), ClientIp(ctx))));
+        g.MapGet("/stockcount/find", async (string? q, StockLookupService svc, CancellationToken ct) => Results.Json(await svc.FindAsync(q, ct)));
+        g.MapGet("/stockcount/find/{id:long}", async (long id, StockLookupService svc, CancellationToken ct) => Results.Json(await svc.DetailAsync(id, ct)));
         g.MapGet("/stockcount/{id}/preview", async (string id, StockCountService svc, CancellationToken ct) =>
             Results.Json(await svc.PreviewAsync(id, ct)));
 

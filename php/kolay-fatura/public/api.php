@@ -345,6 +345,12 @@ if ($method === 'POST' && preg_match('#^/bank/([0-9a-f]{32})/(assign|skip|post|r
     forward($gateway, 'POST', '/bank/' . $m[1] . '/' . $m[2], $username, $ip, null, $raw);
 }
 
+// Sayım → Stok ara: stok kimliği rakam; WOLVOX salt okunur (depo bazında adet + sayımlar)
+if ($method === 'GET' && preg_match('#^/stockcount/find/(\d{1,9})$#D', $route, $m)) {
+    limit('stockfind:' . strtolower($username), 3000, 3600);
+    forward($gateway, 'GET', $route, $username, $ip);
+}
+
 // Stok sayımı: oturum kimliği 32 hex, stok BLKODU rakam (CSRF yukarıda POST için zorunlu). WOLVOX salt okunur; stok güncelleme yok. Gövde .NET'te doğrulanır.
 if ($method === 'GET' && preg_match('#^/stockcount/([0-9a-f]{32})(/preview)?$#D', $route, $m)) {
     limit('stockcount:' . strtolower($username), 3000, 3600);
@@ -520,6 +526,10 @@ switch ("$method $route") {
     case 'GET /recurring/summary':
         // Periyodik faturalar: plan listesi + hatırlatma sayısı (entegrasyonun kendi deposu; EDM'ye gitmez)
         forward($gateway, 'GET', $route, $username, $ip);
+
+    case 'GET /stockcount/find':
+        limit('stockfind:' . strtolower($username), 3000, 3600);
+        forward($gateway, 'GET', $route, $username, $ip, ['q' => mb_substr((string)($_GET['q'] ?? ''), 0, 100)]);
 
     case 'GET /stockcount/depots':
     case 'GET /stockcount':

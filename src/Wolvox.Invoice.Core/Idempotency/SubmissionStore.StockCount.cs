@@ -4,6 +4,9 @@ using Wolvox.Invoice.Core.StockCount;
 
 namespace Wolvox.Invoice.Core.Idempotency;
 
+/// <summary>Bir stokun bir sayım oturumundaki satırı (Stok ara: "hangi sayımlarda sayıldı").</summary>
+public sealed record StockCountOccurrence(string SessionId, string Title, string Depo, string Status, DateTimeOffset CreatedAt, decimal Counted, int Scans);
+
 /// <summary>
 /// Stok sayım oturumları (barkod okutma + adet): entegrasyonun kendi SQLite deposunda, şirket başına. WOLVOX'a hiçbir şey yazmaz.
 /// Adetler TEXT (decimal, invariant) saklanır; ikili kayan nokta yok.
@@ -79,6 +82,26 @@ public sealed partial class SubmissionStore
             using var r = cmd.ExecuteReader();
             var list = new List<StockCountSession>();
             while (r.Read()) list.Add(ReadSession(r));
+            return list;
+        }
+    }
+
+    /// <summary>Bir stokun geçtiği sayım oturumları (en yeni önce, en çok 50): oturum, depo, durum, sayılan adet.</summary>
+    public IReadOnlyList<StockCountOccurrence> ListStockCountOccurrences(long stockId)
+    {
+        lock (_gate)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT s.id, s.title, s.depo, s.status, s.created_at, i.counted, i.scans
+                FROM stock_count_items i JOIN stock_count_sessions s ON s.id = i.session_id
+                WHERE i.stock_id = $k ORDER BY s.created_at DESC LIMIT 50
+                """;
+            cmd.Parameters.AddWithValue("$k", stockId);
+            using var r = cmd.ExecuteReader();
+            var list = new List<StockCountOccurrence>();
+            while (r.Read())
+                list.Add(new StockCountOccurrence(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), ParseTs(r.GetString(4)), ParseDec(r.GetString(5)), r.GetInt32(6)));
             return list;
         }
     }
