@@ -183,6 +183,8 @@ public static class GatewaySetup
             Results.Json(await svc.AssignAsync(id, i, AuditUser(ctx), ClientIp(ctx), ct)));
         g.MapPost("/bank/{id}/skip", (string id, BankNoteDto i, HttpContext ctx, BankService svc) =>
             Results.Json(svc.Skip(id, i, AuditUser(ctx), ClientIp(ctx))));
+        g.MapPost("/bank/{id}/post", (string id, BankPostDto i, HttpContext ctx, BankService svc) =>
+            Results.Json(svc.Post(id, i, AuditUser(ctx), ClientIp(ctx)))).RequireRateLimiting("gateway-ai");
         g.MapPost("/bank/{id}/reset", (string id, HttpContext ctx, BankService svc) =>
             Results.Json(svc.Reset(id, AuditUser(ctx), ClientIp(ctx))));
 

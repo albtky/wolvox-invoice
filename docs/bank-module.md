@@ -24,9 +24,24 @@ Yalnızca `.xls` (Excel 97-2003) desteklenir; `.xlsx`/CSV ve başka bankalar iç
 - Sunucu: `Core/Idempotency/SubmissionStore.Bank.cs` (`bank_rows`, `bank_party_map`), `Api/Web/BankService.cs`; uçlar `GET /bank`, `POST /bank/import`, `POST /bank/{id}/assign|skip|reset` (web + PHP geçidi + `php/kolay-fatura/public/api.php`). `BankService` hem `WebSetup` hem `CompanyRuntime`'a kayıtlı.
 - Testler: `tests/js/bank-statement.test.js` (`node …`; gerçek dosya yolu verilirse `.xls` okuyucu da denenir), `tests/Wolvox.Invoice.Tests/BankStoreTests.cs`.
 
-## 4. Faz 2 (yapılmadı): WOLVOX'a işleme
+## 4. Faz 2 (kullanıcı kararı 2026-11-04): işleme biçimi anahtarı — arayüz hazır, WOLVOX yazımı AÇIK DEĞİL
 
-Gerekenler, sırayla: (1) WOLVOX'ta banka hareketi kayıt modelini **salt okunur** keşfet (muhtemelen `BANKAHR` + bağlı `CARIHR`, banka hesabı kartı `BANKA…`; kolonlar, evrak sayacı, kur/tutar alanları — **doğrulanmadı**); (2) 001 + 007'den gerçek referans kayıtlar yakala, `CollectionWriteService` gibi plan + `compare-golden`; (3) `WOLVOX_ALLOW_BANK_WRITE` bayrağı + `WriteGuard` + `config\wolvox-bank-zeros.json`; (4) hareket başına bir kez yazım (`bank_rows.id`), ilk deneme WEB test DB'de kullanıcı yedek + onayıyla. Karar bekleyen: banka hesabı ↔ WOLVOX banka kartı eşlemesi (IBAN ile), tahsilat/tediye yönü (giriş = cari alacak, çıkış = cari borç).
+Banka sayfasının üstünde **işleme biçimi** anahtarı (Banka / Cari; seçim tarayıcıda hatırlanır). Eşlenmiş her hareketin yanında "WOLVOX'a işle (Banka|Cari)" + sayfa içi onay (`POST /bank/{id}/post`, `mode: bank|cari`):
+
+- **Banka:** banka hesabı hareketi + cari hareketi (giriş = tahsilat: cari alacak, banka girişi; çıkış = tediye: cari borç, banka çıkışı).
+- **Cari:** yalnızca cari hareketi, açıklamada banka + tarih (tahsilat/tediye gibi); banka hesabına dokunulmaz.
+
+**Sunucu şimdilik `BANK_MODEL_UNVERIFIED` ile durur, hiçbir şey yazmaz.** Sebep: WOLVOX'taki kayıt biçimi referans hareketle doğrulanmadı (CLAUDE.md). Şemada bilinenler (`docs/schema/wolvox-schema-raw.txt`; davranış değil, yalnızca kolon adları): `BANKAHR` (BLKODU, EVRAK_NO, TARIHI, ISLEM_TURU, ACIKLAMA, TUTAR_BORC, TUTAR_ALACAK, BLHSKODU = banka hesabı, BLCRKODU, KPB_TUTARI, DOVIZ_ALIS/SATIS, …) ve `BANKA_HESAP` (BLKODU, BLBNKODU, HESAP_NO, TANIMI, IBAN_NO, …); `cari-hr-show` zaten `CARIHR.BLKODU` ← `BANKAHR.BLCHKODU` bağını okuyor, `CARIHR` üzerinde `BANKA_ADI` alanı var.
+
+### Doğrulama adımları (kullanıcının bilgisayarında, SALT OKUNUR; production'a yazma yok)
+
+CLI'yı kendi klasörüne derleyip (`dotnet build src\Wolvox.Invoice.Cli -c Release -o %TEMP%\cli-out`) her iki şirkette:
+
+1. `bank-accounts --company 001 --target prod` (ve `--company 007`): banka hesapları + IBAN'lar + hesap başına BANKAHR kullanımı. Ekstredeki IBAN (TR87 0006 2000 2120 0006 2952 38) hangi `BANKA_HESAP` kaydına denk geliyor?
+2. `cari-hr-scan --since 2026-01-01 --company 001 --target prod`: `arac=BANKA` satırlarından **tahsilat** (yön=A) ve **tediye** (yön=B) için birer örnek `CARIHR.BLKODU`; ayrıca `arac=-` (kasa/banka yok) bir **yalnız cari** örneği (Cari biçimi için; varsa açıklamasında banka/tarih geçen).
+3. `cari-hr-show <BLKODU> --company 001 --target prod`: CARIHR + BANKAHR dolu alanları. Çıktıyı (gizli değer içermez) paylaşın.
+
+Sonra (Claude, yerelde): `BankPlanBuilder`/`BankGoldenReader` (`Collection*` kalıbı) → `collection-plan` benzeri `bank-plan <BLKODU>` karşılaştırması (her iki biçim, TL; 001 + 007'den birer referans) → `WOLVOX_ALLOW_BANK_WRITE` bayrağı + `WriteGuard` + `config\wolvox-bank-zeros.json` → hareket başına bir kez yazım (`bank_rows.id`; POSTING → POSTED) → ilk gerçek deneme WEB test DB'de, kullanıcı yedek + açık onayıyla. Açık sorular: evrak numarası (CH sayacı mı, banka sayacı mı), banka hesabı ↔ IBAN eşlemesi, döviz hesabı (yalnız TL desteklenecek).
 
 ## 5. Doğrulama durumu
 

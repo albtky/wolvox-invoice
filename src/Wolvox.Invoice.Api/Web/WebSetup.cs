@@ -420,6 +420,8 @@ public static class WebSetup
             Results.Json(await svc.AssignAsync(id, i, ctx.User.Identity!.Name!, Ip(ctx), ct))).AddEndpointFilter(Csrf);
         auth.MapPost("/bank/{id}/skip", (string id, BankNoteDto i, HttpContext ctx, BankService svc) =>
             Results.Json(svc.Skip(id, i, ctx.User.Identity!.Name!, Ip(ctx)))).AddEndpointFilter(Csrf);
+        auth.MapPost("/bank/{id}/post", (string id, BankPostDto i, HttpContext ctx, BankService svc) =>
+            Results.Json(svc.Post(id, i, ctx.User.Identity!.Name!, Ip(ctx)))).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
         auth.MapPost("/bank/{id}/reset", (string id, HttpContext ctx, BankService svc) =>
             Results.Json(svc.Reset(id, ctx.User.Identity!.Name!, Ip(ctx)))).AddEndpointFilter(Csrf);
 

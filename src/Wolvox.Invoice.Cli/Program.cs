@@ -72,6 +72,7 @@ try
         case "cari-hr-scan":
         case "cari-hr-show":
         case "counters-list":
+        case "bank-accounts":
         case "collection-tl-scan":
         case "cari-hr-deleted":
         case "stock-price":

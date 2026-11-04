@@ -3648,8 +3648,31 @@
   initCount();
 
   // ---------- Banka hareketleri (Faz 1): ekstreyi tarayıcıda oku → içeri al → karşı tarafı cariye eşle (WOLVOX'a yazmaz) ----------
-  const bk = { parsed: null, rows: [], filter: "NEW", open: null, shown: 200, busy: false, seq: 0 };
+  const BK_MODE_KEY = "kf-bank-mode";
+  const bk = { mode: "bank", confirm: null, parsed: null, rows: [], filter: "NEW", open: null, shown: 200, busy: false, seq: 0 };
   const bkMsg = (list, cls) => alerts(clear($("bk-warnings")), list, cls);
+
+  const bkModeText = {
+    bank: "Banka: hareket banka hesabına ve cariye işlenir (banka hesabı hareketi + cari hareketi).",
+    cari: "Cari: yalnızca cariye işlenir; açıklamada banka ve tarih bilgisi olur (tahsilat / tediye gibi), banka hesabına dokunulmaz.",
+  };
+  function bkSetMode(m, save = true) {
+    bk.mode = m === "cari" ? "cari" : "bank"; bk.confirm = null;
+    segSet("bk-mode", bk.mode); $("bk-mode-hint").textContent = bkModeText[bk.mode];
+    if (save) { try { localStorage.setItem(BK_MODE_KEY, bk.mode); } catch { /* özel pencere */ } }
+    bkRender();
+  }
+
+  async function bkPost(row) {
+    if (bk.busy) return;
+    bk.busy = true;
+    let r;
+    try { r = await api("/bank/" + row.id + "/post", { method: "POST", body: { mode: bk.mode } }); } catch (e) { bk.busy = false; bkMsg([e.message], "alert-error"); return; }
+    bk.busy = false; bk.confirm = null;
+    if (r.error_code) { bkMsg(r.errors, r.error_code === "BANK_MODEL_UNVERIFIED" ? "alert-warn" : "alert-error"); bkRender(); return; }
+    bkMsg(["Hareket WOLVOX'a işlendi."], "alert-ok");
+    await loadBank(false);
+  }
 
   async function bkReadFile(file) {
     clear($("bk-summary")); $("bk-import").hidden = true; bk.parsed = null; bkMsg([], "");
@@ -3735,6 +3758,7 @@
     const end = [badge(incoming ? "Giriş" : "Çıkış", incoming ? "badge-ok" : "badge-warn"),
       el("strong", { class: "num", text: (incoming ? "+" : "") + money.format(row.amount) + " ₺" })];
     if (row.status === "ASSIGNED") end.push(badge((row.customer_name || row.customer_code) + " · " + row.customer_code, "badge-info", "user"),
+      el("button", { class: "btn btn-success btn-sm", type: "button", text: "WOLVOX'a işle (" + (bk.mode === "bank" ? "Banka" : "Cari") + ")", onclick: () => { bk.confirm = row.id; bkRender(); } }),
       el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Geri al", onclick: () => bkAct("/bank/" + row.id + "/reset") }));
     else if (row.status === "SKIPPED") end.push(badge("Atlandı", ""),
       el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Geri al", onclick: () => bkAct("/bank/" + row.id + "/reset") }));
@@ -3745,6 +3769,14 @@
       el("strong", { text: row.party || row.label || "Karşı taraf yok" }),
       el("small", { class: "muted", text: [shortDate(row.date), row.label, row.description].filter(Boolean).join(" · ") }));
     const wrap = el("div", { class: "ct-sess" }, main, el("div", { class: "ct-sess-end" }, ...end));
+    if (bk.confirm === row.id) {
+      const bank = bk.mode === "bank", what = incoming ? "tahsilat" : "tediye";
+      wrap.append(el("div", { class: "alert alert-warn span-all" },
+        el("div", { text: (bank ? "Banka hesabına ve cariye" : "Yalnızca cariye") + " " + what + " olarak işlensin mi? " + (row.customer_name || row.customer_code) + " · "
+          + shortDate(row.date) + " · " + money.format(Math.abs(row.amount)) + " ₺" }),
+        el("button", { class: "btn btn-primary btn-sm", type: "button", text: "Evet, işle", onclick: () => bkPost(row) }),
+        el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Vazgeç", onclick: () => { bk.confirm = null; bkRender(); } })));
+    }
     if (!open) return wrap;
     // Cari arama (karşı taraf adıyla başlar); sonuca tıklayınca eşlenir
     const remember = el("input", { type: "checkbox", id: "bk-remember", checked: !!row.party });
@@ -3778,6 +3810,10 @@
   }
 
   function initBank() {
+    $("bk-mode").addEventListener("click", (e) => { const b = e.target.closest("button[data-v]"); if (b) bkSetMode(b.dataset.v); });
+    let saved = "bank";
+    try { saved = localStorage.getItem(BK_MODE_KEY) || "bank"; } catch { /* özel pencere */ }
+    bkSetMode(saved, false);
     $("bk-file").addEventListener("change", (e) => bkReadFile(e.target.files && e.target.files[0]));
     $("bk-import").addEventListener("click", bkImport);
     $("bk-filter").addEventListener("click", (e) => {

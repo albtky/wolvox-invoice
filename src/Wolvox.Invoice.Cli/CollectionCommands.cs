@@ -14,6 +14,7 @@ static class CollectionCommands
         "cari-hr-scan" => await Scan(args, db),
         "cari-hr-show" => await Show(args, db),
         "counters-list" => await Counters(db),
+        "bank-accounts" => await BankAccounts(db),
         "collection-tl-scan" => await TlScan(args, db),
         "cari-hr-deleted" => await Deleted(args, db),
         "stock-price" => await StockPriceCheck(args, db),
@@ -292,6 +293,33 @@ static class CollectionCommands
         foreach (var l in rows) Console.WriteLine("  " + l);
         var mx = await db.QueryAsync("SELECT MAX(EVRAK_NO) FROM CARIHR WHERE EVRAK_NO STARTING WITH 'CH'", null, async r => { await r.ReadAsync(); return WolvoxReadOnlyDb.GetString(r, 0); });
         Console.WriteLine($"  CARIHR en büyük 'CH' evrak no: {mx}");
+        return 0;
+    }
+
+    /// <summary>Banka hesap kartları (BANKA_HESAP: kod, hesap no, tanım, IBAN) ve son 12 ayda BANKAHR kullanımı. SALT OKUNUR; banka modülü Faz 2 keşfi (docs/bank-module.md §4).</summary>
+    private static async Task<int> BankAccounts(WolvoxReadOnlyDb db)
+    {
+        var rows = await db.QueryAsync("SELECT BLKODU, BLBNKODU, HESAP_NO, TANIMI, IBAN_NO FROM BANKA_HESAP ORDER BY BLKODU", null, async r =>
+        {
+            var list = new List<string>();
+            while (await r.ReadAsync())
+                list.Add($"BLKODU={r.GetInt64(0)} BLBNKODU={WolvoxReadOnlyDb.GetInt(r, 1)} hesap_no='{WolvoxReadOnlyDb.GetString(r, 2)}' tanım='{WolvoxReadOnlyDb.GetString(r, 3)}' IBAN='{WolvoxReadOnlyDb.GetString(r, 4)}'");
+            return list;
+        });
+        Console.WriteLine($"BANKA_HESAP: {rows.Count} kayıt");
+        foreach (var l in rows) Console.WriteLine("  " + l);
+        var use = await db.QueryAsync("""
+            SELECT BLHSKODU, ISLEM_TURU, COUNT(*), MIN(BLKODU), MAX(BLKODU), MAX(TARIHI)
+            FROM BANKAHR WHERE COALESCE(SILINDI, 0) = 0 AND TARIHI >= @d GROUP BY 1, 2 ORDER BY 3 DESC
+            """, p => p.Add("@d", DateTime.Today.AddMonths(-12)), async r =>
+        {
+            var list = new List<string>();
+            while (await r.ReadAsync())
+                list.Add($"BLHSKODU={WolvoxReadOnlyDb.GetInt(r, 0)} ISLEM_TURU={WolvoxReadOnlyDb.GetInt(r, 1)} adet={r.GetInt64(2)} BANKAHR.BLKODU {r.GetInt64(3)}..{r.GetInt64(4)} son={r.GetDateTime(5):yyyy-MM-dd}");
+            return list;
+        });
+        Console.WriteLine($"BANKAHR son 12 ay (hesap / işlem türü), {use.Count} grup:");
+        foreach (var l in use) Console.WriteLine("  " + l);
         return 0;
     }
 

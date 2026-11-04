@@ -336,7 +336,7 @@ if ($method === 'POST' && preg_match('#^/collections/([0-9A-Za-z-]{16,64})/delet
 }
 
 // Banka modülü (Faz 1; WOLVOX'a yazmaz): hareket kimliği 32 hex (CSRF yukarıda POST için zorunlu); gövde .NET'te doğrulanır
-if ($method === 'POST' && preg_match('#^/bank/([0-9a-f]{32})/(assign|skip|reset)$#D', $route, $m)) {
+if ($method === 'POST' && preg_match('#^/bank/([0-9a-f]{32})/(assign|skip|post|reset)$#D', $route, $m)) {
     limit('bank:' . strtolower($username), 2000, 3600);
     $raw = '{}';
     if ($m[2] !== 'reset') {

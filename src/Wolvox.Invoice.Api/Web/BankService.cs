@@ -36,6 +36,12 @@ public sealed class BankAssignDto
     public string? Note { get; set; }
 }
 
+public sealed class BankPostDto
+{
+    /// <summary>"bank" = banka hesabı hareketi (+ cari hareketi); "cari" = yalnızca cari hareketi (açıklamada banka/tarih).</summary>
+    public string? Mode { get; set; }
+}
+
 public sealed class BankNoteDto
 {
     public string? Note { get; set; }
@@ -172,6 +178,25 @@ public sealed partial class BankService(SubmissionStore store, WolvoxReadOnlyDb 
         if (!store.UpdateBankRow(id!, BankRowStatus.Skipped, null, null, Clip(i.Note, 200), user)) return Fail("NOT_FOUND", "Hareket bulunamadı.");
         users.Audit(user, "bank_skip", "OK", id, ip);
         return new { Skipped = true };
+    }
+
+    /// <summary>
+    /// "WOLVOX'a işle" (Faz 2): eşlenmiş hareketi seçilen biçimle işler. <c>bank</c>: banka hesabı hareketi + cari hareketi; <c>cari</c>: yalnızca cari hareketi
+    /// (açıklamada banka ve tarih; tahsilat/tediye gibi). WOLVOX'taki kayıt modeli (BANKAHR/CARIHR kolonları, sayaç, banka hesabı eşlemesi) referans kayıtla
+    /// DOĞRULANMADIĞI için şimdilik hiçbir şey yazılmaz ve açık hatayla durulur; biçim ve hareket doğrulanır.
+    /// </summary>
+    public object Post(string id, BankPostDto i, string user, string? ip)
+    {
+        if (!IdPattern().IsMatch(id ?? "")) return Fail("VALIDATION_ERROR", "Geçersiz hareket kimliği.");
+        var mode = i.Mode?.Trim().ToLowerInvariant();
+        if (mode is not ("bank" or "cari")) return Fail("VALIDATION_ERROR", "İşleme biçimi 'bank' (banka hareketi) ya da 'cari' (yalnızca cari) olmalı.");
+        var row = store.GetBankRow(id!);
+        if (row is null) return Fail("NOT_FOUND", "Hareket bulunamadı.");
+        if (row.Status != BankRowStatus.Assigned || row.CustomerCode is null) return Fail("NOT_ASSIGNED", "Önce hareketi bir cariye eşleyin.");
+        users.Audit(user, "bank_post", "MODEL_UNVERIFIED", id, ip, mode);
+        return Fail("BANK_MODEL_UNVERIFIED",
+            "WOLVOX'a banka/cari hareketi yazımı henüz açılmadı: WOLVOX'taki kayıt biçimi gerçek bir referans hareketle doğrulanmadı (docs/bank-module.md §4). " +
+            "Hareket eşli kalır; hiçbir şey yazılmadı.");
     }
 
     /// <summary>Eşlemeyi ya da atlamayı geri alır (hareket yeniden "eşlenmemiş" olur). Hatırlanan eşleme silinmez.</summary>
