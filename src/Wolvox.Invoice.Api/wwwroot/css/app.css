@@ -458,6 +458,9 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
 
 /* ---------- faturalar sayfası ---------- */
 .filter-card { margin-bottom: 1.1rem; }
+/* Banka sayfası: kartlar arasında Gelen Faturalar sayfasındaki gibi boşluk */
+#bank-view > .card, #collection-view > .card { margin-bottom: 1.1rem; }
+#bank-view #bk-warnings:not(:empty), #collection-view #co-warnings:not(:empty) { margin-bottom: 1.1rem; }
 .filter-form { display: flex; align-items: flex-end; gap: .85rem; flex-wrap: wrap; }
 .filter-form label { display: flex; flex-direction: column; gap: .3rem; font-size: .86rem; font-weight: 600; color: var(--text-2); }
 .filter-form input[type=date] { min-width: 165px; }
@@ -652,6 +655,7 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
   .page-head p { display: none; }
   .page-head .btn-lg { min-height: 38px; padding: 0 .85rem; font-size: .88rem; border-radius: var(--radius-sm); }
   .main-col, .side-col { gap: .8rem; }
+  #bank-view > .card, #collection-view > .card { margin-bottom: .8rem; }
   .quick .card-head { margin-bottom: .6rem; }
   .quick .card-head p { display: none; }
   .quick .icon-tile { width: 36px; height: 36px; }
