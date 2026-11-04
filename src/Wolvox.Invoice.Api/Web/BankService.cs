@@ -3,8 +3,11 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Wolvox.Invoice.Adapters.Wolvox;
+using Wolvox.Invoice.Adapters.Wolvox.Bank;
 using Wolvox.Invoice.Adapters.Wolvox.Collection;
+using Wolvox.Invoice.Adapters.Wolvox.Write;
 using Wolvox.Invoice.Core.Auth;
+using Wolvox.Invoice.Core.Config;
 using Wolvox.Invoice.Core.Idempotency;
 
 namespace Wolvox.Invoice.Api.Web;
@@ -42,6 +45,12 @@ public sealed class BankPostDto
     public string? Mode { get; set; }
 }
 
+public sealed class BankAccountMapDto
+{
+    public string? Iban { get; set; }
+    public long? AccountId { get; set; }
+}
+
 public sealed class BankNoteDto
 {
     public string? Note { get; set; }
@@ -52,8 +61,29 @@ public sealed class BankNoteDto
 /// WOLVOX'a HİÇBİR ŞEY YAZMAZ; yalnızca cari varlığı salt okunur doğrulanır. WOLVOX'a işleme (banka hareketi + cari) ayrı bir aşamadır ve
 /// WOLVOX'taki banka hareketi biçimi referans kayıtla doğrulanmadan kodlanmaz.
 /// </summary>
-public sealed partial class BankService(SubmissionStore store, WolvoxReadOnlyDb db, WebUserStore users, ILogger<BankService> log)
+public sealed partial class BankService(SubmissionStore store, WolvoxReadOnlyDb db, WebUserStore users, IntegrationOptions options,
+    IReadOnlyDictionary<string, string> env, ApiPaths paths, ILogger<BankService> log)
 {
+    public const string WriteFlag = "WOLVOX_ALLOW_BANK_WRITE";
+    public const string ProfileFile = "wolvox-bank-zeros.json";
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> WriteLocks = new(StringComparer.OrdinalIgnoreCase);
+
+    public bool WriteFlagOn => bool.TryParse(env.GetValueOrDefault(WriteFlag), out var v) && v;
+
+    /// <summary>WRITE: gerçekten yazılır · DRY_RUN: yalnızca plan · DISABLED: banka yazma izni kapalı.</summary>
+    public string WriteMode => options.DryRun || !options.AllowDirectDbWrite ? "DRY_RUN" : WriteFlagOn ? "WRITE" : "DISABLED";
+
+    private string? FindProfile()
+    {
+        var dir = new DirectoryInfo(paths.Root);
+        for (var i = 0; i < 4 && dir is not null; i++, dir = dir.Parent)
+        {
+            var p = Path.Combine(dir.FullName, "config", ProfileFile);
+            if (File.Exists(p)) return p;
+        }
+        return null;
+    }
+
     public const int MaxRows = 2000;
     private static readonly CultureInfo Tr = new("tr-TR");
 
@@ -83,7 +113,7 @@ public sealed partial class BankService(SubmissionStore store, WolvoxReadOnlyDb 
     private static object Dto(BankRow r) => new
     {
         r.Id, r.Iban, r.AccountLabel, Date = r.TxDate, r.Description, r.Label, r.Amount, r.Balance, r.ReceiptNo, r.Party, r.Status,
-        r.CustomerCode, r.CustomerName, r.Note, r.ImportedBy, r.UpdatedBy,
+        r.CustomerCode, r.CustomerName, r.Note, r.ImportedBy, r.UpdatedBy, r.PostMode, r.EvrakNo, r.CarihrId,
     };
 
     /// <summary>Arayüz açılışı: içeri alınmış hareketler (yeni tarih önce) ve durum sayıları.</summary>
@@ -96,9 +126,11 @@ public sealed partial class BankService(SubmissionStore store, WolvoxReadOnlyDb 
             Counts = new
             {
                 New = rows.Count(r => r.Status == BankRowStatus.New), Assigned = rows.Count(r => r.Status == BankRowStatus.Assigned),
-                Skipped = rows.Count(r => r.Status == BankRowStatus.Skipped),
+                Skipped = rows.Count(r => r.Status == BankRowStatus.Skipped), Posted = rows.Count(r => r.Status is BankRowStatus.Posted or BankRowStatus.Posting),
             },
             Truncated = rows.Count >= 2000,
+            Mode = WriteMode, WriteEnabled = WriteMode == "WRITE",
+            AccountMap = store.GetBankAccountMap().ToDictionary(kv => kv.Key, kv => new { Id = kv.Value.AccountId, kv.Value.Label }),
         };
     }
 
@@ -154,6 +186,7 @@ public sealed partial class BankService(SubmissionStore store, WolvoxReadOnlyDb 
         if (!IdPattern().IsMatch(id ?? "")) return Fail("VALIDATION_ERROR", "Geçersiz hareket kimliği.");
         var row = store.GetBankRow(id!);
         if (row is null) return Fail("NOT_FOUND", "Hareket bulunamadı.");
+        if (row.Status is BankRowStatus.Posting or BankRowStatus.Posted) return Fail("ALREADY_POSTED", "Bu hareket WOLVOX'a işlenmiş (ya da işleniyor); eşlemesi değiştirilemez.");
         if (string.IsNullOrWhiteSpace(i.CustomerCode)) return Fail("VALIDATION_ERROR", "Cari seçilmedi.");
         var code = i.CustomerCode.Trim();
         if (await new CollectionWriteService(db).FindCustomerIdAsync(code, ct) is null) return Fail("CUSTOMER_NOT_FOUND", $"Cari bulunamadı: {code}");
@@ -175,34 +208,136 @@ public sealed partial class BankService(SubmissionStore store, WolvoxReadOnlyDb 
     public object Skip(string id, BankNoteDto i, string user, string? ip)
     {
         if (!IdPattern().IsMatch(id ?? "")) return Fail("VALIDATION_ERROR", "Geçersiz hareket kimliği.");
+        if (store.GetBankRow(id!) is { Status: BankRowStatus.Posting or BankRowStatus.Posted }) return Fail("ALREADY_POSTED", "Bu hareket WOLVOX'a işlenmiş; atlanamaz.");
         if (!store.UpdateBankRow(id!, BankRowStatus.Skipped, null, null, Clip(i.Note, 200), user)) return Fail("NOT_FOUND", "Hareket bulunamadı.");
         users.Audit(user, "bank_skip", "OK", id, ip);
         return new { Skipped = true };
     }
 
+    /// <summary>WOLVOX banka hesapları + ekstre IBAN eşlemeleri (hesap seçimi için; WOLVOX salt okunur).</summary>
+    public async Task<object> AccountsAsync(CancellationToken ct)
+    {
+        var list = await new BankWriteService(db).ListAccountsAsync(ct);
+        return new
+        {
+            Accounts = list.Select(a => new { a.Id, a.Label, a.Iban }).ToList(),
+            Map = store.GetBankAccountMap().ToDictionary(kv => kv.Key, kv => new { Id = kv.Value.AccountId, kv.Value.Label }),
+        };
+    }
+
+    /// <summary>Ekstre IBAN'ını bir WOLVOX banka hesabına eşler (Banka biçimi için gerekli).</summary>
+    public async Task<object> MapAccountAsync(BankAccountMapDto i, string user, string? ip, CancellationToken ct)
+    {
+        var iban = Regex.Replace(i.Iban ?? "", @"\s+", "").ToUpperInvariant();
+        if (!IbanPattern().IsMatch(iban)) return Fail("VALIDATION_ERROR", "Geçerli bir IBAN gerekli.");
+        if (i.AccountId is not { } id) return Fail("VALIDATION_ERROR", "Banka hesabı seçilmedi.");
+        if (await new BankWriteService(db).FindAccountAsync(id, ct) is not { } acc) return Fail("ACCOUNT_NOT_FOUND", $"Banka hesabı bulunamadı (BANKA_HESAP {id}).");
+        store.SetBankAccountMap(iban, acc.Id, acc.Label, user);
+        users.Audit(user, "bank_account_map", "OK", null, ip, $"{iban[^4..]} → {acc.Id}");
+        return new { Mapped = true, AccountId = acc.Id, acc.Label };
+    }
+
     /// <summary>
-    /// "WOLVOX'a işle" (Faz 2): eşlenmiş hareketi seçilen biçimle işler. <c>bank</c>: banka hesabı hareketi + cari hareketi; <c>cari</c>: yalnızca cari hareketi
-    /// (açıklamada banka ve tarih; tahsilat/tediye gibi). WOLVOX'taki kayıt modeli (BANKAHR/CARIHR kolonları, sayaç, banka hesabı eşlemesi) referans kayıtla
-    /// DOĞRULANMADIĞI için şimdilik hiçbir şey yazılmaz ve açık hatayla durulur; biçim ve hareket doğrulanır.
+    /// "WOLVOX'a işle" (Faz 2): eşlenmiş hareketi seçilen biçimle yazar. <c>bank</c>: CARIHR (ISLEM_TURU 4) + BANKAHR; <c>cari</c>: yalnızca CARIHR (ISLEM_TURU 2).
+    /// Plan 007 referans kayıtlarıyla doğrulandı (bank-plan). Koşullar: <c>WOLVOX_ALLOW_BANK_WRITE=true</c> + <see cref="WriteGuard"/> + config\wolvox-bank-zeros.json;
+    /// hareket başına bir kez (ASSIGNED → POSTING → POSTED). DRY_RUN'da yalnızca plan özeti. Yalnızca TL hesap.
     /// </summary>
-    public object Post(string id, BankPostDto i, string user, string? ip)
+    public async Task<object> PostAsync(string id, BankPostDto i, string user, string? ip, CancellationToken ct)
     {
         if (!IdPattern().IsMatch(id ?? "")) return Fail("VALIDATION_ERROR", "Geçersiz hareket kimliği.");
-        var mode = i.Mode?.Trim().ToLowerInvariant();
-        if (mode is not ("bank" or "cari")) return Fail("VALIDATION_ERROR", "İşleme biçimi 'bank' (banka hareketi) ya da 'cari' (yalnızca cari) olmalı.");
+        var modeText = i.Mode?.Trim().ToLowerInvariant();
+        if (modeText is not ("bank" or "cari")) return Fail("VALIDATION_ERROR", "İşleme biçimi 'bank' (banka hareketi) ya da 'cari' (yalnızca cari) olmalı.");
         var row = store.GetBankRow(id!);
         if (row is null) return Fail("NOT_FOUND", "Hareket bulunamadı.");
+        if (row.Status is BankRowStatus.Posted) return Fail("ALREADY_POSTED", $"Bu hareket zaten WOLVOX'a işlendi (evrak {row.EvrakNo}).");
+        if (row.Status is BankRowStatus.Posting) return Fail("ALREADY_POSTED", "Bu hareketin WOLVOX'a yazımı başlamış (ya da yarıda kalmış); WOLVOX'ta cari hareketini kontrol edin, yeniden yazılmaz.");
         if (row.Status != BankRowStatus.Assigned || row.CustomerCode is null) return Fail("NOT_ASSIGNED", "Önce hareketi bir cariye eşleyin.");
-        users.Audit(user, "bank_post", "MODEL_UNVERIFIED", id, ip, mode);
-        return Fail("BANK_MODEL_UNVERIFIED",
-            "WOLVOX'a banka/cari hareketi yazımı henüz açılmadı: WOLVOX'taki kayıt biçimi gerçek bir referans hareketle doğrulanmadı (docs/bank-module.md §4). " +
-            "Hareket eşli kalır; hiçbir şey yazılmadı.");
+        var mode = modeText == "bank" ? BankPostMode.Bank : BankPostMode.Cari;
+
+        var writer = new BankWriteService(db);
+        var customerId = await new CollectionWriteService(db).FindCustomerIdAsync(row.CustomerCode, ct);
+        if (customerId is null) return Fail("CUSTOMER_NOT_FOUND", $"Cari bulunamadı: {row.CustomerCode}");
+        long? accountId = null;
+        if (mode == BankPostMode.Bank)
+        {
+            if (!store.GetBankAccountMap().TryGetValue(row.Iban, out var map))
+                return Fail("ACCOUNT_NOT_MAPPED", "Bu ekstrenin IBAN'ı bir WOLVOX banka hesabına eşlenmemiş: sayfanın üstündeki 'Banka hesabı' bölümünden seçin.");
+            accountId = map.AccountId;
+        }
+        var date = DateOnly.ParseExact(row.TxDate, "yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var text = mode == BankPostMode.Cari ? $"BANKA {date:dd.MM.yyyy} - {row.Description}" : row.Description;
+        if (text.Length > 100) text = text[..100];
+        var req = new BankRequest(mode, row.Amount > 0, customerId.Value, Math.Abs(row.Amount), date, text, accountId);
+        var plan = await writer.PlanAsync(req, user, DateTime.Now, ct);
+        if (!plan.CanWrite) return Fail("PLAN_ERROR", plan.Errors.ToArray());
+
+        object Summary() => new
+        {
+            Mode = modeText, Incoming = req.Incoming, Customer = row.CustomerName ?? row.CustomerCode, Amount = req.Amount, Date = row.TxDate, Description = text,
+            Bank = plan.BankLabel,
+        };
+        if (WriteMode == "DRY_RUN")
+        {
+            users.Audit(user, "bank_post", "DRY_RUN", id, ip, modeText);
+            return new { DryRun = true, Written = false, Summary = Summary(), Warnings = plan.Warnings.Append("Prova: DRY_RUN açık ya da yazma izni kapalı; WOLVOX'a hiçbir şey yazılmadı.") };
+        }
+        if (WriteMode == "DISABLED")
+        {
+            users.Audit(user, "bank_post", "WRITE_DISABLED", id, ip, modeText);
+            return Fail("BANK_WRITE_DISABLED", $"WOLVOX'a banka hareketi yazımı kapalı ({WriteFlag}=true değil). Sunucu yöneticisi açabilir.");
+        }
+        try { WriteGuard.Ensure(options, env, db.Options, productionCapable: true); }
+        catch (InvalidOperationException ex)
+        {
+            users.Audit(user, "bank_post", "WRITE_DENIED", id, ip, ex.Message);
+            return Fail("WRITE_DENIED", ex.Message);
+        }
+        var profilePath = FindProfile();
+        if (profilePath is null) return Fail("PROFILE_MISSING", $"config\\{ProfileFile} bulunamadı; banka hareketi yazımı için gerekli.");
+
+        var gate = WriteLocks.GetOrAdd(db.Options.Database, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            if (!store.TryBeginBankPost(id!, modeText!, user)) return Fail("ALREADY_POSTED", "Bu hareket zaten işleniyor ya da işlendi.");
+            BankWriteOutcome outcome;
+            try
+            {
+                // Yazımdan hemen önce yeniden planla (cari/hesap/sayaç anlık doğrulansın); sayaç değeri yazım anında generator'dan alınır
+                var fresh = await writer.PlanAsync(req, user, DateTime.Now, ct);
+                outcome = await writer.WriteAsync(fresh, DefaultValueProfile.Load(profilePath), ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                store.AbortBankPost(id!);   // transaction geri alındı: WOLVOX'ta kayıt yok, yeniden denenebilir
+                log.LogError(ex, "Banka hareketi WOLVOX'a yazılamadı {Id}", id);
+                users.Audit(user, "bank_post", "WOLVOX_ERROR", id, ip, ex.GetType().Name);
+                return Fail("WOLVOX_ERROR", "WOLVOX'a yazılamadı (işlem geri alındı): " + ex.Message.Split('\n')[0]);
+            }
+            var issues = outcome.Verification
+                .Where(v => v.Verdict is ColumnVerdict.Mismatch or ColumnVerdict.MissingInPlan or ColumnVerdict.ExtraInPlan)
+                .Select(v => $"{v.Table}.{v.Column}: plan {v.Plan ?? "∅"}, WOLVOX {v.Golden ?? "∅"}").ToList();
+            var detail = $"{outcome.RowsInserted} satır, CARIHR {outcome.CustomerMovementId}" + (outcome.BankMovementId is { } b ? $", BANKAHR {b}" : "");
+            store.FinishBankPost(id!, outcome.CustomerMovementId, outcome.EvrakNo, detail);
+            users.Audit(user, "bank_post", "POSTED", id, ip, $"{modeText} {outcome.EvrakNo}; {detail}");
+            log.LogInformation("Banka hareketi WOLVOX'a işlendi: {User} {Id} {Mode} {Evrak} CARIHR {CarihrId}", user, id, modeText, outcome.EvrakNo, outcome.CustomerMovementId);
+            var warnings = plan.Warnings.ToList();
+            if (outcome.VerificationError is not null || issues.Count > 0)
+                warnings.Add("Hareket yazıldı; geri okuma kontrolünde fark var, WOLVOX'ta cari/banka hareketini kontrol edin.");
+            return new
+            {
+                Written = true, DryRun = false, outcome.EvrakNo, outcome.CustomerMovementId, outcome.BankMovementId, Summary = Summary(), Warnings = warnings,
+                Verification = new { Clean = outcome.VerifiedClean, Issues = issues, outcome.VerificationError },
+            };
+        }
+        finally { gate.Release(); }
     }
 
     /// <summary>Eşlemeyi ya da atlamayı geri alır (hareket yeniden "eşlenmemiş" olur). Hatırlanan eşleme silinmez.</summary>
     public object Reset(string id, string user, string? ip)
     {
         if (!IdPattern().IsMatch(id ?? "")) return Fail("VALIDATION_ERROR", "Geçersiz hareket kimliği.");
+        if (store.GetBankRow(id!) is { Status: BankRowStatus.Posting or BankRowStatus.Posted }) return Fail("ALREADY_POSTED", "Bu hareket WOLVOX'a işlenmiş; geri alınamaz (WOLVOX'ta silinmesi gerekir).");
         if (!store.UpdateBankRow(id!, BankRowStatus.New, null, null, null, user)) return Fail("NOT_FOUND", "Hareket bulunamadı.");
         users.Audit(user, "bank_reset", "OK", id, ip);
         return new { Reset = true };

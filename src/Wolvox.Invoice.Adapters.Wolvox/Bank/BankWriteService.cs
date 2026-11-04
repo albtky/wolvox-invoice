@@ -45,6 +45,20 @@ public sealed class BankWriteService(WolvoxReadOnlyDb db)
             return (r.GetInt64(0), $"{bank} - {name} - TL");
         }, ct);
 
+    /// <summary>WOLVOX banka hesapları (seçim listesi): kod, etiket, IBAN (boş olabilir).</summary>
+    public Task<List<(long Id, string Label, string? Iban)>> ListAccountsAsync(CancellationToken ct = default) =>
+        db.QueryAsync("""
+            SELECT H.BLKODU, B.BANKA_ADI, H.TANIMI, H.IBAN_NO
+            FROM BANKA_HESAP H LEFT JOIN BANKA_ADI B ON B.BLKODU = H.BLBNKODU
+            ORDER BY H.BLKODU
+            """, null, async r =>
+        {
+            var list = new List<(long, string, string?)>();
+            while (await r.ReadAsync(ct))
+                list.Add((r.GetInt64(0), $"{WolvoxReadOnlyDb.GetString(r, 1)?.Trim()} - {WolvoxReadOnlyDb.GetString(r, 2)?.Trim()} - TL", WolvoxReadOnlyDb.GetString(r, 3)?.Trim()));
+            return list;
+        }, ct);
+
     public async Task<BankPlanResult> PlanAsync(BankRequest req, string user, DateTime now, CancellationToken ct = default)
     {
         var errors = new List<string>();

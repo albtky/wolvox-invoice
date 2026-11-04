@@ -420,8 +420,11 @@ public static class WebSetup
             Results.Json(await svc.AssignAsync(id, i, ctx.User.Identity!.Name!, Ip(ctx), ct))).AddEndpointFilter(Csrf);
         auth.MapPost("/bank/{id}/skip", (string id, BankNoteDto i, HttpContext ctx, BankService svc) =>
             Results.Json(svc.Skip(id, i, ctx.User.Identity!.Name!, Ip(ctx)))).AddEndpointFilter(Csrf);
-        auth.MapPost("/bank/{id}/post", (string id, BankPostDto i, HttpContext ctx, BankService svc) =>
-            Results.Json(svc.Post(id, i, ctx.User.Identity!.Name!, Ip(ctx)))).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
+        auth.MapGet("/bank/accounts", async (BankService svc, CancellationToken ct) => Results.Json(await svc.AccountsAsync(ct)));
+        auth.MapPost("/bank/accounts/map", async (BankAccountMapDto i, HttpContext ctx, BankService svc, CancellationToken ct) =>
+            Results.Json(await svc.MapAccountAsync(i, ctx.User.Identity!.Name!, Ip(ctx), ct))).AddEndpointFilter(Csrf);
+        auth.MapPost("/bank/{id}/post", async (string id, BankPostDto i, HttpContext ctx, BankService svc, CancellationToken ct) =>
+            Results.Json(await svc.PostAsync(id, i, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
         auth.MapPost("/bank/{id}/reset", (string id, HttpContext ctx, BankService svc) =>
             Results.Json(svc.Reset(id, ctx.User.Identity!.Name!, Ip(ctx)))).AddEndpointFilter(Csrf);
 

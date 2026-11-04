@@ -550,6 +550,15 @@ switch ("$method $route") {
         [, $raw] = body();
         forward($gateway, 'POST', $route, $username, $ip, null, $raw);
 
+    case 'GET /bank/accounts':
+        // Banka hesapları (WOLVOX, salt okunur) + ekstre IBAN eşlemeleri
+        forward($gateway, 'GET', $route, $username, $ip);
+
+    case 'POST /bank/accounts/map':
+        limit('bank:' . strtolower($username), 2000, 3600);
+        [, $raw] = body();
+        forward($gateway, 'POST', $route, $username, $ip, null, $raw);
+
     case 'GET /bank':
         // Banka modülü: içeri alınmış hareketler ve durum sayıları
         forward($gateway, 'GET', $route, $username, $ip);

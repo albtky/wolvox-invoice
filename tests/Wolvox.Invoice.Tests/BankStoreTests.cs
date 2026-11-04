@@ -66,4 +66,37 @@ public class BankStoreTests
         Assert.Equal("İZMİR TİCARET", Wolvox.Invoice.Api.Web.BankService.PartyKey("  izmir   ticaret "));
         Assert.Equal("", Wolvox.Invoice.Api.Web.BankService.PartyKey("   "));
     }
+
+    [Fact]
+    public void Yazim_yasam_dongusu_atomik_ve_islenen_degismez()
+    {
+        using var store = SubmissionStore.OpenInMemory();
+        store.TryAddBankRow(Row("a1"));
+        Assert.False(store.TryBeginBankPost("a1", "bank", "u"));   // eşlenmemiş hareket işlenmez
+        store.UpdateBankRow("a1", BankRowStatus.Assigned, "PBE0001", "ACME", null, "u");
+        Assert.True(store.TryBeginBankPost("a1", "bank", "u"));
+        Assert.False(store.TryBeginBankPost("a1", "bank", "u"));   // ikinci yazım başlamaz
+        Assert.False(store.UpdateBankRow("a1", BankRowStatus.New, null, null, null, "u"));   // yazım sürerken geri alınamaz
+
+        store.AbortBankPost("a1");                                  // WOLVOX hatası: yeniden denenebilir
+        Assert.Equal(BankRowStatus.Assigned, store.GetBankRow("a1")!.Status);
+        Assert.True(store.TryBeginBankPost("a1", "cari", "u"));
+        store.FinishBankPost("a1", 52133, "CH08419", "2 satır");
+        var r = store.GetBankRow("a1")!;
+        Assert.Equal(BankRowStatus.Posted, r.Status);
+        Assert.Equal("cari", r.PostMode);
+        Assert.Equal(52133, r.CarihrId);
+        Assert.Equal("CH08419", r.EvrakNo);
+        Assert.False(store.UpdateBankRow("a1", BankRowStatus.Skipped, null, null, null, "u"));   // işlenen hareket değişmez
+    }
+
+    [Fact]
+    public void Ekstre_hesabi_eslemesi_guncellenir()
+    {
+        using var store = SubmissionStore.OpenInMemory();
+        store.SetBankAccountMap("TR870006200021200006295238", 3, "GARANTİ - HESAP - TL", "u");
+        store.SetBankAccountMap("TR870006200021200006295238", 4, "GARANTİ - TL HESABI - TL", "u");
+        var m = Assert.Single(store.GetBankAccountMap());
+        Assert.Equal(4, m.Value.AccountId);
+    }
 }

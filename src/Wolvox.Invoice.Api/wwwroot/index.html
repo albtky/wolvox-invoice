@@ -922,6 +922,14 @@
       </div>
     </section>
 
+    <section id="bk-account-card" class="card card-form" hidden>
+      <div class="card-head">
+        <span class="icon-tile" aria-hidden="true"><svg class="i"><use href="#i-bank"/></svg></span>
+        <div><h2>Banka hesabı</h2><p>"Banka" biçiminde hareketler, ekstredeki hesabın karşılığı olan WOLVOX banka hesabına işlenir. Her ekstre hesabı için bir kez seçin (yalnızca TL hesap).</p></div>
+      </div>
+      <div id="bk-accounts"></div>
+    </section>
+
     <section class="card card-form">
       <div class="card-head">
         <span class="icon-tile" aria-hidden="true"><svg class="i"><use href="#i-bank"/></svg></span>
@@ -943,7 +951,7 @@
         <span class="icon-tile" aria-hidden="true"><svg class="i"><use href="#i-list"/></svg></span>
         <div><h2>Hareketler</h2><p id="bk-counts"></p></div>
         <div class="seg seg-sm" id="bk-filter" role="group" aria-label="Durum">
-          <button type="button" data-v="NEW" class="active">Eşlenmemiş</button><button type="button" data-v="ASSIGNED">Eşlenen</button><button type="button" data-v="SKIPPED">Atlanan</button><button type="button" data-v="ALL">Tümü</button>
+          <button type="button" data-v="NEW" class="active">Eşlenmemiş</button><button type="button" data-v="ASSIGNED">Eşlenen</button><button type="button" data-v="SKIPPED">Atlanan</button><button type="button" data-v="POSTED">İşlenen</button><button type="button" data-v="ALL">Tümü</button>
         </div>
       </div>
       <div id="bk-list"></div>

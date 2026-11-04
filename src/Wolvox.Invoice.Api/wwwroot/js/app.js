@@ -3649,7 +3649,7 @@
 
   // ---------- Banka hareketleri (Faz 1): ekstreyi tarayıcıda oku → içeri al → karşı tarafı cariye eşle (WOLVOX'a yazmaz) ----------
   const BK_MODE_KEY = "kf-bank-mode";
-  const bk = { mode: "bank", confirm: null, parsed: null, rows: [], filter: "NEW", open: null, shown: 200, busy: false, seq: 0 };
+  const bk = { accounts: null, accountMap: {}, mode: "bank", confirm: null, parsed: null, rows: [], filter: "NEW", open: null, shown: 200, busy: false, seq: 0 };
   const bkMsg = (list, cls) => alerts(clear($("bk-warnings")), list, cls);
 
   const bkModeText = {
@@ -3658,6 +3658,7 @@
   };
   function bkSetMode(m, save = true) {
     bk.mode = m === "cari" ? "cari" : "bank"; bk.confirm = null;
+    bkRenderAccounts();
     segSet("bk-mode", bk.mode); $("bk-mode-hint").textContent = bkModeText[bk.mode];
     if (save) { try { localStorage.setItem(BK_MODE_KEY, bk.mode); } catch { /* özel pencere */ } }
     bkRender();
@@ -3670,7 +3671,8 @@
     try { r = await api("/bank/" + row.id + "/post", { method: "POST", body: { mode: bk.mode } }); } catch (e) { bk.busy = false; bkMsg([e.message], "alert-error"); return; }
     bk.busy = false; bk.confirm = null;
     if (r.error_code) { bkMsg(r.errors, r.error_code === "BANK_MODEL_UNVERIFIED" ? "alert-warn" : "alert-error"); bkRender(); return; }
-    bkMsg(["Hareket WOLVOX'a işlendi."], "alert-ok");
+    if (r.dry_run) { bkMsg(["Prova modu: WOLVOX'a hiçbir şey yazılmadı (" + (r.summary.mode === "bank" ? "banka" : "cari") + " hareketi planlandı)."], "alert-warn"); return bkRender(); }
+    bkMsg(["Hareket WOLVOX'a işlendi · evrak " + r.evrak_no + (r.verification && !r.verification.clean ? " (geri okumada fark var, WOLVOX'ta kontrol edin)" : "") + "."], "alert-ok");
     await loadBank(false);
   }
 
@@ -3732,9 +3734,40 @@
     if (seq !== bk.seq) return;
     if (r.error_code) { bkMsg(r.errors, "alert-error"); return; }
     bk.rows = r.rows || [];
-    $("bk-counts").textContent = r.counts.new + " eşlenmemiş · " + r.counts.assigned + " eşlenen · " + r.counts.skipped + " atlanan"
+    bk.accountMap = r.account_map || {};
+    $("bk-counts").textContent = r.counts.new + " eşlenmemiş · " + r.counts.assigned + " eşlenen · " + r.counts.posted + " işlenen · " + r.counts.skipped + " atlanan"
       + (r.truncated ? " (en yeni 2000 hareket gösterilir)" : "");
     bkRender();
+    bkRenderAccounts();
+  }
+
+  // Ekstre IBAN → WOLVOX banka hesabı (yalnızca "Banka" biçiminde gerekir)
+  async function bkRenderAccounts() {
+    const ibans = [...new Set(bk.rows.map((x) => x.iban))];
+    const card = $("bk-account-card");
+    card.hidden = bk.mode !== "bank" || !ibans.length;
+    if (card.hidden) return;
+    if (!bk.accounts) {
+      try { const r = await api("/bank/accounts"); bk.accounts = r.error_code ? [] : r.accounts || []; bk.accountMap = r.map || bk.accountMap; }
+      catch (e) { bkMsg([e.message], "alert-error"); return; }
+    }
+    const box = clear($("bk-accounts"));
+    for (const iban of ibans) {
+      const cur = bk.accountMap[iban];
+      const sel = el("select", { "aria-label": "WOLVOX banka hesabı" }, el("option", { value: "", text: "— hesap seçin —" }),
+        ...bk.accounts.map((a) => el("option", { value: String(a.id), text: a.label + (a.iban ? " · " + a.iban : ""), selected: cur && cur.id === a.id })));
+      const label = (bk.rows.find((x) => x.iban === iban) || {}).account_label;
+      box.append(el("div", { class: "ct-sess" },
+        el("div", { class: "ct-sess-main" }, el("strong", { text: iban }), el("small", { class: "muted", text: label || "" })),
+        el("div", { class: "ct-sess-end" }, sel,
+          el("button", { class: "btn btn-primary btn-sm", type: "button", text: "Kaydet", onclick: async () => {
+            if (!sel.value) { bkMsg(["Önce bir banka hesabı seçin."], "alert-warn"); return; }
+            let r;
+            try { r = await api("/bank/accounts/map", { method: "POST", body: { iban, account_id: Number(sel.value) } }); } catch (e) { bkMsg([e.message], "alert-error"); return; }
+            if (r.error_code) { bkMsg(r.errors, "alert-error"); return; }
+            bk.accountMap[iban] = { id: r.account_id, label: r.label }; bkMsg(["Banka hesabı eşlendi: " + r.label], "alert-ok");
+          } }))));
+    }
   }
 
   async function bkAct(path, body, doneMsg) {
@@ -3760,6 +3793,9 @@
     if (row.status === "ASSIGNED") end.push(badge((row.customer_name || row.customer_code) + " · " + row.customer_code, "badge-info", "user"),
       el("button", { class: "btn btn-success btn-sm", type: "button", text: "WOLVOX'a işle (" + (bk.mode === "bank" ? "Banka" : "Cari") + ")", onclick: () => { bk.confirm = row.id; bkRender(); } }),
       el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Geri al", onclick: () => bkAct("/bank/" + row.id + "/reset") }));
+    else if (row.status === "POSTED" || row.status === "POSTING") end.push(
+      row.status === "POSTED" ? badge("WOLVOX'a işlendi · " + (row.post_mode === "cari" ? "Cari" : "Banka") + " · " + (row.evrak_no || ""), "badge-ok", "check")
+        : badge("Yazım yarıda — WOLVOX'ta kontrol edin", "badge-warn"));
     else if (row.status === "SKIPPED") end.push(badge("Atlandı", ""),
       el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Geri al", onclick: () => bkAct("/bank/" + row.id + "/reset") }));
     else end.push(
