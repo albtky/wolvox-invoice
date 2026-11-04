@@ -40,6 +40,7 @@ public static class WebSetup
         s.AddScoped<RecurringService>();   // periyodik faturalar (plan + hatırlatma; WOLVOX'a yazmaz)
         s.AddScoped<StockCountService>();  // stok sayımı: oturum + barkod + önizleme (WOLVOX salt okunur; yazma yok)
         s.AddScoped<PriceLookupService>();  // fiyat gör: barkodla stok satış fiyatı 1 (salt okunur)
+        s.AddScoped<BankService>();  // banka modülü Faz 1: ekstre içeri alma + cariye eşleme (WOLVOX'a yazmaz)
         s.AddScoped<CollectionService>();  // cari tahsilat / tediye (kasa; TL + döviz): önizleme + WOLVOX'a işle (WOLVOX_ALLOW_COLLECTION_WRITE)
         s.AddScoped<AccountantService>();  // mali müşavir (GİB) ayarı: şirket başına, şifreli parola (yalnızca PHP Ayarlar sayfası, geçit)
         s.AddScoped<InvoiceReportService>();   // Rapor ekranı + Zirve Excel dökümü (salt okunur)   // gelen e-fatura → alış faturası önizlemesi (yazım yok)
@@ -410,6 +411,17 @@ public static class WebSetup
             Results.Json(svc.Cancel(id, ctx.User.Identity!.Name!, Ip(ctx)))).AddEndpointFilter(Csrf);
         auth.MapGet("/stockcount/{id}/preview", async (string id, StockCountService svc, CancellationToken ct) =>
             Results.Json(await svc.PreviewAsync(id, ct)));
+
+        // Banka modülü (Faz 1): ekstre satırlarını içeri al, cariye eşle / atla / geri al (WOLVOX'a yazmaz; yalnızca cari varlığı salt okunur doğrulanır)
+        auth.MapGet("/bank", (BankService svc) => Results.Json(svc.Info()));
+        auth.MapPost("/bank/import", (BankImportDto i, HttpContext ctx, BankService svc) =>
+            Results.Json(svc.Import(i, ctx.User.Identity!.Name!, Ip(ctx)))).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
+        auth.MapPost("/bank/{id}/assign", async (string id, BankAssignDto i, HttpContext ctx, BankService svc, CancellationToken ct) =>
+            Results.Json(await svc.AssignAsync(id, i, ctx.User.Identity!.Name!, Ip(ctx), ct))).AddEndpointFilter(Csrf);
+        auth.MapPost("/bank/{id}/skip", (string id, BankNoteDto i, HttpContext ctx, BankService svc) =>
+            Results.Json(svc.Skip(id, i, ctx.User.Identity!.Name!, Ip(ctx)))).AddEndpointFilter(Csrf);
+        auth.MapPost("/bank/{id}/reset", (string id, HttpContext ctx, BankService svc) =>
+            Results.Json(svc.Reset(id, ctx.User.Identity!.Name!, Ip(ctx)))).AddEndpointFilter(Csrf);
 
         // Cari tahsilat / tediye: önizleme salt okunur; "işle" WOLVOX'a yazar (WriteGuard + WOLVOX_ALLOW_COLLECTION_WRITE, istemci kimliği başına bir kez)
         auth.MapGet("/collections", (CollectionService svc) => Results.Json(svc.Info()));

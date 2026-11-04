@@ -175,6 +175,17 @@ public static class GatewaySetup
         g.MapGet("/stockcount/{id}/preview", async (string id, StockCountService svc, CancellationToken ct) =>
             Results.Json(await svc.PreviewAsync(id, ct)));
 
+        // Banka modülü (Faz 1; web arayüzüyle aynı servis; WOLVOX'a yazmaz)
+        g.MapGet("/bank", (BankService svc) => Results.Json(svc.Info()));
+        g.MapPost("/bank/import", (BankImportDto i, HttpContext ctx, BankService svc) =>
+            Results.Json(svc.Import(i, AuditUser(ctx), ClientIp(ctx)))).RequireRateLimiting("gateway-ai");
+        g.MapPost("/bank/{id}/assign", async (string id, BankAssignDto i, HttpContext ctx, BankService svc, CancellationToken ct) =>
+            Results.Json(await svc.AssignAsync(id, i, AuditUser(ctx), ClientIp(ctx), ct)));
+        g.MapPost("/bank/{id}/skip", (string id, BankNoteDto i, HttpContext ctx, BankService svc) =>
+            Results.Json(svc.Skip(id, i, AuditUser(ctx), ClientIp(ctx))));
+        g.MapPost("/bank/{id}/reset", (string id, HttpContext ctx, BankService svc) =>
+            Results.Json(svc.Reset(id, AuditUser(ctx), ClientIp(ctx))));
+
         // Cari tahsilat / tediye (web arayüzüyle aynı servis; yazım WriteGuard + WOLVOX_ALLOW_COLLECTION_WRITE)
         g.MapGet("/collections", (CollectionService svc) => Results.Json(svc.Info()));
         g.MapPost("/collections/preview", async (CollectionInputDto i, HttpContext ctx, CollectionService svc, CancellationToken ct) =>

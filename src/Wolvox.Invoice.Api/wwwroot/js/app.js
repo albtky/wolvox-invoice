@@ -3647,6 +3647,147 @@
   }
   initCount();
 
+  // ---------- Banka hareketleri (Faz 1): ekstreyi tarayıcıda oku → içeri al → karşı tarafı cariye eşle (WOLVOX'a yazmaz) ----------
+  const bk = { parsed: null, rows: [], filter: "NEW", open: null, shown: 200, busy: false, seq: 0 };
+  const bkMsg = (list, cls) => alerts(clear($("bk-warnings")), list, cls);
+
+  async function bkReadFile(file) {
+    clear($("bk-summary")); $("bk-import").hidden = true; bk.parsed = null; bkMsg([], "");
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) { bkMsg(["Dosya çok büyük (en çok 5 MB)."], "alert-error"); return; }
+    let parsed;
+    try {
+      const wb = window.KfXls.read(await file.arrayBuffer());
+      parsed = window.KfBankStatement.parse(wb.sheets[0].rows);
+    } catch (e) { bkMsg([e.message || "Dosya okunamadı."], "alert-error"); return; }
+    if (!parsed.rows.length) { bkMsg(["Dosyada hareket bulunamadı."], "alert-warn"); return; }
+    if (!/^TR\d{24}$/.test(parsed.info.iban || "")) { bkMsg(["Dosyada IBAN bulunamadı; Garanti'den indirilen hesap hareketleri dosyasını seçin."], "alert-error"); return; }
+    if (parsed.rows.length > 2000) { bkMsg(["Dosyada 2000'den fazla hareket var; tarih aralığını daraltıp tekrar indirin."], "alert-error"); return; }
+    bk.parsed = parsed;
+    // Bakiye zinciri: her satırın bakiyesi bir sonraki (eski) satırın bakiyesi + bu satırın tutarı olmalı → eksik / bozuk satır yakalanır
+    let chainBad = 0;
+    for (let i = 0; i + 1 < parsed.rows.length; i++) {
+      const a = parsed.rows[i], n = parsed.rows[i + 1];
+      if (a.balance !== null && n.balance !== null && Math.abs(n.balance + a.amount - a.balance) > 0.005) chainBad++;
+    }
+    const inc = parsed.rows.filter((r) => r.amount > 0).reduce((s, r) => s + r.amount, 0);
+    const out = parsed.rows.filter((r) => r.amount < 0).reduce((s, r) => s + r.amount, 0);
+    const info = parsed.info;
+    const box = clear($("bk-summary"));
+    box.append(el("div", { class: "alert alert-info" },
+      el("div", { text: [info.holder, info.account, info.branch && info.branch + " şubesi", info.from && info.to && shortDate(info.from) + " – " + shortDate(info.to)].filter(Boolean).join(" · ") }),
+      el("div", { text: parsed.rows.length + " hareket · giriş " + money.format(inc) + " ₺ · çıkış " + money.format(-out) + " ₺" })));
+    if (parsed.info.currency && parsed.info.currency !== "TL") bkMsg(["Bu dosya TL hesabı değil (" + parsed.info.currency + "); yalnızca TL hesap desteklenir."], "alert-error");
+    else {
+      if (chainBad) bkMsg([chainBad + " satırda bakiye zinciri tutmuyor; dosya eksik ya da düzenlenmiş olabilir. İçeri almadan önce kontrol edin."], "alert-warn");
+      if (parsed.skipped.length) bkMsg([parsed.skipped.length + " satır (tarih/tutar okunamadı) atlandı."], "alert-warn");
+      $("bk-import").hidden = false;
+    }
+  }
+
+  async function bkImport() {
+    if (bk.busy || !bk.parsed) return;
+    bk.busy = true; $("bk-import").disabled = true;
+    const p = bk.parsed;
+    let r;
+    try { r = await api("/bank/import", { method: "POST", body: { iban: p.info.iban, account: p.info.account, rows: p.rows } }); }
+    catch (e) { bk.busy = false; $("bk-import").disabled = false; bkMsg([e.message], "alert-error"); return; }
+    bk.busy = false; $("bk-import").disabled = false;
+    if (r.error_code) { bkMsg(r.errors, "alert-error"); return; }
+    bkMsg([r.added + " yeni hareket alındı" + (r.duplicates ? ", " + r.duplicates + " tanesi zaten içeridedi" : "") + (r.auto_assigned ? "; " + r.auto_assigned + " tanesi hatırlanan eşlemeyle cariye eşlendi" : "") + "."], "alert-ok");
+    if (r.errors && r.errors.length) bkMsg(r.errors.slice(0, 5), "alert-warn");
+    $("bk-file").value = ""; clear($("bk-summary")); $("bk-import").hidden = true; bk.parsed = null;
+    bk.filter = "NEW"; segSet("bk-filter", "NEW");
+    await loadBank(false);
+  }
+
+  async function loadBank(resetMsg = true) {
+    const seq = ++bk.seq;
+    if (resetMsg) bkMsg([], "");
+    let r;
+    try { r = await api("/bank"); } catch (e) { bkMsg([e.message], "alert-error"); return; }
+    if (seq !== bk.seq) return;
+    if (r.error_code) { bkMsg(r.errors, "alert-error"); return; }
+    bk.rows = r.rows || [];
+    $("bk-counts").textContent = r.counts.new + " eşlenmemiş · " + r.counts.assigned + " eşlenen · " + r.counts.skipped + " atlanan"
+      + (r.truncated ? " (en yeni 2000 hareket gösterilir)" : "");
+    bkRender();
+  }
+
+  async function bkAct(path, body, doneMsg) {
+    if (bk.busy) return;
+    bk.busy = true;
+    let r;
+    try { r = await api(path, { method: "POST", body: body || {} }); } catch (e) { bk.busy = false; bkMsg([e.message], "alert-error"); return; }
+    bk.busy = false;
+    if (r.error_code) { bkMsg(r.errors, "alert-error"); return; }
+    bk.open = null;
+    bkMsg(doneMsg ? [doneMsg(r)] : [], "alert-ok");
+    await loadBank(false);
+  }
+
+  const bkAssign = (row, c, remember) => bkAct("/bank/" + row.id + "/assign", { customer_code: c.code, customer_name: c.name, remember },
+    (r) => c.name + " carisine eşlendi" + (r.also_assigned ? "; aynı karşı tarafın " + r.also_assigned + " hareketi daha eşlendi" : "") + ".");
+
+  function bkRowEl(row) {
+    const incoming = row.amount > 0;
+    const open = bk.open === row.id;
+    const end = [badge(incoming ? "Giriş" : "Çıkış", incoming ? "badge-ok" : "badge-warn"),
+      el("strong", { class: "num", text: (incoming ? "+" : "") + money.format(row.amount) + " ₺" })];
+    if (row.status === "ASSIGNED") end.push(badge((row.customer_name || row.customer_code) + " · " + row.customer_code, "badge-info", "user"),
+      el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Geri al", onclick: () => bkAct("/bank/" + row.id + "/reset") }));
+    else if (row.status === "SKIPPED") end.push(badge("Atlandı", ""),
+      el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Geri al", onclick: () => bkAct("/bank/" + row.id + "/reset") }));
+    else end.push(
+      el("button", { class: "btn btn-primary btn-sm", type: "button", text: "Cariye eşle", onclick: () => { bk.open = open ? null : row.id; bkRender(); } }),
+      el("button", { class: "btn btn-ghost btn-sm", type: "button", title: "Masraf, kart ödemesi, hesaplar arası aktarım gibi cariyle ilgisiz hareket", text: "Cari değil", onclick: () => bkAct("/bank/" + row.id + "/skip") }));
+    const main = el("div", { class: "ct-sess-main" },
+      el("strong", { text: row.party || row.label || "Karşı taraf yok" }),
+      el("small", { class: "muted", text: [shortDate(row.date), row.label, row.description].filter(Boolean).join(" · ") }));
+    const wrap = el("div", { class: "ct-sess" }, main, el("div", { class: "ct-sess-end" }, ...end));
+    if (!open) return wrap;
+    // Cari arama (karşı taraf adıyla başlar); sonuca tıklayınca eşlenir
+    const remember = el("input", { type: "checkbox", id: "bk-remember", checked: !!row.party });
+    const results = el("div", { class: "results" });
+    const input = el("input", { placeholder: "Cari adı, kodu ya da VKN ile arayın", "aria-label": "Cari ara", value: row.party || "" });
+    const search = async (q) => {
+      clear(results);
+      if (q.trim().length < 2) return;
+      let list;
+      try { list = await api("/customers?q=" + encodeURIComponent(q)); } catch (e) { results.append(empty(e.message)); return; }
+      if (!Array.isArray(list) || !list.length) { results.append(empty("Eşleşen cari bulunamadı.")); return; }
+      results.append(...[suggestHint(list), ...list.map((c) => el("button", { class: "result", type: "button", onclick: () => bkAssign(row, c, remember.checked) },
+        el("div", { class: "result-main" }, el("strong", { text: c.name }), el("small", { text: [c.code, c.tax_number || c.tc_number, c.city].filter(Boolean).join(" · ") }))))].filter(Boolean));
+    };
+    const deb = debounce(search, 250);
+    input.addEventListener("input", () => deb(input.value));
+    setTimeout(() => { input.focus(); search(input.value); }, 0);
+    wrap.append(el("div", { class: "span-all" }, input,
+      row.party ? el("label", { class: "check-line" }, remember, el("span", { text: "Bu karşı tarafı hatırla (\"" + row.party + "\" sonraki ekstrelerde de bu cariye eşlensin)" })) : null,
+      results));
+    return wrap;
+  }
+
+  function bkRender() {
+    const f = bk.filter;
+    const rows = bk.rows.filter((r) => f === "ALL" || r.status === f);
+    const list = clear($("bk-list"));
+    if (!rows.length) { list.append(el("div", { class: "list-empty", text: f === "NEW" ? "Eşlenmemiş hareket yok." : "Bu durumda hareket yok." })); return; }
+    list.append(el("div", { class: "ct-sessions" }, rows.slice(0, bk.shown).map(bkRowEl)));
+    if (rows.length > bk.shown) list.append(el("button", { class: "btn btn-ghost", type: "button", text: "Daha fazla göster (" + (rows.length - bk.shown) + ")", onclick: () => { bk.shown += 200; bkRender(); } }));
+  }
+
+  function initBank() {
+    $("bk-file").addEventListener("change", (e) => bkReadFile(e.target.files && e.target.files[0]));
+    $("bk-import").addEventListener("click", bkImport);
+    $("bk-filter").addEventListener("click", (e) => {
+      const b = e.target.closest("button[data-v]");
+      if (!b) return;
+      bk.filter = b.dataset.v; bk.shown = 200; bk.open = null; segSet("bk-filter", bk.filter); bkRender();
+    });
+  }
+  initBank();
+
   // ---------- Cari tahsilat / tediye (kasa; TL ve döviz) ----------
   // Önizleme WOLVOX'u salt okur; "WOLVOX'a işle" yalnızca sunucuda yazma bayrağı açıksa yazar (DRY_RUN'da prova). Her form bir istemci kimliği taşır:
   // aynı kimlikle ikinci yazım yapılmaz (çift tık / yeniden deneme). Onay sayfa içinde (gömülü tarayıcıda confirm() görünmez).
@@ -4034,7 +4175,7 @@
   initPrice();
 
   // ---------- görünüm: sihirbaz / Faturalar / Cari ekle / Stok ekle ----------
-  const VIEWS = { "#fiyat": "price-view", "#tahsilat": "collection-view","#faturalar": "invoices-view", "#gelen-faturalar": "incoming-view", "#periyodik": "recurring-view", "#ayarlar": "settings-view", "#rapor": "report-view", "#cari-ekle": "customer-card-view", "#stok-ekle": "stock-card-view", "#sayim": "count-view" };
+  const VIEWS = { "#fiyat": "price-view", "#tahsilat": "collection-view", "#banka": "bank-view","#faturalar": "invoices-view", "#gelen-faturalar": "incoming-view", "#periyodik": "recurring-view", "#ayarlar": "settings-view", "#rapor": "report-view", "#cari-ekle": "customer-card-view", "#stok-ekle": "stock-card-view", "#sayim": "count-view" };
   function route() {
     const view = VIEWS[location.hash] || "wizard-view";
     for (const id of ["wizard-view", ...Object.values(VIEWS)]) $(id).hidden = id !== view;
@@ -4044,9 +4185,11 @@
     $("nav-recurring").classList.toggle("active", view === "recurring-view");
     $("nav-count").classList.toggle("active", view === "count-view");
     $("nav-collection").classList.toggle("active", view === "collection-view");
+    $("nav-bank").classList.toggle("active", view === "bank-view");
     $("nav-price").classList.toggle("active", view === "price-view");
     if (view === "price-view") { prLoadRate(); $("pr-code").focus(); } else prStopCamera();
     if (view !== "stock-card-view") scCamStop();   // etiket kamerası yalnızca Stok ekle sayfasında açık kalır   // fiyat sayfasında kur hazır, alan odakta; başka sayfada kamera kapalı
+    if (view === "bank-view") loadBank();   // her gelişte güncel hareket listesi
     if (view === "collection-view") loadCollection();   // her gelişte güncel yazma durumu ve son hareketler
     if (view === "count-view") loadCount(); else stopCamera();   // sayıma her gelişte güncel liste; başka sayfada kamera kapalı
     $("user-link").classList.toggle("active", view === "settings-view");

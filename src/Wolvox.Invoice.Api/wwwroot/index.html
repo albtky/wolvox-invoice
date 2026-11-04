@@ -24,6 +24,7 @@
     <symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
     <symbol id="i-doc" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></symbol>
+    <symbol id="i-bank" viewBox="0 0 24 24"><path d="M3 10l9-6 9 6"/><path d="M5 10v8M9.5 10v8M14.5 10v8M19 10v8"/><path d="M3 21h18"/></symbol>
     <symbol id="i-coins" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></symbol>
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 4v5h-5"/></symbol>
@@ -66,6 +67,7 @@
         <a id="nav-incoming" class="nav-btn" href="#gelen-faturalar" title="EDM'ye gelen e-faturalar"><svg class="i"><use href="#i-arrow-down"/></svg><span>Gelen Faturalar</span></a>
         <a id="nav-recurring" class="nav-btn" href="#periyodik" title="Periyodik faturalar: aylık bakım, yıllık hosting, VDS kirası ve hatırlatmalar"><svg class="i"><use href="#i-calendar"/></svg><span>Periyodik</span><b id="nav-recurring-count" class="nav-count" hidden></b></a>
         <a id="nav-collection" class="nav-btn" href="#tahsilat" title="Cari tahsilat ve tediye: kasa üzerinden, TL ve döviz"><svg class="i"><use href="#i-coins"/></svg><span>Tahsilat</span></a>
+        <a id="nav-bank" class="nav-btn" href="#banka" title="Banka: hesap hareketleri Excel'ini içeri al, cariye eşle"><svg class="i"><use href="#i-bank"/></svg><span>Banka</span></a>
         <a id="nav-count" class="nav-btn" href="#sayim" title="Stok sayımı: barkod okutarak depo sayımı (WOLVOX'a yazmaz)"><svg class="i"><use href="#i-barcode"/></svg><span>Sayım</span></a>
         <a id="nav-report" class="nav-btn" href="#rapor" title="Satış/alış raporu ve muhasebe (Zirve) dökümü"><svg class="i"><use href="#i-chart"/></svg><span>Rapor</span></a>
       </nav>
@@ -900,6 +902,44 @@
     </section>
    </div>
 
+   <!-- Banka modülü (Faz 1): banka hesap hareketleri Excel'ini (.xls) tarayıcıda oku, içeri al, karşı tarafı cariye eşle. WOLVOX'a YAZMAZ. -->
+   <div id="bank-view" hidden>
+    <div class="page-head">
+      <div>
+        <h1>Banka hareketleri</h1>
+        <p>Bankadan indirdiğiniz hesap hareketleri Excel dosyasını (Garanti .xls) yükleyin; hareketleri içeri alın ve karşı tarafı cariye eşleyin. Eşlemeler hatırlanır. Şu an WOLVOX'a hiçbir şey yazılmaz.</p>
+      </div>
+    </div>
+    <div id="bk-warnings"></div>
+
+    <section class="card card-form">
+      <div class="card-head">
+        <span class="icon-tile" aria-hidden="true"><svg class="i"><use href="#i-bank"/></svg></span>
+        <div><h2>Ekstre yükle</h2><p>Dosya yalnızca tarayıcınızda okunur; içeri aktarılınca hareket satırları kaydedilir.</p></div>
+      </div>
+      <div class="form-grid">
+        <label class="span-all"><span class="lbl">Hesap hareketleri dosyası (.xls)</span>
+          <input id="bk-file" type="file" accept=".xls,application/vnd.ms-excel">
+        </label>
+      </div>
+      <div id="bk-summary"></div>
+      <div class="form-actions">
+        <button id="bk-import" class="btn btn-success btn-lg" type="button" hidden><svg class="i"><use href="#i-check"/></svg><span>İçeri aktar</span></button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <span class="icon-tile" aria-hidden="true"><svg class="i"><use href="#i-list"/></svg></span>
+        <div><h2>Hareketler</h2><p id="bk-counts"></p></div>
+        <div class="seg seg-sm" id="bk-filter" role="group" aria-label="Durum">
+          <button type="button" data-v="NEW" class="active">Eşlenmemiş</button><button type="button" data-v="ASSIGNED">Eşlenen</button><button type="button" data-v="SKIPPED">Atlanan</button><button type="button" data-v="ALL">Tümü</button>
+        </div>
+      </div>
+      <div id="bk-list"></div>
+    </section>
+   </div>
+
    <!-- Stok sayımı: depo seç, barkod okut (kamera / okuyucu / terminal), adet gir, önizle. WOLVOX'a YAZMAZ (stok güncelleme ayrı, onaylı aşama). -->
    <div id="count-view" hidden>
     <div class="page-head">
@@ -1063,6 +1103,8 @@
   </template>
 
   <script src="js/lib/qrcode.js"></script>
+  <script src="js/lib/xls.js"></script>
+  <script src="js/lib/bankstatement.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

@@ -335,6 +335,16 @@ if ($method === 'POST' && preg_match('#^/collections/([0-9A-Za-z-]{16,64})/delet
     forward($gateway, 'POST', '/collections/' . $m[1] . '/delete', $username, $ip, null, $raw);
 }
 
+// Banka modülü (Faz 1; WOLVOX'a yazmaz): hareket kimliği 32 hex (CSRF yukarıda POST için zorunlu); gövde .NET'te doğrulanır
+if ($method === 'POST' && preg_match('#^/bank/([0-9a-f]{32})/(assign|skip|reset)$#D', $route, $m)) {
+    limit('bank:' . strtolower($username), 2000, 3600);
+    $raw = '{}';
+    if ($m[2] !== 'reset') {
+        [, $raw] = body();
+    }
+    forward($gateway, 'POST', '/bank/' . $m[1] . '/' . $m[2], $username, $ip, null, $raw);
+}
+
 // Stok sayımı: oturum kimliği 32 hex, stok BLKODU rakam (CSRF yukarıda POST için zorunlu). WOLVOX salt okunur; stok güncelleme yok. Gövde .NET'te doğrulanır.
 if ($method === 'GET' && preg_match('#^/stockcount/([0-9a-f]{32})(/preview)?$#D', $route, $m)) {
     limit('stockcount:' . strtolower($username), 3000, 3600);
@@ -538,6 +548,17 @@ switch ("$method $route") {
     case 'POST /preview':
     case 'POST /invoices':
         [, $raw] = body();
+        forward($gateway, 'POST', $route, $username, $ip, null, $raw);
+
+    case 'GET /bank':
+        // Banka modülü: içeri alınmış hareketler ve durum sayıları
+        forward($gateway, 'GET', $route, $username, $ip);
+
+    case 'POST /bank/import':
+        // Ekstre satırları (en çok 2000; tarayıcıda okunur): içeri al, yinelenenleri atla; WOLVOX'a yazmaz
+        limit('ai:' . strtolower($username), 20, 60);
+        limit('bankimport:' . strtolower($username), 60, 3600);
+        [, $raw] = body(MAX_IMAGE_BODY_BYTES);
         forward($gateway, 'POST', $route, $username, $ip, null, $raw);
 
     case 'GET /collections':
