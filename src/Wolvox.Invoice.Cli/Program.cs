@@ -83,6 +83,9 @@ try
         case "collection-capture-defaults":
         case "collection-plan":
             return await CollectionCommands.RunAsync(args, db);
+        case "bank-capture-defaults":
+        case "bank-plan":
+            return await BankCommands.RunAsync(args, db);
         case "stock-find":
         case "stock-balance":
         case "stock-cost-verify":

@@ -360,7 +360,7 @@ static class CollectionCommands
         {
             ("CARIHR", "SELECT * FROM CARIHR WHERE BLKODU = @v"),
             ("KASAHR", "SELECT * FROM KASAHR WHERE BLCHKODU = @v"),
-            ("BANKAHR", "SELECT * FROM BANKAHR WHERE BLCHKODU = @v"),
+            ("BANKAHR", "SELECT * FROM BANKAHR WHERE BAG_NO = 'CH' || CAST(@v AS VARCHAR(20))"),   // BANKAHR'ın CARIHR bağı: BAG_NO = 'CH' + CARIHR.BLKODU (007 CARIHR 52133 ↔ BANKAHR 16)
         })
         {
             List<Dictionary<string, object?>> rows;
