@@ -225,6 +225,7 @@ public static class WebSetup
         dry_run = o.DryRun, write_allowed = o.AllowDirectDbWrite, e_belge = o.EBelge, ai = svc.AiConfigured,
         edm_upload = EdmUploadEnabled(o, env),
         card_write = cards.WriteEnabled, card_write_flag = cards.CardWriteFlagOn,   // Cari ekle / Stok ekle
+        stock_update = cards.StockUpdateEnabled, stock_update_flag = cards.StockUpdateFlagOn,   // Stok sayımından mevcut stok kartını düzenleme
         vat_rates = o.AllowedVatRates, max_backdate_days = WebInvoiceService.MaxBackdateDays,
         today = DateOnly.FromDateTime(DateTime.Now),
     };
@@ -389,6 +390,10 @@ public static class WebSetup
         auth.MapPost("/stockcount", async (StockCountCreateInput i, HttpContext ctx, StockCountService svc, CancellationToken ct) =>
             Results.Json(await svc.CreateAsync(i, ctx.User.Identity!.Name!, Ip(ctx), ct))).AddEndpointFilter(Csrf);
         auth.MapGet("/stockcount/{id}", (string id, StockCountService svc) => Results.Json(svc.Get(id)));
+        // Sayım Excel'i: indir (salt okunur) / Excel'den içeri al (yalnızca açık sayıma; WOLVOX'a yazmaz)
+        auth.MapGet("/stockcount/{id}/export", (string id, HttpContext ctx, StockCountService svc) => StockCountExcel(svc, id, ctx.User.Identity!.Name!, Ip(ctx))).RequireRateLimiting("ai");
+        auth.MapPost("/stockcount/{id}/import", async (string id, StockCountImportInput i, HttpContext ctx, StockCountService svc, CancellationToken ct) =>
+            Results.Json(await svc.ImportAsync(id, i, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
         auth.MapPost("/stockcount/{id}/scan", async (string id, StockCountScanInput i, HttpContext ctx, StockCountService svc, CancellationToken ct) =>
             Results.Json(await svc.ScanAsync(id, i, ctx.User.Identity!.Name!, Ip(ctx), ct))).AddEndpointFilter(Csrf);
         auth.MapPost("/stockcount/{id}/items/{stockId:long}", (string id, long stockId, StockCountQuantityInput i, HttpContext ctx, StockCountService svc) =>
@@ -424,6 +429,10 @@ public static class WebSetup
             Results.Json(await svc.PreviewStockAsync(r, ct))).AddEndpointFilter(Csrf);
         auth.MapPost("/cards/stocks", async (StockCardRequest r, HttpContext ctx, WebCardService svc, CancellationToken ct) =>
             Results.Json(await svc.CreateStockAsync(r, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
+        // Mevcut stok kartını düzenle (Stok sayımı → ürün adı): WriteGuard + WOLVOX_ALLOW_STOCK_UPDATE
+        auth.MapGet("/cards/stocks/{id:long}", async (long id, WebCardService svc, CancellationToken ct) => Results.Json(await svc.GetStockAsync(id, ct)));
+        auth.MapPost("/cards/stocks/{id:long}/update", async (long id, StockCardRequest r, HttpContext ctx, WebCardService svc, CancellationToken ct) =>
+            Results.Json(await svc.UpdateStockAsync(id, r, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
     }
 
     /// <summary>Faturalar sayfası (web ve PHP geçidi ortak): tarihler yyyy-MM-dd, boşsa son 30 gün.</summary>
@@ -496,6 +505,12 @@ public static class WebSetup
             ? Results.File(file, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", r.FileName)
             : Results.Json(new { error_code = r.ErrorCode, errors = new[] { r.Error } }, statusCode: r.Status);
     }
+
+    /// <summary>Sayım Excel'i ya da { error_code, errors } (web ve PHP geçidi ortak).</summary>
+    internal static IResult StockCountExcel(StockCountService svc, string id, string user, string? ip) =>
+        svc.Export(id, user, ip) is { } r
+            ? Results.File(r.File, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", r.FileName)
+            : Results.Json(new { error_code = "NOT_FOUND", errors = new[] { "Sayım oturumu bulunamadı." } }, statusCode: 404);
 
     /// <summary>PDF ya da { error_code, errors } (web ve PHP geçidi ortak).</summary>
     internal static IResult PdfResponse(WebInvoiceService.PdfResult r) =>

@@ -161,6 +161,27 @@ public sealed partial class SubmissionStore
         }
     }
 
+    /// <summary>
+    /// Stok kartı düzenlenince açık sayım oturumlarındaki ad / barkod kopyasını günceller (kapalı oturumlar sayıldığı andaki halini korur).
+    /// Güncellenen satır sayısını döndürür.
+    /// </summary>
+    public int RefreshStockCountItemCard(long stockId, string? stockName, string? barcode)
+    {
+        lock (_gate)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = """
+                UPDATE stock_count_items SET stock_name = $n, barcode = $b WHERE stock_id = $k
+                  AND session_id IN (SELECT id FROM stock_count_sessions WHERE status = $open)
+                """;
+            cmd.Parameters.AddWithValue("$n", (object?)stockName ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$b", (object?)barcode ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$k", stockId);
+            cmd.Parameters.AddWithValue("$open", StockCountStatus.Open);
+            return cmd.ExecuteNonQuery();
+        }
+    }
+
     /// <summary>Oturumdan bir stoğu çıkarır (yalnız açık oturum). Çıkarıldıysa true.</summary>
     public bool RemoveStockCountItem(string sessionId, long stockId)
     {

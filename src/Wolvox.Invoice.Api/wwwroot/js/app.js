@@ -3015,6 +3015,8 @@
     $("ct-s-sub").textContent = s.depo + " deposu · " + ctStatusText(s) + " · " + ctWhen(s.created_at) + " · " + ctWho(s.created_by);
     $("ct-scan-form").hidden = !open; $("ct-nokbd").closest("label").hidden = !open;
     $("ct-cancel-btn").hidden = !open; $("ct-preview-btn").hidden = !open;
+    $("ct-import-btn").hidden = !open; $("ct-export-btn").hidden = false;
+    if (!open || ctImp.file === null) { clear($("ct-import")).hidden = true; ctImp.file = null; }
     // Tersine sayım: yalnız WOLVOX'a işlenmiş, henüz geri alınmamış ve kendisi geri alma olmayan sayımda
     $("ct-reverse-btn").hidden = !(s.status === "POSTED" && s.wolvox_count_id && !s.reversed_by && !s.reversal_of);
     $("ct-reverse-confirm").hidden = true;
@@ -3034,8 +3036,11 @@
       const inp = el("input", { value: ctQInput(i.counted), inputmode: "decimal", "aria-label": i.stock_code + " sayılan adet", disabled: !open });
       inp.addEventListener("change", () => setItemQty(i, inp));
       inp.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); inp.blur(); } });
+      // Açık sayımda ürün adına tıklayınca WOLVOX stok kartı düzenlenir (ad, barkod, KDV, fiyat, web görünürlüğü)
+      const mainAttrs = open ? { title: "Stok kartını düzenle (ad, barkod, KDV, fiyat)", onclick: () => ceOpen(i), class: "ct-item-main row-open", role: "button", tabindex: "0",
+        onkeydown: (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); ceOpen(i); } } } : { class: "ct-item-main" };
       return el("div", { class: "ct-item" + (ct.hot === i.stock_id ? " hot" : "") },
-        el("div", { class: "ct-item-main" }, el("strong", { text: i.stock_name || i.stock_code }),
+        el("div", mainAttrs, el("strong", { text: i.stock_name || i.stock_code }),
           el("small", { class: "muted", text: i.stock_code + (i.barcode ? " · " + i.barcode : "") + " · " + i.scans + " okutma" })),
         el("div", { class: "ct-item-end" }, inp,
           open ? el("button", { class: "btn btn-ghost btn-sm", type: "button", title: "Oturumdan çıkar", "aria-label": i.stock_code + " çıkar", onclick: () => removeItem(i) }, icon("trash")) : null));
@@ -3122,6 +3127,102 @@
     if (r.error_code) { alerts(clear($("ct-warnings")), r.errors, "alert-error"); return; }
     ct.items = r.items || []; ct.session = r.session; ct.hot = null; ct.preview = null;
     renderCountItems(); renderCountPreview();
+  }
+
+  // ---- Sayım Excel'i: indir / Excel'den al (WOLVOX'a yazmaz; sayım yine Önizle + "WOLVOX'a işle" ile işlenir) ----
+  const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+  const ctImp = { file: null, name: "", how: "set", busy: false };
+
+  async function exportCount(btn) {
+    const s = ct.session;
+    if (!s) return;
+    const text = btn.querySelector("span"), old = text.textContent, warn = clear($("ct-warnings"));
+    btn.disabled = true; text.textContent = "Hazırlanıyor…";
+    try {
+      const r = await fetch(apiUrl("/stockcount/" + s.id + "/export"), { credentials: "same-origin", headers: withCompany({}) });
+      if (r.status === 401) { location.replace(CFG.login); return; }
+      if (!r.ok || !(r.headers.get("content-type") || "").includes("spreadsheet")) {
+        const j = await r.json().catch(() => ({}));
+        throw new Error((j.errors && j.errors[0]) || "Excel alınamadı (" + r.status + ").");
+      }
+      const m = /filename="?([^";]+)"?/i.exec(r.headers.get("content-disposition") || ""), name = m ? m[1] : "sayim.xlsx";
+      saveBlob(new Blob([await r.arrayBuffer()], { type: XLSX_TYPE }), name);
+      alerts(warn, ["Sayım Excel'i indirildi: " + name], "alert-ok");
+    } catch (e) { alerts(warn, [e.message], "alert-error"); }
+    finally { btn.disabled = false; text.textContent = old; }
+  }
+
+  function bufferToBase64(buf) {
+    const bytes = new Uint8Array(buf);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+  }
+
+  async function pickImportFile(input) {
+    const f = input.files && input.files[0];
+    input.value = "";   // aynı dosya yeniden seçilebilsin
+    if (!f || !ct.session) return;
+    const warn = clear($("ct-warnings"));
+    if (!/\.xlsx$/i.test(f.name)) { alerts(warn, ["Yalnızca .xlsx dosyası alınır (Excel'de \"Farklı kaydet → Excel Çalışma Kitabı\")."], "alert-error"); return; }
+    if (f.size > 5 * 1024 * 1024) { alerts(warn, ["Dosya çok büyük (en fazla 5 MB)."], "alert-error"); return; }
+    ctImp.file = bufferToBase64(await f.arrayBuffer()); ctImp.name = f.name; ctImp.how = "set";
+    await importCall(false);
+  }
+
+  /** apply=false: yalnızca eşleştirir ve özet gösterir; apply=true: sayıma işler. */
+  async function importCall(apply) {
+    const s = ct.session, box = $("ct-import");
+    if (!s || !ctImp.file || ctImp.busy) return;
+    ctImp.busy = true;
+    clear(box).hidden = false;
+    box.append(el("div", { class: "muted", text: apply ? "Sayıma alınıyor…" : "Dosya okunuyor ve ürünler eşleştiriliyor…" }));
+    let r;
+    try { r = await api("/stockcount/" + s.id + "/import", { method: "POST", body: { file: ctImp.file, mode: apply ? "apply" : "preview", how: ctImp.how } }); }
+    catch (e) { r = { error_code: "ERROR", errors: [e.message] }; }
+    finally { ctImp.busy = false; }
+    if (r.error_code) { closeImport(); alerts(clear($("ct-warnings")), r.errors, "alert-error"); return; }
+    if (r.applied) {
+      ct.items = r.items || []; ct.session = r.session; ct.hot = null; ct.preview = null;
+      closeImport();
+      renderCountItems(); renderCountPreview();
+      const sk = r.skipped, left = sk.not_found_count + sk.ambiguous_count + sk.invalid_count;
+      alerts(clear($("ct-warnings")), [r.imported + " ürün Excel'den sayıma alındı." + (left ? " " + left + " satır alınmadı (bulunamayan / okunamayan)." : "")], "alert-ok");
+      return;
+    }
+    renderImport(r);
+  }
+
+  function closeImport() { ctImp.file = null; clear($("ct-import")).hidden = true; }
+
+  function renderImport(r) {
+    const box = clear($("ct-import")), sm = r.summary, sk = r.skipped;
+    box.hidden = false;
+    const skippedList = (title, list, fmt) => list.length ? el("div", { class: "ct-imp-skip" }, el("strong", { text: title }),
+      el("ul", {}, list.map((x) => el("li", { text: fmt(x) })))) : null;
+    const how = (value, label, hint) => el("label", { class: "check-line" },
+      el("input", { type: "radio", name: "ct-imp-how", value, checked: ctImp.how === value, onchange: () => { ctImp.how = value; importCall(false); } }),
+      el("span", {}, el("strong", { text: label }), " — ", hint));
+    box.append(
+      el("div", { class: "ct-imp-head" }, el("strong", { text: "Excel'den al: " + ctImp.name }),
+        el("small", { class: "muted", text: sm.rows + " satır okundu · " + sm.products + " ürün eşleşti · toplam " + ctQ(sm.total) + " adet"
+          + (sm.duplicates ? " · " + sm.duplicates + " üründe tekrarlayan satırlar toplandı" : "") })),
+      el("div", { class: "ct-imp-how" },
+        how("set", "Üzerine yaz", "ürünün sayılan adedi dosyadaki adet olur (aynı sayımı indirip düzenleyip geri yüklemek için)"),
+        how("add", "Mevcut adede ekle", "dosyadaki adet, sayımdaki adedin üstüne eklenir")),
+      sm.products ? el("div", { class: "table-wrap" }, el("table", { class: "table" },
+        el("thead", {}, el("tr", {}, el("th", { text: "Stok kodu" }), el("th", { text: "Ürün" }), el("th", { class: "num", text: "Şimdi" }),
+          el("th", { class: "num", text: "Dosya" }), el("th", { class: "num", text: "Sonuç" }))),
+        el("tbody", {}, r.lines.slice(0, 30).map((l) => el("tr", {}, el("td", { text: l.code }), el("td", { text: l.name || "" }),
+          el("td", { class: "num", text: ctQ(l.current) }), el("td", { class: "num", text: ctQ(l.file) }), el("td", { class: "num", text: ctQ(l.result) })))))) : null,
+      sm.products > 30 ? el("small", { class: "muted", text: "İlk 30 ürün gösterildi; hepsi sayıma alınır." }) : null,
+      skippedList("Stok kartı bulunamadı — bu satırlar alınmaz (" + sk.not_found_count + ")", sk.not_found, (x) => "Satır " + x.row + ": " + x.code),
+      skippedList("Birden fazla karta uyuyor — bu satırlar alınmaz (" + sk.ambiguous_count + ")", sk.ambiguous, (x) => "Satır " + x.row + ": " + x.code),
+      skippedList("Okunamayan satırlar — alınmaz (" + sk.invalid_count + ")", sk.invalid, (x) => "Satır " + x.row + ": " + x.reason),
+      skippedList("Adet sınırını aşan ürünler — alınmaz", sk.too_large, (x) => x),
+      el("div", { class: "ct-last-actions" },
+        el("button", { class: "btn btn-primary btn-sm", type: "button", disabled: sm.products ? null : "", onclick: () => importCall(true) }, icon("check"), el("span", { text: sm.products ? sm.products + " ürünü sayıma al" : "Alınacak ürün yok" })),
+        el("button", { class: "btn btn-ghost btn-sm", type: "button", onclick: closeImport }, icon("x"), el("span", { text: "Vazgeç" }))));
   }
 
   async function cancelCount() {
@@ -3289,8 +3390,11 @@
   }
 
   // ---- kamera ile barkod okuma (tarayıcının BarcodeDetector'ı: Chrome/Android, Edge). Desteklemeyen tarayıcıda okuyucu / elle giriş kullanılır. ----
+  // Kamera hedefi: sayım okutması (varsayılan) ya da stok kartı düzenleme penceresindeki barkod alanı (CE_CAM)
+  const CT_CAM = { box: "ct-cam-box", video: "ct-video", msg: "ct-cam-msg", ready: "Barkodu çerçeveye tutun; okununca otomatik eklenir.",
+    onCode: (code) => scanCode(code, $("ct-qty").value.trim()) };
   function camMsg(text, isError) {
-    const m = $("ct-cam-msg");
+    const m = $((ct.cam.cfg || CT_CAM).msg);
     m.textContent = text;
     m.className = isError ? "ct-neg" : "muted";
   }
@@ -3336,10 +3440,11 @@
     };
   }
 
-  async function startCamera() {
-    const box = $("ct-cam-box");
+  async function startCamera(cfg = CT_CAM) {
+    ct.cam.cfg = cfg;
+    const box = $(cfg.box);
     box.hidden = false;
-    $("ct-video").hidden = true;   // kamera gerçekten açılana kadar boş siyah kutu görünmesin
+    $(cfg.video).hidden = true;   // kamera gerçekten açılana kadar boş siyah kutu görünmesin
     if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       camMsg("Kamera yalnızca güvenli bağlantıda (https) açılır.", true); return;
     }
@@ -3361,11 +3466,11 @@
       camMsg(e && e.name === "NotAllowedError" ? "Kamera izni verilmedi. Tarayıcı ayarlarından bu site için kamerayı açın." : "Kamera açılamadı: " + (e && e.message ? e.message : "bilinmeyen hata"), true);
       return;
     }
-    const v = $("ct-video");
+    const v = $(cfg.video);
     v.hidden = false;
     v.srcObject = ct.cam.stream;
     try { await v.play(); } catch { /* kullanıcı hareketi gerekebilir */ }
-    camMsg("Barkodu çerçeveye tutun; okununca otomatik eklenir.", false);
+    camMsg(cfg.ready, false);
     const tick = async () => {
       if (!ct.cam.stream) return;
       try {
@@ -3375,7 +3480,7 @@
           const now = Date.now();
           if (code && !(code === ct.cam.lastCode && now - ct.cam.lastAt < 2500)) {   // aynı barkodu arka arkaya saymasın
             ct.cam.lastCode = code; ct.cam.lastAt = now;
-            await scanCode(code, $("ct-qty").value.trim());
+            await cfg.onCode(code);
           } else if (code) ct.cam.lastAt = now;
         }
       } catch { /* kare okunamadı: bir sonrakinde dener */ }
@@ -3388,9 +3493,121 @@
     clearTimeout(ct.cam.timer); ct.cam.timer = null;
     if (ct.cam.stream) for (const t of ct.cam.stream.getTracks()) t.stop();
     ct.cam.stream = null; ct.cam.lastCode = "";
-    const v = $("ct-video"); if (v) v.srcObject = null;
-    if (!keepBox) $("ct-cam-box").hidden = true;
+    const cfg = ct.cam.cfg || CT_CAM;
+    const v = $(cfg.video); if (v) v.srcObject = null;
+    if (!keepBox) $(cfg.box).hidden = true;
   }
+
+  // ---------- Stok sayımı → ürün adı: WOLVOX stok kartını düzenle ----------
+  // GET /cards/stocks/{id} (kartın güncel hali) · POST /cards/stocks/{id}/update (ad, barkod, KDV, web görünürlüğü, satış fiyatı). Yazım sunucuda
+  // WOLVOX_ALLOW_STOCK_UPDATE ister (kapalıysa Kaydet pasif). Barkod sayımdaki okutma akışıyla girilir: okuyucu (Enter) ya da kamera; okunan barkodun
+  // başka stokta olup olmadığı hemen denetlenir. Kod, birim, ek barkod ve resim değişmez.
+  const ce = { item: null, card: null, busy: false, seq: 0, scanSeq: 0 };
+  const CE_CAM = { box: "ce-cam-box", video: "ce-video", msg: "ce-cam-msg", ready: "Yeni barkodu çerçeveye tutun; okununca alana yazılır.", onCode: (code) => ceBarcode(code) };
+  const CE_FIELDS = ["ce-name", "ce-barcode", "ce-vat", "ce-price", "ce-web", "ce-save", "ce-cam"];
+
+  function ceKbd(on) { $("ce-barcode").inputMode = on ? "none" : "text"; }
+
+  async function ceOpen(item) {
+    stopCamera();
+    ce.item = item; ce.card = null;
+    const seq = ++ce.seq;
+    for (const id of ["ce-msg", "ce-barcode-hint", "ce-price-hint"]) clear($(id));
+    $("ce-note").hidden = true; $("ce-cam-box").hidden = true;
+    $("ce-code").textContent = item.stock_code + " · kod değişmez; geçmiş belgeler kesim anındaki adla kalır.";
+    $("ce-name").value = item.stock_name || ""; $("ce-barcode").value = item.barcode || ""; $("ce-price").value = ""; $("ce-web").checked = false;
+    $("ce-vat").replaceChildren(...((state.me && state.me.vat_rates) || [0, 1, 10, 20]).map((v) => el("option", { value: String(v), text: "%" + v })));
+    let nokbd = false;
+    try { nokbd = localStorage.getItem(CT_NOKBD) === "1"; } catch { /* gizli pencere */ }
+    $("ce-nokbd").checked = nokbd; ceKbd(nokbd);
+    for (const id of CE_FIELDS) $(id).disabled = true;
+    $("ce-dialog").showModal();
+    let r;
+    try { r = await api("/cards/stocks/" + item.stock_id); }
+    catch (e) { if (seq === ce.seq) alerts($("ce-msg"), [e.message], "alert-error"); return; }
+    if (seq !== ce.seq) return;
+    if (r.error_code) { alerts($("ce-msg"), r.errors, "alert-error"); return; }
+    const c = r.item;
+    ce.card = c;
+    if (![...$("ce-vat").options].some((o) => o.value === String(c.vat_rate))) $("ce-vat").append(el("option", { value: String(c.vat_rate), text: "%" + c.vat_rate }));
+    $("ce-name").value = c.name; $("ce-barcode").value = c.barcode || ""; $("ce-vat").value = String(c.vat_rate); $("ce-web").checked = !!c.web_visible;
+    $("ce-price").value = c.price === null || c.price === undefined ? "" : String(c.price).replace(".", ",");
+    $("ce-price-hint").textContent = c.price_editable ? "Para birimi: " + (c.price_currency === "USD" ? "$ USD" : "₺ TL") + " (değişmez); boş = değişmez." : "Satış fiyatı satırı tek değil ya da yok: fiyatı WOLVOX'tan değiştirin.";
+    for (const id of CE_FIELDS) $(id).disabled = false;
+    $("ce-price").disabled = !c.price_editable;
+    if (!r.edit_flag) {
+      $("ce-note").textContent = "WOLVOX'ta stok kartı düzenleme bu sunucuda kapalı (WOLVOX_ALLOW_STOCK_UPDATE). Alanlar görülebilir, kaydedilemez.";
+      $("ce-note").hidden = false; $("ce-save").disabled = true;
+    } else if (!r.editable) {
+      $("ce-note").textContent = "Prova modu: Kaydet WOLVOX'u değiştirmez, yalnızca yapılacak farkı gösterir.";
+      $("ce-note").hidden = false;
+    }
+    $("ce-name").focus();
+  }
+
+  /** Okunan / yazılan barkod: alana yazılır ve başka stokta kayıtlı mı hemen denetlenir (kayıtta sunucu da denetler). */
+  async function ceBarcode(raw) {
+    const code = String(raw || "").trim();
+    const hint = clear($("ce-barcode-hint")), seq = ++ce.scanSeq;
+    $("ce-barcode").value = code;
+    hint.className = "field-hint";
+    if (!code || !ce.card) return;
+    if (code === (ce.card.barcode || "")) { hint.textContent = "Barkod değişmedi."; return; }
+    beep(true);
+    hint.textContent = "Kontrol ediliyor…";
+    let list = null;
+    try { list = await api("/stocks?q=" + encodeURIComponent(code)); } catch { /* kayıtta denetlenir */ }
+    if (seq !== ce.scanSeq) return;
+    if (list === null) { hint.textContent = "Barkod okundu: " + code + " (başka stokta var mı denetlenemedi; kayıtta denetlenir)."; return; }
+    const other = list.filter((s) => !s.suggested && s.barcode === code && s.code !== ce.card.code);
+    if (other.length) {
+      beep(false);
+      hint.className = "field-hint ct-neg";
+      hint.textContent = "Bu barkod başka stokta kayıtlı: " + other.map((s) => s.code + " " + (s.name || "")).join(", ") + ". Kaydedilemez.";
+    } else hint.textContent = "Yeni barkod okundu: " + code + " (başka stokta yok).";
+  }
+
+  async function ceSave(ev) {
+    ev.preventDefault();
+    if (ce.busy || !ce.card) return;
+    const box = clear($("ce-msg")), btn = $("ce-save");
+    const priceText = $("ce-price").value.trim(), price = parseTr(priceText);
+    if (priceText !== "" && price === null) { alerts(box, ["Fiyat sayı olmalı."], "alert-error"); return; }
+    ce.busy = true; btn.disabled = true;
+    let r;
+    try {
+      r = await api("/cards/stocks/" + ce.card.id + "/update", { method: "POST", body: {
+        name: $("ce-name").value, barcode: $("ce-barcode").value.trim() || null, vat_rate: Number($("ce-vat").value),
+        price: $("ce-price").disabled ? null : price, price_currency: ce.card.price_currency || "TRY", web_visible: $("ce-web").checked } });
+    } catch (e) { ce.busy = false; btn.disabled = false; alerts(box, [e.message], "alert-error"); return; }
+    ce.busy = false; btn.disabled = false;
+    if (r.error_code) { alerts(box, (r.errors || []).concat(r.warnings || []), r.error_code === "NOTHING_TO_CHANGE" ? "alert-info" : "alert-error"); return; }
+    const changes = (r.card && r.card.changes) || [];
+    if (r.dry_run) { alerts(box, ["Prova: WOLVOX'ta değişiklik yapılmadı. Yapılacak fark:"].concat(changes, r.warnings || []), "alert-info"); return; }
+    stopCamera();
+    $("ce-dialog").close();
+    if (ct.session) await openCount(ct.session.id);   // ad / barkod kopyaları sunucuda güncellendi: listeyi yeniden yükle
+    alerts(clear($("ct-warnings")), [r.code + " stok kartı güncellendi."].concat(changes, r.warnings || []), "alert-ok");
+  }
+
+  function initCardEdit() {
+    $("ce-form").addEventListener("submit", ceSave);
+    const barcode = $("ce-barcode");
+    barcode.addEventListener("focus", () => barcode.select());   // yeniden okutma: mevcut barkodun üzerine yazılır
+    barcode.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); ceBarcode(barcode.value); barcode.select(); } });
+    barcode.addEventListener("change", () => ceBarcode(barcode.value));
+    $("ce-nokbd").addEventListener("change", (e) => {
+      ceKbd(e.target.checked);
+      $("ct-nokbd").checked = e.target.checked; $("ct-code").inputMode = e.target.checked ? "none" : "text";
+      try { localStorage.setItem(CT_NOKBD, e.target.checked ? "1" : "0"); } catch { /* gizli pencere */ }
+      barcode.focus();
+    });
+    $("ce-cam").addEventListener("click", () => (ct.cam.stream && ct.cam.cfg === CE_CAM ? stopCamera() : (stopCamera(), startCamera(CE_CAM))));
+    $("ce-cam-stop").addEventListener("click", () => stopCamera());
+    for (const id of ["ce-x", "ce-cancel"]) $(id).addEventListener("click", () => $("ce-dialog").close());
+    $("ce-dialog").addEventListener("close", () => { stopCamera(); ce.seq++; });
+  }
+  initCardEdit();
 
   function initCount() {
     let nokbd = false;
@@ -3417,6 +3634,9 @@
     $("ct-form").addEventListener("submit", startCount);
     $("ct-back").addEventListener("click", leaveCount);
     $("ct-preview-btn").addEventListener("click", (e) => previewCount(e.currentTarget));
+    $("ct-export-btn").addEventListener("click", (e) => exportCount(e.currentTarget));
+    $("ct-import-btn").addEventListener("click", () => $("ct-import-file").click());
+    $("ct-import-file").addEventListener("change", (e) => pickImportFile(e.currentTarget));
     $("ct-cancel-btn").addEventListener("click", () => { $("ct-confirm").hidden = false; });
     $("ct-cancel-no").addEventListener("click", () => { $("ct-confirm").hidden = true; });
     $("ct-cancel-yes").addEventListener("click", cancelCount);

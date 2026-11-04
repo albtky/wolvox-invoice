@@ -11,7 +11,7 @@ declare(strict_types=1);
  *                     · POST /incoming/purchase-preview (gelen e-fatura → alış önizlemesi) · POST /incoming/purchase (alışa işle)
  *                     · GET /reports/invoices?from=&to=&kind= (rapor) · GET /reports/invoices/zirve?… (Zirve Excel, ikili içerik)
  *                     · GET /recurring · GET /recurring/summary · POST /recurring · POST /recurring/<id>[/delete|/skip] (periyodik faturalar)
- *                     · GET /stockcount/depots · GET|POST /stockcount · GET /stockcount/<id>[/preview] · POST /stockcount/<id>/scan|cancel
+ *                     · GET /stockcount/depots · GET|POST /stockcount · GET /stockcount/<id>[/preview] · POST /stockcount/<id>/scan|cancel|import · GET /stockcount/<id>/export (Excel)
  *                       · POST /stockcount/<id>/items/<stokId>[/delete] (stok sayımı: oturum + barkod + önizleme; WOLVOX salt okunur)
  *                     · GET /collections · POST /collections[/preview] (cari tahsilat / tediye: önizleme salt okunur, işle .NET'te yazar)
  *                     · POST /cards/customers[/preview] · POST /cards/stocks[/preview] (Cari ekle / Stok ekle: önizleme salt okunur,
@@ -339,6 +339,50 @@ if ($method === 'POST' && preg_match('#^/collections/([0-9A-Za-z-]{16,64})/delet
 if ($method === 'GET' && preg_match('#^/stockcount/([0-9a-f]{32})(/preview)?$#D', $route, $m)) {
     limit('stockcount:' . strtolower($username), 3000, 3600);
     forward($gateway, 'GET', '/stockcount/' . $m[1] . ($m[2] ?? ''), $username, $ip);
+}
+// Sayım Excel'i: indir (ikili aktarılır; salt okunur)
+if ($method === 'GET' && preg_match('#^/stockcount/([0-9a-f]{32})/export$#D', $route, $m)) {
+    limit('ai:' . strtolower($username), 20, 60);
+    try {
+        [$status, $raw, $h] = $gateway->request('GET', '/stockcount/' . $m[1] . '/export', $username, $ip);
+    } catch (GatewayUnavailable $e) {
+        Http::error('BACKEND_UNAVAILABLE', $e->getMessage(), 503);
+    }
+    if ($status === 200 && str_starts_with($raw, 'PK')) {
+        $name = preg_match('/filename\*?=(?:UTF-8\'\')?"?([^";]+)"?/i', $h['content-disposition'] ?? '', $f) ? rawurldecode($f[1]) : 'sayim.xlsx';
+        $name = preg_replace('/[^A-Za-z0-9._-]/', '_', $name) ?: 'sayim.xlsx';
+        header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        header('Content-Disposition: attachment; filename="' . $name . '"');
+        header('Content-Length: ' . strlen($raw));
+        echo $raw;
+        exit;
+    }
+    if ($status === 401 || $status === 403 || ($status >= 300 && $status < 400)) {
+        Http::error('BACKEND_CONFIG', 'Fatura servisi bu sunucuyu tanımadı (geçit anahtarı / IP izni). Yöneticinize bildirin.', 502);
+    }
+    if (json_decode($raw) !== null) {
+        Http::rawJson($raw, $status >= 400 ? $status : 502);
+    }
+    Http::error('BACKEND_ERROR', 'Excel alınamadı (' . $status . ').', 502);
+}
+// Stok sayımı → ürün adı → "Stok kartını düzenle": kartın güncel hali (salt okunur) ve mevcut kartı güncelleme (yazım .NET'te:
+// WriteGuard + WOLVOX_ALLOW_STOCK_UPDATE, varsayılan kapalı; PHP WOLVOX'a bağlanmaz). Kart kimliği rakam; gövde .NET'te doğrulanır.
+if ($method === 'GET' && preg_match('#^/cards/stocks/(\d{1,9})$#D', $route, $m)) {
+    limit('card-read:' . strtolower($username), 600, 3600);
+    forward($gateway, 'GET', $route, $username, $ip);
+}
+if ($method === 'POST' && preg_match('#^/cards/stocks/(\d{1,9})/update$#D', $route, $m)) {
+    limit('ai:' . strtolower($username), 20, 60);
+    limit('card:' . strtolower($username), 120, 3600);
+    [, $raw] = body();
+    forward($gateway, 'POST', $route, $username, $ip, null, $raw);
+}
+// Sayıma Excel'den içeri alma: dosya base64 (en çok 5 MB → ~6,7 MB JSON); yalnızca açık sayıma, WOLVOX'a yazmaz
+if ($method === 'POST' && preg_match('#^/stockcount/([0-9a-f]{32})/import$#D', $route, $m)) {
+    limit('ai:' . strtolower($username), 20, 60);
+    limit('stockimport:' . strtolower($username), 60, 3600);
+    [, $raw] = body(7 * 1024 * 1024);
+    forward($gateway, 'POST', '/stockcount/' . $m[1] . '/import', $username, $ip, null, $raw);
 }
 if ($method === 'POST' && preg_match('#^/stockcount/([0-9a-f]{32})/(scan|cancel|commit|reverse)$#D', $route, $m)) {
     limit('stockcount:' . strtolower($username), 3000, 3600);   // el terminali/okuyucu saniyede birkaç okutma yapabilir

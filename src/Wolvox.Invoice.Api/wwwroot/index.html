@@ -34,6 +34,7 @@
     <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></symbol>
     <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V3M7 8l5-5 5 5M5 21h14"/></symbol>
     <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 18a5 5 0 0 1-.6-10A6 6 0 0 1 18 9a4.5 4.5 0 0 1-.5 9z"/><path d="m12 16 0-6M9.5 12.5 12 10l2.5 2.5"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
     <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20h16"/><path d="M7 16v-5M12 16V7M17 16v-8"/></symbol>
@@ -978,6 +979,9 @@
           <span class="icon-tile" aria-hidden="true"><svg class="i"><use href="#i-list"/></svg></span>
           <div><h2 id="ct-items-title">Okutulanlar</h2><p>Adedi düzeltmek için değiştirip Enter'a basın ya da başka alana geçin.</p></div>
           <div class="card-head-end ct-head-actions">
+            <button id="ct-export-btn" class="btn btn-soft btn-sm" type="button" title="Bu sayımdaki ürünleri Excel dosyası olarak indirir"><svg class="i"><use href="#i-download"/></svg><span>Excel'e aktar</span></button>
+            <button id="ct-import-btn" class="btn btn-soft btn-sm" type="button" title="Excel dosyasındaki ürün ve adetleri bu sayıma alır (stok kodu ya da barkod + sayılan adet)"><svg class="i"><use href="#i-upload"/></svg><span>Excel'den al</span></button>
+            <input id="ct-import-file" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
             <button id="ct-preview-btn" class="btn btn-success btn-sm" type="button"><svg class="i"><use href="#i-doc"/></svg><span>Önizle</span></button>
             <button id="ct-cancel-btn" class="btn btn-ghost btn-sm" type="button"><svg class="i"><use href="#i-trash"/></svg><span>Sayımı iptal et</span></button>
           </div>
@@ -987,6 +991,7 @@
           <button id="ct-cancel-yes" class="btn btn-danger-solid btn-sm" type="button">Evet, iptal et</button>
           <button id="ct-cancel-no" class="btn btn-ghost btn-sm" type="button">Vazgeç</button>
         </div>
+        <div id="ct-import" class="ct-import" hidden></div>
         <div id="ct-items"></div>
       </section>
 
@@ -1005,6 +1010,38 @@
     </div>
     <iframe id="pdf-frame" class="pdf-frame" title="Fatura PDF"></iframe>
     <small class="pdf-foot">Önizleme görünmüyorsa (bazı telefon tarayıcıları) "İndir"i kullanın.</small>
+  </dialog>
+
+  <!-- Stok sayımı → ürün adı: WOLVOX stok kartını düzenle (ad, barkod, KDV, satış fiyatı, web görünürlüğü). Barkod, sayımdaki okutma akışıyla (okuyucu / kamera) girilir. -->
+  <dialog id="ce-dialog" class="edit-dialog" aria-label="Stok kartını düzenle">
+    <form id="ce-form" class="card-form" novalidate autocomplete="off">
+      <div class="card-head"><div><h2>Stok kartını düzenle</h2><p id="ce-code" class="muted"></p></div>
+        <button id="ce-x" class="btn btn-icon" type="button" aria-label="Kapat"><svg class="i"><use href="#i-x"/></svg></button></div>
+      <div id="ce-note" class="alert alert-warn" hidden></div>
+      <div class="form-grid">
+        <label class="span2"><span class="lbl">Ürün adı <span class="req" aria-hidden="true">*</span></span><input id="ce-name" maxlength="250"></label>
+        <label class="span2"><span class="lbl">Barkod</span>
+          <span class="ce-barcode-row">
+            <input id="ce-barcode" maxlength="100" enterkeyhint="done" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Okutun ya da yazıp Enter'a basın">
+            <button id="ce-cam" class="btn btn-ghost" type="button"><svg class="i"><use href="#i-barcode"/></svg><span>Kamera</span></button>
+          </span>
+          <span id="ce-barcode-hint" class="field-hint" aria-live="polite"></span>
+        </label>
+        <label class="span2 check-line ct-kbd"><input id="ce-nokbd" type="checkbox"><span>Ekran klavyesini gizle (okuyucu / el terminali kullanıyorum)</span></label>
+        <div id="ce-cam-box" class="ct-cam-box span2" hidden>
+          <video id="ce-video" class="ct-video" playsinline muted></video>
+          <div class="ct-cam-bar"><small id="ce-cam-msg" class="muted"></small><button id="ce-cam-stop" class="btn btn-ghost btn-sm" type="button"><svg class="i"><use href="#i-x"/></svg><span>Kamerayı kapat</span></button></div>
+        </div>
+        <label><span class="lbl">KDV</span><select id="ce-vat"></select></label>
+        <label><span class="lbl">Satış fiyatı (KDV hariç)</span><input id="ce-price" inputmode="decimal" maxlength="20" placeholder="boş = değişmez"><span id="ce-price-hint" class="field-hint"></span></label>
+        <label class="span2 check-line"><input id="ce-web" type="checkbox"><span>Web'de görünsün</span></label>
+      </div>
+      <div id="ce-msg" aria-live="polite"></div>
+      <div class="form-actions">
+        <button id="ce-cancel" class="btn btn-ghost" type="button">Vazgeç</button>
+        <button id="ce-save" class="btn btn-primary" type="submit"><svg class="i"><use href="#i-check"/></svg><span>Kaydet</span></button>
+      </div>
+    </form>
   </dialog>
 
   <template id="tpl-recent-empty">

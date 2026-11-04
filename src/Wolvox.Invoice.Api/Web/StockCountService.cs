@@ -5,6 +5,7 @@ using Wolvox.Invoice.Core.Config;
 using Wolvox.Invoice.Core.Auth;
 using Wolvox.Invoice.Core.Idempotency;
 using Wolvox.Invoice.Core.StockCount;
+using StockCard = Wolvox.Invoice.Adapters.Wolvox.StockCount.StockCountReader.StockCard;
 
 namespace Wolvox.Invoice.Api.Web;
 
@@ -27,6 +28,18 @@ public sealed class StockCountQuantityInput
 {
     /// <summary>Sayılan toplam adet (doğrudan ayarlanır; 0 geçerli).</summary>
     public decimal? Quantity { get; set; }
+}
+
+public sealed class StockCountImportInput
+{
+    /// <summary>.xlsx dosyası, base64 (en fazla 5 MB).</summary>
+    public string? File { get; set; }
+
+    /// <summary>"preview" (varsayılan: yalnızca eşleştirir, hiçbir şey kaydetmez) ya da "apply" (sayıma işler).</summary>
+    public string? Mode { get; set; }
+
+    /// <summary>"set" (varsayılan): ürünün sayılan adedi dosyadaki olur · "add": dosyadaki adet mevcut adede eklenir.</summary>
+    public string? How { get; set; }
 }
 
 public sealed class StockCountCommitInput
@@ -85,6 +98,105 @@ public sealed class StockCountService(SubmissionStore store, WolvoxReadOnlyDb db
     {
         var s = store.GetStockCountSession(id);
         return s is null ? Fail("NOT_FOUND", "Sayım oturumu bulunamadı.") : new { Session = s, Items = store.ListStockCountItems(id) };
+    }
+
+    /// <summary>
+    /// Tek sayımın Excel dökümü (<see cref="StockCountExport"/>). Yalnızca entegrasyonun kendi deposunu okur; WOLVOX'a dokunmaz,
+    /// hiçbir şeyi değiştirmez (her durumdaki sayım indirilebilir). Oturum yoksa null.
+    /// </summary>
+    public (byte[] File, string FileName)? Export(string id, string user, string? ip)
+    {
+        var s = store.GetStockCountSession(id);
+        if (s is null) return null;
+        var items = store.ListStockCountItems(id);
+        users.Audit(user, "stockcount_export", "OK", id, ip, $"{items.Count} ürün");
+        return (StockCountExport.Build(items), StockCountExport.FileName(s, DateTimeOffset.Now));
+    }
+
+    /// <summary>
+    /// Excel'den içeri alma (<see cref="StockCountImport"/>): her satır stok kodu (yoksa barkod) ile WOLVOX stok kartına KESİN eşleşir
+    /// (ad ile arama yok; eşleşmeyen ya da birden fazla karta giden satır alınmaz, listelenir). Aynı ürün dosyada birden çok satırdaysa adetler toplanır.
+    /// "preview" yalnızca özet döner; "apply" sayıma işler (<c>set</c>: adet dosyadaki olur · <c>add</c>: mevcut adede eklenir). Yalnızca açık sayımda.
+    /// WOLVOX'a hiçbir şey yazılmaz; sayım yine normal önizleme ve "WOLVOX'a işle" onayıyla işlenir.
+    /// </summary>
+    public async Task<object> ImportAsync(string id, StockCountImportInput i, string user, string? ip, CancellationToken ct)
+    {
+        var session = store.GetStockCountSession(id);
+        if (session is null) return Fail("NOT_FOUND", "Sayım oturumu bulunamadı.");
+        if (session.Status != StockCountStatus.Open) return Fail("SESSION_CLOSED", "Sayım oturumu açık değil.");
+        var apply = string.Equals(i.Mode, "apply", StringComparison.OrdinalIgnoreCase);
+        if (!apply && !string.IsNullOrEmpty(i.Mode) && !string.Equals(i.Mode, "preview", StringComparison.OrdinalIgnoreCase))
+            return Fail("VALIDATION_ERROR", "Mod \"preview\" ya da \"apply\" olmalı.");
+        var add = string.Equals(i.How, "add", StringComparison.OrdinalIgnoreCase);
+        if (!add && !string.IsNullOrEmpty(i.How) && !string.Equals(i.How, "set", StringComparison.OrdinalIgnoreCase))
+            return Fail("VALIDATION_ERROR", "Yöntem \"set\" ya da \"add\" olmalı.");
+        if (string.IsNullOrEmpty(i.File) || i.File.Length > StockCountImport.MaxFileBytes * 4 / 3 + 16)
+            return Fail("VALIDATION_ERROR", "Excel dosyası gerekli (en fazla 5 MB).");
+        byte[] bytes;
+        try { bytes = Convert.FromBase64String(i.File); }
+        catch (FormatException) { return Fail("VALIDATION_ERROR", "Dosya okunamadı."); }
+        var parsed = StockCountImport.Parse(bytes);
+        if (parsed.Error is not null) return Fail("IMPORT_FILE", parsed.Error);
+
+        // Kesin eşleşme: önce stok kodu, bulunamazsa barkod. Aynı anahtar tekrar sorgulanmaz.
+        var cache = new Dictionary<string, List<StockCard>>(StringComparer.OrdinalIgnoreCase);
+        async Task<List<StockCard>> Find(string key)
+        {
+            if (!cache.TryGetValue(key, out var found)) cache[key] = found = await _reader.FindStockAsync(key, ct);
+            return found;
+        }
+        var matched = new Dictionary<long, (StockCard Card, decimal Qty, int Rows)>();
+        var notFound = new List<object>();
+        var ambiguous = new List<object>();
+        foreach (var row in parsed.Rows)
+        {
+            StockCard? card = null;
+            var many = false;
+            foreach (var key in new[] { row.Code, row.Barcode }.Where(k => k is not null).Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                var found = await Find(key!);
+                if (found.Count == 1) { card = found[0]; break; }
+                if (found.Count > 1) { many = true; break; }
+            }
+            if (card is null) { (many ? ambiguous : notFound).Add(new { row.Row, Code = row.Code ?? row.Barcode }); continue; }
+            matched[card.Id] = matched.TryGetValue(card.Id, out var m) ? (m.Card, m.Qty + row.Quantity, m.Rows + 1) : (card, row.Quantity, 1);
+        }
+        var tooLarge = matched.Where(x => x.Value.Qty > MaxQuantity).ToList();
+        foreach (var x in tooLarge) matched.Remove(x.Key);
+
+        var existing = store.ListStockCountItems(id).ToDictionary(x => x.StockId);
+        var lines = matched.Values.Select(m =>
+        {
+            var current = existing.TryGetValue(m.Card.Id, out var e) ? e.Counted : 0m;
+            return new { m.Card.Id, m.Card.Code, m.Card.Name, Current = current, File = m.Qty, Result = add ? current + m.Qty : m.Qty, m.Rows };
+        }).OrderBy(l => l.Code, StringComparer.Ordinal).ToList();
+        var summary = new
+        {
+            Rows = parsed.Rows.Count, Products = lines.Count, Total = lines.Sum(l => l.File), Mode = add ? "add" : "set",
+            Duplicates = lines.Count(l => l.Rows > 1), NewProducts = lines.Count(l => !existing.ContainsKey(l.Id)),
+            ExistingProducts = lines.Count(l => existing.ContainsKey(l.Id)),
+        };
+        var skipped = new
+        {
+            NotFound = notFound.Take(100), NotFoundCount = notFound.Count, Ambiguous = ambiguous.Take(100), AmbiguousCount = ambiguous.Count,
+            Invalid = parsed.Problems.Take(100).Select(p => new { p.Row, p.Reason }), InvalidCount = parsed.Problems.Count,
+            TooLarge = tooLarge.Select(x => x.Value.Card.Code),
+        };
+        if (!apply) return new { Applied = false, Summary = summary, Skipped = skipped, Lines = lines.Take(200) };
+
+        if (lines.Count == 0) return Fail("NOTHING_TO_IMPORT", "Sayıma alınacak eşleşen ürün yok.");
+        var imported = 0;
+        foreach (var l in lines)
+        {
+            if (add && l.File == 0m) continue;   // 0 eklemek değişiklik değildir
+            var card = matched[l.Id].Card;
+            var result = store.UpsertStockCountItem(id, card.Id, card.Code, card.Name, card.Barcode, l.File, add, user);
+            if (result is null) return Fail("SESSION_CLOSED", $"Sayım oturumu içeri alma sırasında kapandı; {imported} ürün alındı.");
+            imported++;
+        }
+        users.Audit(user, "stockcount_import", "OK", id, ip, $"{imported} ürün, {(add ? "ekle" : "üzerine yaz")}; atlanan: {notFound.Count + ambiguous.Count + parsed.Problems.Count}");
+        log.LogInformation("Sayıma Excel'den ürün alındı: {User} {Id} {Count} ürün ({How})", user, id, imported, add ? "add" : "set");
+        return new { Applied = true, Imported = imported, Summary = summary, Skipped = skipped, Session = store.GetStockCountSession(id), Items = store.ListStockCountItems(id) };
     }
 
     public async Task<object> CreateAsync(StockCountCreateInput i, string user, string? ip, CancellationToken ct)

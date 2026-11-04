@@ -3,6 +3,7 @@ using Wolvox.Invoice.Adapters.Wolvox.Write;
 using Wolvox.Invoice.Core.Auth;
 using Wolvox.Invoice.Core.Cards;
 using Wolvox.Invoice.Core.Config;
+using Wolvox.Invoice.Core.Idempotency;
 using Wolvox.Invoice.Core.Text;
 
 namespace Wolvox.Invoice.Api.Web;
@@ -14,12 +15,19 @@ namespace Wolvox.Invoice.Api.Web;
 /// </summary>
 public sealed class WebCardService(
     CardWriteService cards, WolvoxDirectory directory, WebUserStore users, IntegrationOptions options,
-    IReadOnlyDictionary<string, string> env, WolvoxReadOnlyDb db, DefaultValueProfile? profile, ILogger<WebCardService> log)
+    IReadOnlyDictionary<string, string> env, WolvoxReadOnlyDb db, DefaultValueProfile? profile, SubmissionStore store, ILogger<WebCardService> log)
 {
     public const string CardWriteFlag = "WOLVOX_ALLOW_CARD_WRITE";
+    /// <summary>Mevcut stok kartını düzenleme (kart ekleme izninden ayrı; varsayılan kapalı).</summary>
+    public const string StockUpdateFlag = "WOLVOX_ALLOW_STOCK_UPDATE";
     private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly StockCardUpdater _stockUpdater = new(db);
 
     public bool CardWriteFlagOn => bool.TryParse(env.GetValueOrDefault(CardWriteFlag), out var v) && v;
+    public bool StockUpdateFlagOn => bool.TryParse(env.GetValueOrDefault(StockUpdateFlag), out var v) && v;
+
+    /// <summary>Stok kartı düzenleme gerçekten yazılır mı (DRY_RUN kapalı, yazma izni ve stok güncelleme izni açık).</summary>
+    public bool StockUpdateEnabled => options.AllowDirectDbWrite && !options.DryRun && StockUpdateFlagOn;
 
     /// <summary>Kart gerçekten yazılır mı (DRY_RUN kapalı, yazma izni ve kart yazma izni açık).</summary>
     public bool WriteEnabled => options.AllowDirectDbWrite && !options.DryRun && CardWriteFlagOn;
@@ -168,6 +176,102 @@ public sealed class WebCardService(
             return await WriteAsync(built, "card_stock", user!, ip, warnings, null, null, summary, ct, card.ImageBytes, imagePath);
         }
         finally { if (write) _writeLock.Release(); }
+    }
+
+    /// <summary>Düzenleme penceresi için stok kartının güncel hali (salt okunur). Fiyat yalnızca tek "SATIŞ FİYATI -1" satırı varsa düzenlenebilir.</summary>
+    public async Task<object> GetStockAsync(long id, CancellationToken ct)
+    {
+        var s = await _stockUpdater.ReadAsync(id, ct);
+        if (s is null) return Fail("NOT_FOUND", new() { "Stok kartı bulunamadı." });
+        return new
+        {
+            ErrorCode = (string?)null, Errors = Array.Empty<string>(),
+            Item = new
+            {
+                s.Id, s.Code, s.Name, s.Barcode, VatRate = s.Vat, s.WebVisible,
+                Price = s.Sale?.Price, PriceCurrency = s.Sale?.Account == "$" ? "USD" : "TRY", PriceEditable = s.Sale is { RowCount: 1 },
+            },
+            Editable = StockUpdateEnabled, EditFlag = StockUpdateFlagOn,
+        };
+    }
+
+    /// <summary>
+    /// Mevcut stok kartını düzenler (Stok sayımı ekranındaki ürün adına tıklama; kullanıcı kararı 2026-10-29). Düzenlenenler: ad, barkod, KDV,
+    /// web görünürlüğü, satış fiyatı (<see cref="StockCardUpdater"/>). Kod ve resim değişmez. Yazım <see cref="WriteGuard"/> + <c>WOLVOX_ALLOW_STOCK_UPDATE=true</c>
+    /// ister; DRY_RUN'da yalnızca fark gösterilir. Açık sayım oturumlarındaki ad / barkod kopyası güncellenir.
+    /// </summary>
+    public async Task<CardResult> UpdateStockAsync(long id, StockCardRequest r, string user, string? ip, CancellationToken ct)
+    {
+        const string action = "card_stock_update";
+        var (card, errors) = CardValidator.Stock(r, options.AllowedVatRates);
+        if (card is null) return Fail("VALIDATION_ERROR", errors);
+        if (card.ImageBytes is not null) return Fail("IMAGE_NOT_SUPPORTED", new() { "Kart düzenlemede resim değiştirilemez." });
+
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            directory.Invalidate();   // başka bir yerde değişen kart eski önbellekten okunmasın
+            var before = await _stockUpdater.ReadAsync(id, ct);
+            if (before is null) return Fail("NOT_FOUND", new() { "Stok kartı bulunamadı." });
+            var owners = card.Barcode is not null && card.Barcode != before.Barcode
+                ? await _stockUpdater.BarcodeOwnersAsync(card.Barcode, id, ct) : new List<string>();
+            var plan = StockCardUpdater.Plan(before, card, owners);
+            var summary = new { before.Code, Name = card.Name, card.Barcode, card.VatRate, Changes = plan.Changes.Select(c => c.Describe()).ToList() };
+            if (plan.Errors.Count > 0)
+            {
+                users.Audit(user, action, "REJECTED", ip: ip, detail: $"{before.Code}: {plan.Errors[0]}");
+                return new CardResult(plan.Errors.Any(e => e.Contains("başka stokta", StringComparison.Ordinal)) ? "DUPLICATE" : "VALIDATION_ERROR",
+                    plan.Errors, plan.Warnings, before.Code, before.Id, Card: summary);
+            }
+            if (!plan.HasChanges)
+                return new CardResult("NOTHING_TO_CHANGE", new() { "Değişiklik yok." }, plan.Warnings, before.Code, before.Id, Card: summary);
+
+            if (options.DryRun || !options.AllowDirectDbWrite)
+            {
+                users.Audit(user, action, "DRY_RUN", ip: ip, detail: before.Code);
+                plan.Warnings.Add("Prova: DRY_RUN açık ya da yazma izni kapalı; kart WOLVOX'ta değiştirilmedi.");
+                return new CardResult(null, new(), plan.Warnings, before.Code, before.Id, DryRun: true, Card: summary);
+            }
+            if (!StockUpdateFlagOn)
+            {
+                users.Audit(user, action, "STOCK_UPDATE_DISABLED", ip: ip, detail: before.Code);
+                return Fail("STOCK_UPDATE_DISABLED",
+                    new() { $"WOLVOX'ta stok kartı düzenleme kapalı ({StockUpdateFlag}=true değil). Sunucu yöneticisi açabilir." }, plan.Warnings);
+            }
+            try { WriteGuard.Ensure(options, env, db.Options, productionCapable: true); }
+            catch (InvalidOperationException ex)
+            {
+                users.Audit(user, action, "WRITE_DENIED", ip: ip, detail: ex.Message);
+                return Fail("WRITE_DENIED", new() { ex.Message }, plan.Warnings);
+            }
+
+            StockUpdateOutcome outcome;
+            try { outcome = await _stockUpdater.ApplyAsync(plan, WriteUser, DateTime.Now, ct); }
+            catch (StockChangedException ex)
+            {
+                users.Audit(user, action, "CONFLICT", ip: ip, detail: before.Code);
+                return Fail("CARD_CHANGED", new() { ex.Message }, plan.Warnings);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                log.LogError(ex, "Stok kartı güncellenemedi ({Code})", before.Code);
+                users.Audit(user, action, "WOLVOX_ERROR", ip: ip, detail: $"{before.Code}: {ex.GetType().Name}");
+                return Fail("WOLVOX_ERROR", new() { "Stok kartı WOLVOX'ta güncellenemedi (işlem geri alındı): " + ex.Message.Split('\n')[0] }, plan.Warnings);
+            }
+            finally { directory.Invalidate(); }
+
+            var refreshed = store.RefreshStockCountItemCard(id, card.Name, card.Barcode);
+            if (!outcome.VerifiedClean)
+            {
+                log.LogWarning("Stok kartı güncellendi ama doğrulama farkı var: {Code} {Error} {Issues}", before.Code, outcome.VerificationError, string.Join("; ", outcome.Issues));
+                plan.Warnings.Add("Kart güncellendi; geri okuma kontrolünde fark var, WOLVOX'ta kartı kontrol edin.");
+            }
+            users.Audit(user, action, "UPDATED", ip: ip, detail: $"{before.Code} (BLKODU {id}): {string.Join("; ", outcome.Applied)}; sayım satırı {refreshed}");
+            log.LogInformation("Stok kartı güncellendi: {User} {Code} ({Id}) {Changes}", user, before.Code, id, string.Join("; ", outcome.Applied));
+            return new CardResult(null, new(), plan.Warnings, before.Code, id, Written: true, Card: summary,
+                Verification: new { Clean = outcome.VerifiedClean, outcome.Issues, outcome.VerificationError });
+        }
+        finally { _writeLock.Release(); }
     }
 
     private async Task<CardResult> WriteAsync(CardPlan built, string action, string user, string? ip, List<string> warnings,

@@ -156,6 +156,10 @@ public static class GatewaySetup
         g.MapPost("/stockcount", async (StockCountCreateInput i, HttpContext ctx, StockCountService svc, CancellationToken ct) =>
             Results.Json(await svc.CreateAsync(i, AuditUser(ctx), ClientIp(ctx), ct)));
         g.MapGet("/stockcount/{id}", (string id, StockCountService svc) => Results.Json(svc.Get(id)));
+        g.MapGet("/stockcount/{id}/export", (string id, HttpContext ctx, StockCountService svc) => WebSetup.StockCountExcel(svc, id, AuditUser(ctx), ClientIp(ctx)))
+            .RequireRateLimiting("gateway-ai");
+        g.MapPost("/stockcount/{id}/import", async (string id, StockCountImportInput i, HttpContext ctx, StockCountService svc, CancellationToken ct) =>
+            Results.Json(await svc.ImportAsync(id, i, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
         g.MapPost("/stockcount/{id}/scan", async (string id, StockCountScanInput i, HttpContext ctx, StockCountService svc, CancellationToken ct) =>
             Results.Json(await svc.ScanAsync(id, i, AuditUser(ctx), ClientIp(ctx), ct)));
         g.MapPost("/stockcount/{id}/items/{stockId:long}", (string id, long stockId, StockCountQuantityInput i, HttpContext ctx, StockCountService svc) =>
@@ -196,6 +200,9 @@ public static class GatewaySetup
             Results.Json(await svc.PreviewStockAsync(r, ct)));
         g.MapPost("/cards/stocks", async (StockCardRequest r, HttpContext ctx, WebCardService svc, CancellationToken ct) =>
             Results.Json(await svc.CreateStockAsync(r, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
+        g.MapGet("/cards/stocks/{id:long}", async (long id, WebCardService svc, CancellationToken ct) => Results.Json(await svc.GetStockAsync(id, ct)));
+        g.MapPost("/cards/stocks/{id:long}/update", async (long id, StockCardRequest r, HttpContext ctx, WebCardService svc, CancellationToken ct) =>
+            Results.Json(await svc.UpdateStockAsync(id, r, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
     }
 
     private static string AuditUser(HttpContext ctx) => AuditPrefix + WebUser(ctx);

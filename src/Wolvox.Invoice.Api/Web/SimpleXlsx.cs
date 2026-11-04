@@ -87,6 +87,9 @@ public static class SimpleXlsx
     /// <summary>Kur gibi 4 haneli gösterilecek sayı (stil 3).</summary>
     public readonly record struct Rate4(decimal Value);
 
+    /// <summary>Biçimsiz (Genel) sayı hücresi: adet gibi 4 haneye kadar ondalığın olduğu, kuruş biçimi istenmeyen değerler (stil 0).</summary>
+    public readonly record struct Plain(decimal Value);
+
     private static void AppendRow(StringBuilder sb, int r, IReadOnlyList<object?> cells, bool header)
     {
         sb.Append($"""<row r="{r}">""");
@@ -99,6 +102,9 @@ public static class SimpleXlsx
                     break;
                 case decimal d:
                     sb.Append($"""<c r="{refName}" s="2"><v>{d.ToString(System.Globalization.CultureInfo.InvariantCulture)}</v></c>""");
+                    break;
+                case Plain p:
+                    sb.Append($"""<c r="{refName}"><v>{p.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}</v></c>""");
                     break;
                 case Rate4 k:
                     sb.Append($"""<c r="{refName}" s="3"><v>{k.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}</v></c>""");

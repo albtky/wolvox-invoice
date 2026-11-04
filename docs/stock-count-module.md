@@ -129,6 +129,19 @@ Kullanıcı isteği: işlenmiş sayımdan sonra "tersine sayım" düğmesiyle ge
 - **Salt okunur kanıt (`stock-count-reverse-plan <fiş>`, 001 gerçek fişleri):** fiş 35/36 (ürün ADAD9UNI0001, bakiye 25) **mümkün** (hedef 20/15); fiş 28 ve 33'te sonradan stok hareketi/negatif bakiye nedeniyle **mümkün değil** (ya hepsi ya hiçbiri kuralı doğru çalıştı).
 - **Denendi:** 484 .NET testi (planlayıcı, depo bağlantıları, başlık notu); ekran akışı yalıtılmış örnekte sunucu yanıtları taklit edilerek (işlenmiş oturum yerelde üretilemediği için): düğme görünürlüğü, onay, geri alma oturumu, önizleme/işleme metinleri, "Geri alındı" etiketi. **Gerçek bir ters yazım henüz çalıştırılmadı** (sayım yazımının kendisi de gerçek WOLVOX'ta denenmemişti).
 
+## 12. Sayımdan stok kartı düzenleme (2026-10-29; kod hazır, **gerçek yazım henüz denenmedi**)
+
+Kullanıcı isteği: Okutulanlar listesinde ürün adına tıklayınca stok kartının kalemleri ve barkodu değiştirilebilsin; barkod değişirken sayımdaki barkod okutma akışı kullanılsın. Seçim: **WOLVOX stok kartı düzenlenir** (yalnızca sayım satırını düzeltme değil).
+
+- **Ekran:** açık sayımda ürün adı tıklanabilir → "Stok kartını düzenle" penceresi (`#ce-dialog`): ad, barkod, KDV, satış fiyatı (KDV hariç; para birimi kartınkiyle aynı, değişmez), "Web'de görünsün". Barkod alanı sayımdaki okutmayla aynı: okuyucu (Enter alana yazar, alan seçili kalır, Enter formu göndermez), "Ekran klavyesini gizle" (sayımla ortak tercih), **Kamera** (sayımdaki BarcodeDetector / ZXing yedeği; `startCamera(cfg)` hedefi parametreli). Okunan barkod hemen `/stocks?q=` ile denetlenir: başka stokta varsa uyarı, kayıtta sunucu da denetler.
+- **Uçlar:** `GET /cards/stocks/{id}` (kartın güncel hali + `editable` / `edit_flag`), `POST /cards/stocks/{id}/update` (web, geçit; PHP aynen aktarır). Gövde "Stok ekle" ile aynı (`StockCardRequest`); fiyat boşsa değişmez; resim reddedilir.
+- **Kod:** `StockCardUpdater` (`Plan` saf fonksiyon: önce / sonra farkı; `ApplyAsync`: tek transaction, kayıt `WITH LOCK`, önceki değerler farklıysa `StockChangedException` → `CARD_CHANGED`, her UPDATE tek satır, geri okuma) + `WebCardService.UpdateStockAsync` + `SubmissionStore.RefreshStockCountItemCard` (açık oturumlardaki ad / barkod kopyası yenilenir; kapalı oturumlar korunur).
+- **Yazılan kolonlar:** `STOK`: `STOK_ADI`, `BARKODU`, `KDV_ORANI` (alış / satış KDV'si eskisiyle aynıysa `KDV_ORANI_ALIS`, `KDV_ORANI_SATIS_TPT` de), `WEBDE_GORUNSUN`, `DEGISTIREN`, `DEGISTIRME_TARIHI`; `STOK_FIYAT`: "SATIŞ FİYATI -1" (ALIS_SATIS 2, FIYAT_NO 1) satırının `FIYATI` (tam bir satır yoksa hata). Tetikleyiciler: `STOK_FIYATUPDATE` (etiket bayrağı, değişim tarihi), `STOK_FIYAT_SFD_TRG` (değişim günlüğü), `WEBENTTRG_STOK` (WEBENT_LOG_TABLE).
+- **Kurallar:** barkod boşaltılamaz (barkodlu kart); başka stokta (ana ya da ek barkod) varsa `DUPLICATE`; fiyat para birimi değişmez; KDV `AllowedVatRates` içinde; kod, birim, ek barkod, resim değişmez.
+- **Güvenlik:** `WriteGuard.Ensure(productionCapable: true)` + `.env WOLVOX_ALLOW_STOCK_UPDATE=true` (varsayılan false, çok şirkette `COMPANY_<kod>_` önekiyle); DRY_RUN'da yalnızca fark gösterilir. Kapalıyken pencere açılır, Kaydet pasif.
+- **Doğrulanmadı:** WOLVOX'un kendi kart düzenlemesinden alınmış referans fark yok; `DEGISTIREN` / `DEGISTIRME_TARIHI`'nin düzenlemede dolduğu varsayımdır. **İlk gerçek deneme (kullanıcıyla):** WEB test DB yedeği → sunucu `.env`'inde geçici WEB hedefi + `WOLVOX_ALLOW_STOCK_UPDATE=true` → TEST-STOK'ta ad / barkod / fiyat değişikliği → WOLVOX'ta kartın açılışı ve fark (`compare` için önce / sonra snapshot) → ancak sonra canlı.
+- **Denendi:** 12 yeni .NET testi (`StockCardUpdateTests`: plan kuralları, sayım satırı yenileme; toplam 545 başarılı); ekran akışı yerel deneme sitesinde sunucu yanıtları taklit edilerek (okut → başka stok uyarısı → yeni barkod → kaydet → liste yenilendi). Kamera ve gerçek okuyucu bu bilgisayardan denenmedi.
+
 ## 7. Kullanıcı kararları (2026-10-22)
 
 - **Çok depo:** Çarşıyapı ve Belsa (`DEPO_ADI` değerleri keşifte WOLVOX'tan okunup eşlenecek). Sayım oturumu tek depoya bağlıdır; depo oturum açılırken seçilir.
@@ -142,3 +155,16 @@ Kullanıcı isteği: işlenmiş sayımdan sonra "tersine sayım" düğmesiyle ge
   3. **Fiş başlığı:** her iki şirkette Tip 7 + `HESAP='TL'`; 007'de TL kuralı ilk gerçek sayımdan önce test fişiyle doğrulanır.
   - **Aşama sınırı:** stok güncelleme (WOLVOX'a sayım yazma) için ayrıca açık onay alınmadan kod yazılmaz.
 - **Rapor:** sayım farkının TL karşılığı (fark × birim maliyet) satır ve toplam olarak raporda gösterilir (artı/eksi ayrı), önizlemede de görünür; `STOK_SAYIM_SONUC_DT.BIRIM_FIYATI/TOPLAM_TUTAR` ile uyumlu olmalı.
+
+## Excel'e aktar / Excel'den al (2026-11-03)
+
+Sayım ekranında (Okutulanlar kartı) iki düğme. **WOLVOX'a hiçbir şey yazmaz**; sayım yine Önizle + "WOLVOX'a işle" ile işlenir.
+
+- **Excel'e aktar** (`GET /stockcount/{id}/export`, web/geçit/PHP): o sayımın ürünleri tek sayfalı .xlsx — `Stok kodu | Barkod | Ürün adı | Sayılan adet | Okutma sayısı`. Her durumdaki sayım indirilebilir (salt okunur, işlem kaydına düşer).
+- **Excel'den al** (`POST /stockcount/{id}/import`, yalnızca **açık** sayımda): dosya base64 JSON olarak gider (en çok 5 MB, 5000 satır). Önce `mode=preview` (eşleştirir, hiçbir şey kaydetmez; özet + ilk 30 ürün + alınmayanlar), sonra "N ürünü sayıma al" ile `mode=apply`.
+  - Başlıklar (büyük/küçük harf ve Türkçe karakter fark etmez): `Stok kodu` (stok no, kod) · `Barkod` · `Sayılan adet` (adet, miktar). Kod ya da barkoddan biri + adet yeter; sütun sırası serbest; ilk sayfa okunur.
+  - Eşleşme **kesin**: önce stok kodu, bulunamazsa barkod (ad ile arama yok). Bulunamayan / birden fazla karta giden / okunamayan satır alınmaz, listelenir. Aynı ürün birden çok satırdaysa adetler toplanır.
+  - Yöntem: **Üzerine yaz** (varsayılan; ürünün adedi dosyadaki olur — indir/düzenle/geri yükle için) ya da **Mevcut adede ekle**.
+  - Adet: `1,5` / `1.5` / `1.234,5` okunur; 0–1.000.000, en çok 4 ondalık. Excel'in sayıya çevirdiği barkod (8,69E+12) tam sayıya döner.
+  - Güvenlik: yalnızca .xlsx (zip imzası), DTD/dış varlık kapalı XML okuma, açılmış boyut sınırı; dosya çalıştırılmaz. Eski .xls / CSV desteklenmez.
+- Kod: `StockCountExport.cs`, `StockCountImport.cs`, `StockCountService.Export/ImportAsync`; testler `StockCountExcelTests` (551 .NET testi geçiyor). **Canlıda henüz denenmedi:** eşleştirme WOLVOX stok kartlarına bağlı olduğundan ilk deneme küçük bir dosyayla (ör. kendi indirdiğiniz sayımı geri yükleyerek).
