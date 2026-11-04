@@ -3502,7 +3502,7 @@
   // GET /cards/stocks/{id} (kartın güncel hali) · POST /cards/stocks/{id}/update (ad, barkod, KDV, web görünürlüğü, satış fiyatı). Yazım sunucuda
   // WOLVOX_ALLOW_STOCK_UPDATE ister (kapalıysa Kaydet pasif). Barkod sayımdaki okutma akışıyla girilir: okuyucu (Enter) ya da kamera; okunan barkodun
   // başka stokta olup olmadığı hemen denetlenir. Kod, birim, ek barkod ve resim değişmez.
-  const ce = { item: null, card: null, busy: false, seq: 0, scanSeq: 0 };
+  const ce = { item: null, card: null, busy: false, seq: 0, scanSeq: 0, onSaved: null };   // onSaved: Stok listesinden açıldıysa kayıt sonrası yapılacak iş
   const CE_CAM = { box: "ce-cam-box", video: "ce-video", msg: "ce-cam-msg", ready: "Yeni barkodu çerçeveye tutun; okununca alana yazılır.", onCode: (code) => ceBarcode(code) };
   const CE_FIELDS = ["ce-name", "ce-barcode", "ce-vat", "ce-price", "ce-web", "ce-save", "ce-cam"];
 
@@ -3585,7 +3585,9 @@
     const changes = (r.card && r.card.changes) || [];
     if (r.dry_run) { alerts(box, ["Prova: WOLVOX'ta değişiklik yapılmadı. Yapılacak fark:"].concat(changes, r.warnings || []), "alert-info"); return; }
     stopCamera();
+    const saved = ce.onSaved; ce.onSaved = null;
     $("ce-dialog").close();
+    if (saved) { await saved([r.code + " stok kartı güncellendi."].concat(changes, r.warnings || [])); return; }   // Stok listesi: listeyi yenile
     if (ct.session) await openCount(ct.session.id);   // ad / barkod kopyaları sunucuda güncellendi: listeyi yeniden yükle
     alerts(clear($("ct-warnings")), [r.code + " stok kartı güncellendi."].concat(changes, r.warnings || []), "alert-ok");
   }
@@ -3605,7 +3607,7 @@
     $("ce-cam").addEventListener("click", () => (ct.cam.stream && ct.cam.cfg === CE_CAM ? stopCamera() : (stopCamera(), startCamera(CE_CAM))));
     $("ce-cam-stop").addEventListener("click", () => stopCamera());
     for (const id of ["ce-x", "ce-cancel"]) $(id).addEventListener("click", () => $("ce-dialog").close());
-    $("ce-dialog").addEventListener("close", () => { stopCamera(); ce.seq++; });
+    $("ce-dialog").addEventListener("close", () => { stopCamera(); ce.seq++; ce.onSaved = null; });
   }
   initCardEdit();
 
@@ -3646,6 +3648,81 @@
     document.addEventListener("visibilitychange", () => { if (document.hidden) stopCamera(); });   // arka plana geçince kamera kapanır
   }
   initCount();
+
+  // ---------- Cari listesi / Stok listesi (salt okunur liste; stokta düzenleme mevcut stok kartı düzenleme penceresiyle) ----------
+  // GET /customers/list · /stocks/list ?q=&page=&size=(20|50|100). Aktif kartlar; arama Türkçe harf duyarsız. Sayfa boyutu tarayıcıda hatırlanır.
+  const LIST_SIZE_KEY = "kf-list-size";
+  const lst = {
+    cari: { pre: "cl", path: "/customers/list", page: 1, q: "", seq: 0, data: null },
+    stok: { pre: "sl", path: "/stocks/list", page: 1, q: "", seq: 0, data: null },
+  };
+  let listSize = 20;
+  try { const v = Number(localStorage.getItem(LIST_SIZE_KEY)); if ([20, 50, 100].includes(v)) listSize = v; } catch { /* gizli pencere */ }
+
+  function listRow(kind, it) {
+    if (kind === "cari") {
+      const tags = [];
+      if (it.e_invoice) tags.push(badge(it.e_invoice, "badge-info"));
+      if (it.public_institution) tags.push(badge("Kamu", "badge-warn"));
+      if (it.currency) tags.push(badge("Döviz " + it.currency, ""));
+      return el("div", { class: "ct-sess" },
+        el("div", { class: "ct-sess-main" }, el("strong", { text: it.name || it.code }),
+          el("small", { class: "muted", text: [it.code, it.tax_number ? "VKN " + it.tax_number : it.tc_number ? "TCKN " + it.tc_number : null, it.city].filter(Boolean).join(" · ") })),
+        el("div", { class: "ct-sess-end" }, ...tags));
+    }
+    return el("div", { class: "ct-sess" },
+      el("div", { class: "ct-sess-main" }, el("strong", { text: it.name || it.code }),
+        el("small", { class: "muted", text: [it.code, it.barcode ? "Barkod " + it.barcode : null, it.unit, it.vat_rate !== null && it.vat_rate !== undefined ? "KDV %" + it.vat_rate : null].filter(Boolean).join(" · ") })),
+      el("div", { class: "ct-sess-end" },
+        el("button", { class: "btn btn-ghost btn-sm", type: "button", title: "Stok kartını düzenle (ad, barkod, KDV, satış fiyatı)", text: "Düzenle",
+          onclick: () => { ce.onSaved = async (msgs) => { await loadList("stok"); alerts(clear($("sl-msg")), msgs, "alert-ok"); };
+            ceOpen({ stock_id: it.id, stock_code: it.code, stock_name: it.name, barcode: it.barcode }); } })));
+  }
+
+  function listRender(kind) {
+    const L = lst[kind], p = L.pre, d = L.data;
+    const list = clear($(p + "-list"));
+    if (!d) return;
+    $(p + "-count").textContent = d.total + (kind === "cari" ? " cari" : " stok");
+    const from = d.total ? (d.page - 1) * d.size + 1 : 0;
+    $(p + "-range").textContent = d.total ? from + "–" + Math.min(d.total, d.page * d.size) + " arası gösteriliyor" + (L.q ? " (arama: " + L.q + ")" : "") : "";
+    if (!d.items.length) list.append(el("div", { class: "list-empty", text: L.q ? "Aramayla eşleşen kayıt yok." : "Kayıt yok." }));
+    else list.append(el("div", { class: "ct-sessions" }, d.items.map((it) => listRow(kind, it))));
+    $(p + "-pager").hidden = d.pages <= 1;
+    $(p + "-page").textContent = "Sayfa " + d.page + " / " + d.pages;
+    $(p + "-prev").disabled = d.page <= 1;
+    $(p + "-next").disabled = d.page >= d.pages;
+  }
+
+  async function loadList(kind) {
+    const L = lst[kind], seq = ++L.seq, msg = clear($(L.pre + "-msg"));
+    let r;
+    try { r = await api(L.path + "?q=" + encodeURIComponent(L.q) + "&page=" + L.page + "&size=" + listSize); }
+    catch (e) { if (seq === L.seq) alerts(msg, [e.message], "alert-error"); return; }
+    if (seq !== L.seq) return;
+    if (r.error_code) { alerts(msg, r.errors, "alert-error"); return; }
+    L.data = r; L.page = r.page;
+    listRender(kind);
+  }
+
+  function initLists() {
+    for (const [kind, L] of Object.entries(lst)) {
+      const p = L.pre;
+      $(p + "-size").addEventListener("click", (e) => {
+        const b = e.target.closest("button[data-v]");
+        if (!b) return;
+        listSize = Number(b.dataset.v);
+        try { localStorage.setItem(LIST_SIZE_KEY, String(listSize)); } catch { /* gizli pencere */ }
+        for (const [k, X] of Object.entries(lst)) { segSet(X.pre + "-size", String(listSize)); X.page = 1; }
+        loadList(kind);
+      });
+      $(p + "-q").addEventListener("input", debounce((e) => { L.q = e.target.value.trim(); L.page = 1; loadList(kind); }, 300));
+      $(p + "-prev").addEventListener("click", () => { L.page = Math.max(1, L.page - 1); loadList(kind); });
+      $(p + "-next").addEventListener("click", () => { L.page += 1; loadList(kind); });
+      segSet(p + "-size", String(listSize));
+    }
+  }
+  initLists();
 
   // ---------- Banka hareketleri (Faz 1): ekstreyi tarayıcıda oku → içeri al → karşı tarafı cariye eşle (WOLVOX'a yazmaz) ----------
   const BK_MODE_KEY = "kf-bank-mode";
@@ -4274,7 +4351,7 @@
   initPrice();
 
   // ---------- görünüm: sihirbaz / Faturalar / Cari ekle / Stok ekle ----------
-  const VIEWS = { "#fiyat": "price-view", "#tahsilat": "collection-view", "#banka": "bank-view","#faturalar": "invoices-view", "#gelen-faturalar": "incoming-view", "#periyodik": "recurring-view", "#ayarlar": "settings-view", "#rapor": "report-view", "#cari-ekle": "customer-card-view", "#stok-ekle": "stock-card-view", "#sayim": "count-view" };
+  const VIEWS = { "#fiyat": "price-view", "#tahsilat": "collection-view", "#banka": "bank-view","#faturalar": "invoices-view", "#gelen-faturalar": "incoming-view", "#periyodik": "recurring-view", "#ayarlar": "settings-view", "#rapor": "report-view", "#cari-ekle": "customer-card-view", "#cari-listesi": "customer-list-view", "#stok-listesi": "stock-list-view", "#stok-ekle": "stock-card-view", "#sayim": "count-view" };
   function route() {
     const view = VIEWS[location.hash] || "wizard-view";
     for (const id of ["wizard-view", ...Object.values(VIEWS)]) $(id).hidden = id !== view;
@@ -4285,6 +4362,10 @@
     $("nav-count").classList.toggle("active", view === "count-view");
     $("nav-collection").classList.toggle("active", view === "collection-view");
     $("nav-bank").classList.toggle("active", view === "bank-view");
+    $("nav-customer-list").classList.toggle("active", view === "customer-list-view");
+    $("nav-stock-list").classList.toggle("active", view === "stock-list-view");
+    if (view === "customer-list-view") loadList("cari");   // her gelişte güncel liste
+    if (view === "stock-list-view") loadList("stok");
     $("nav-price").classList.toggle("active", view === "price-view");
     if (view === "price-view") { prLoadRate(); $("pr-code").focus(); } else prStopCamera();
     if (view !== "stock-card-view") scCamStop();   // etiket kamerası yalnızca Stok ekle sayfasında açık kalır   // fiyat sayfasında kur hazır, alan odakta; başka sayfada kamera kapalı

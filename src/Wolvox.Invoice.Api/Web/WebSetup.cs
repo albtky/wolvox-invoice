@@ -296,6 +296,10 @@ public static class WebSetup
         // Şirket listesi (şirket seçici); şirketten bağımsız
         auth.MapGet("/companies", (CompanyRuntime rt) => Results.Json(CompanySetup.List(rt)));
 
+        auth.MapGet("/customers/list", async (string? q, int? page, int? size, WebInvoiceService svc, CancellationToken ct) =>
+            Results.Json(await svc.ListCustomersAsync(q, page, size, ct)));
+        auth.MapGet("/stocks/list", async (string? q, int? page, int? size, WebInvoiceService svc, CancellationToken ct) =>
+            Results.Json(await svc.ListStocksAsync(q, page, size, ct)));
         auth.MapGet("/customers", async (string? q, WebInvoiceService svc, CancellationToken ct) =>
             Results.Json(await svc.SearchCustomersAsync(q, ct)));
 

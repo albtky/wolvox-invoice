@@ -454,6 +454,16 @@ switch ("$method $route") {
         // Şirket listesi (şirket seçici); geçit şirketten bağımsız yanıtlar
         forward($gateway, 'GET', '/companies', $username, $ip);
 
+    case 'GET /customers/list':
+    case 'GET /stocks/list':
+        // Cari / Stok listesi: arama + sayfa (20/50/100); WOLVOX salt okunur
+        limit('cardlist:' . strtolower($username), 3000, 3600);
+        forward($gateway, 'GET', $route, $username, $ip, [
+            'q' => mb_substr((string)($_GET['q'] ?? ''), 0, 100),
+            'page' => (string)max(1, min(100000, (int)($_GET['page'] ?? 1))),
+            'size' => (string)(in_array((int)($_GET['size'] ?? 20), [20, 50, 100], true) ? (int)$_GET['size'] : 20),
+        ]);
+
     case 'GET /customers':
     case 'GET /stocks':
         forward($gateway, 'GET', $route, $username, $ip, ['q' => mb_substr((string)($_GET['q'] ?? ''), 0, 100)]);

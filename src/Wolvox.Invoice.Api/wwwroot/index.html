@@ -43,6 +43,8 @@
     <symbol id="i-tag" viewBox="0 0 24 24"><path d="M20.5 12.5 12 21l-9-9V3h9l8.500 8.500z"/><circle cx="7.500" cy="7.500" r="1.500"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
     <symbol id="i-user-plus" viewBox="0 0 24 24"><circle cx="10" cy="8" r="4"/><path d="M2 21a8 8 0 0 1 13.3-6"/><path d="M19 14v6M16 17h6"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M1 21a8 8 0 0 1 16 0"/><path d="M16 4a4 4 0 0 1 0 8M19 21a8 8 0 0 0-3-6"/></symbol>
+    <symbol id="i-boxes" viewBox="0 0 24 24"><path d="m21 8-9-5-9 5 9 5 9-5Z"/><path d="M3 8v8l9 5 9-5V8M12 13v8"/></symbol>
     <symbol id="i-box-plus" viewBox="0 0 24 24"><path d="M21 10V8l-9-5-9 5v8l9 5 2-1.1"/><path d="m3 8 9 5 9-5M12 13v8"/><path d="M19 15v6M16 18h6"/></symbol>
     <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 4v14M18 12l-6 6-6-6"/><path d="M5 21h14"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6"/></symbol>
@@ -62,7 +64,9 @@
       <nav class="top-nav" aria-label="Sayfalar">
         <a id="nav-price" class="nav-btn" href="#fiyat" title="Fiyat gör: barkod okut, satış fiyatı 1 (KDV hariç / dahil; dövizliyse TL karşılığı)"><svg class="i"><use href="#i-tag"/></svg><span>Fiyat gör</span></a>
         <a id="nav-customer" class="nav-btn" href="#cari-ekle" title="WOLVOX'a yeni cari kartı"><svg class="i"><use href="#i-user-plus"/></svg><span>Cari ekle</span></a>
+        <a id="nav-customer-list" class="nav-btn" href="#cari-listesi" title="Cari listesi: ara, listele"><svg class="i"><use href="#i-users"/></svg><span>Cari listesi</span></a>
         <a id="nav-stock" class="nav-btn" href="#stok-ekle" title="WOLVOX'a yeni stok kartı"><svg class="i"><use href="#i-box-plus"/></svg><span>Stok ekle</span></a>
+        <a id="nav-stock-list" class="nav-btn" href="#stok-listesi" title="Stok listesi: ara, listele, düzenle"><svg class="i"><use href="#i-boxes"/></svg><span>Stok listesi</span></a>
         <a id="nav-invoices" class="nav-btn" href="#faturalar" title="Kesilen faturalar"><svg class="i"><use href="#i-list"/></svg><span>Faturalar</span></a>
         <a id="nav-incoming" class="nav-btn" href="#gelen-faturalar" title="EDM'ye gelen e-faturalar"><svg class="i"><use href="#i-arrow-down"/></svg><span>Gelen Faturalar</span></a>
         <a id="nav-recurring" class="nav-btn" href="#periyodik" title="Periyodik faturalar: aylık bakım, yıllık hosting, VDS kirası ve hatırlatmalar"><svg class="i"><use href="#i-calendar"/></svg><span>Periyodik</span><b id="nav-recurring-count" class="nav-count" hidden></b></a>
@@ -963,6 +967,62 @@
         <button id="bk-clear-no" class="btn btn-ghost btn-sm" type="button">Vazgeç</button>
       </div>
       <div id="bk-list"></div>
+    </section>
+   </div>
+
+   <div id="customer-list-view" hidden>
+    <div class="page-head">
+      <div>
+        <h1>Cari listesi</h1>
+        <p>WOLVOX'taki aktif cari kartları. Ad, kod, VKN / TCKN ile arayın; sağ üstten sayfa başına kayıt sayısını seçin.</p>
+      </div>
+      <div class="seg" id="cl-size" role="group" aria-label="Sayfa başına kayıt">
+        <button type="button" data-v="20" class="active">20</button><button type="button" data-v="50">50</button><button type="button" data-v="100">100</button>
+      </div>
+    </div>
+    <div id="cl-msg"></div>
+    <section class="card filter-card">
+      <input id="cl-q" type="search" placeholder="Cari adı, kodu, VKN ya da TCKN ile arayın" aria-label="Ara" autocomplete="off">
+    </section>
+    <section class="card">
+      <div class="card-head">
+        <span class="icon-tile" aria-hidden="true"><svg class="i"><use href="#i-users"/></svg></span>
+        <div><h2 id="cl-count">Liste</h2><p id="cl-range"></p></div>
+      </div>
+      <div id="cl-list"></div>
+      <div id="cl-pager" class="form-actions" hidden>
+        <button id="cl-prev" class="btn btn-ghost btn-sm" type="button">Önceki</button>
+        <span id="cl-page" class="muted"></span>
+        <button id="cl-next" class="btn btn-ghost btn-sm" type="button">Sonraki</button>
+      </div>
+    </section>
+   </div>
+
+   <div id="stock-list-view" hidden>
+    <div class="page-head">
+      <div>
+        <h1>Stok listesi</h1>
+        <p>WOLVOX'taki aktif stok kartları. Ad, kod ya da barkodla arayın; "Düzenle" ile stok kartını güncelleyin.</p>
+      </div>
+      <div class="seg" id="sl-size" role="group" aria-label="Sayfa başına kayıt">
+        <button type="button" data-v="20" class="active">20</button><button type="button" data-v="50">50</button><button type="button" data-v="100">100</button>
+      </div>
+    </div>
+    <div id="sl-msg"></div>
+    <section class="card filter-card">
+      <input id="sl-q" type="search" placeholder="Stok adı, kodu ya da barkod ile arayın" aria-label="Ara" autocomplete="off">
+    </section>
+    <section class="card">
+      <div class="card-head">
+        <span class="icon-tile" aria-hidden="true"><svg class="i"><use href="#i-boxes"/></svg></span>
+        <div><h2 id="sl-count">Liste</h2><p id="sl-range"></p></div>
+      </div>
+      <div id="sl-list"></div>
+      <div id="sl-pager" class="form-actions" hidden>
+        <button id="sl-prev" class="btn btn-ghost btn-sm" type="button">Önceki</button>
+        <span id="sl-page" class="muted"></span>
+        <button id="sl-next" class="btn btn-ghost btn-sm" type="button">Sonraki</button>
+      </div>
     </section>
    </div>
 

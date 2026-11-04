@@ -65,6 +65,10 @@ public static class GatewaySetup
         // Şirket listesi (şirket seçici); şirketten bağımsız
         g.MapGet("/companies", (CompanyRuntime rt) => Results.Json(CompanySetup.List(rt)));
 
+        g.MapGet("/customers/list", async (string? q, int? page, int? size, WebInvoiceService svc, CancellationToken ct) =>
+            Results.Json(await svc.ListCustomersAsync(q, page, size, ct)));
+        g.MapGet("/stocks/list", async (string? q, int? page, int? size, WebInvoiceService svc, CancellationToken ct) =>
+            Results.Json(await svc.ListStocksAsync(q, page, size, ct)));
         g.MapGet("/customers", async (string? q, WebInvoiceService svc, CancellationToken ct) =>
             Results.Json(await svc.SearchCustomersAsync(q, ct)));
 

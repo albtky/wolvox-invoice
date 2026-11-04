@@ -322,6 +322,20 @@ public sealed class WebInvoiceService(
     public async Task<object> SearchCustomersAsync(string? q, CancellationToken ct) =>
         (await directory.SearchCustomersAsync(q, 20, ct)).Select(h => CustomerDto(h.Entry, h.Suggested)).ToList();
 
+    /// <summary>Cari listesi (aktif kartlar, salt okunur): arama + sayfa (20/50/100).</summary>
+    public async Task<object> ListCustomersAsync(string? q, int? page, int? size, CancellationToken ct)
+    {
+        var l = await directory.ListCustomersAsync(q, page ?? 1, size ?? 20, ct);
+        return new { l.Total, l.Page, l.Size, l.Pages, Items = l.Items.Select(c => CustomerDto(c)).ToList() };
+    }
+
+    /// <summary>Stok listesi (aktif kartlar, salt okunur): arama + sayfa (20/50/100). Düzenleme mevcut stok kartı düzenleme akışıyla (<c>Id</c> = BLKODU).</summary>
+    public async Task<object> ListStocksAsync(string? q, int? page, int? size, CancellationToken ct)
+    {
+        var l = await directory.ListStocksAsync(q, page ?? 1, size ?? 20, ct);
+        return new { l.Total, l.Page, l.Size, l.Pages, Items = l.Items.Select(s => new { s.Id, s.Code, s.Name, s.Barcode, s.Unit, s.VatRate }).ToList() };
+    }
+
     public async Task<object> SearchStocksAsync(string? q, CancellationToken ct) =>
         (await directory.SearchStocksAsync(q, 20, ct)).Select(h => StockDto(h.Entry, h.Suggested)).ToList();
 

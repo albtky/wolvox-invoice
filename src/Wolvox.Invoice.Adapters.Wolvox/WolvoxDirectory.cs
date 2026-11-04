@@ -1,3 +1,4 @@
+using System.Globalization;
 using Wolvox.Invoice.Core.Text;
 
 namespace Wolvox.Invoice.Adapters.Wolvox;
@@ -71,6 +72,55 @@ public sealed class WolvoxDirectory(WolvoxReadOnlyDb db, TimeSpan? ttl = null)
             .OrderByDescending(h => h.Score).ThenBy(h => h.Entry.Name, StringComparer.Ordinal)
             .Take(limit).ToList();
         return hits.Count > 0 || tokens.All(t => t.All(char.IsDigit)) ? hits : Suggest(all, s => s.Key, tokens, Math.Min(limit, 5));
+    }
+
+    private static readonly StringComparer TrOrder = StringComparer.Create(new CultureInfo("tr-TR"), true);
+
+    /// <summary>Liste sayfası: toplam kayıt ve istenen sayfa (1'den başlar; son sayfadan öteye gidilirse son sayfa).</summary>
+    public sealed record Listing<T>(IReadOnlyList<T> Items, int Total, int Page, int Size, int Pages);
+
+    private static Listing<T> Slice<T>(IReadOnlyList<T> sorted, int page, int size)
+    {
+        size = size is 20 or 50 or 100 ? size : 20;
+        var pages = Math.Max(1, (sorted.Count + size - 1) / size);
+        page = Math.Clamp(page, 1, pages);
+        return new Listing<T>(sorted.Skip((page - 1) * size).Take(size).ToList(), sorted.Count, page, size, pages);
+    }
+
+    /// <summary>Aktif cariler (arama boşsa ada göre, doluysa arama puanına göre), sayfalı. Öneri ("bunu mu demek istediniz") listelenmez.</summary>
+    public async Task<Listing<CustomerEntry>> ListCustomersAsync(string? query, int page, int size, CancellationToken ct = default)
+    {
+        var all = await CustomersAsync(ct);
+        var tokens = TurkishSearch.Tokens(query);
+        if (tokens.Length == 0) return Slice(all.OrderBy(c => c.Name, TrOrder).ToList(), page, size);
+        var hits = all
+            .Select(c =>
+            {
+                var exact = TurkishSearch.ExactKey(query!, c.Code) || TurkishSearch.ExactKey(query!, c.TaxNumber) || TurkishSearch.ExactKey(query!, c.TcNumber);
+                return (Entry: c, Score: exact ? 1000 : TurkishSearch.NameScore(tokens, c.Key));
+            })
+            .Where(h => h.Score > 0)
+            .OrderByDescending(h => h.Score).ThenBy(h => h.Entry.Name, TrOrder)
+            .Select(h => h.Entry).ToList();
+        return Slice(hits, page, size);
+    }
+
+    /// <summary>Aktif stoklar (arama boşsa ada göre), sayfalı.</summary>
+    public async Task<Listing<StockEntry>> ListStocksAsync(string? query, int page, int size, CancellationToken ct = default)
+    {
+        var all = await StocksAsync(ct);
+        var tokens = TurkishSearch.Tokens(query);
+        if (tokens.Length == 0) return Slice(all.OrderBy(s => s.Name, TrOrder).ToList(), page, size);
+        var hits = all
+            .Select(s =>
+            {
+                var exact = TurkishSearch.ExactKey(query!, s.Code) || TurkishSearch.ExactKey(query!, s.Barcode);
+                return (Entry: s, Score: exact ? 1000 : TurkishSearch.NameScore(tokens, s.Key));
+            })
+            .Where(h => h.Score > 0)
+            .OrderByDescending(h => h.Score).ThenBy(h => h.Entry.Name, TrOrder)
+            .Select(h => h.Entry).ToList();
+        return Slice(hits, page, size);
     }
 
     /// <summary>Önbelleği boşaltır (Kolay Fatura'dan yeni kart açılınca arama hemen görsün).</summary>
