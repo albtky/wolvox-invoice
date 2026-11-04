@@ -232,6 +232,7 @@ public sealed partial class BankService(SubmissionStore store, WolvoxReadOnlyDb 
         if (!IbanPattern().IsMatch(iban)) return Fail("VALIDATION_ERROR", "Geçerli bir IBAN gerekli.");
         if (i.AccountId is not { } id) return Fail("VALIDATION_ERROR", "Banka hesabı seçilmedi.");
         if (await new BankWriteService(db).FindAccountAsync(id, ct) is not { } acc) return Fail("ACCOUNT_NOT_FOUND", $"Banka hesabı bulunamadı (BANKA_HESAP {id}).");
+        if (!string.Equals(acc.Currency, "TL", StringComparison.OrdinalIgnoreCase)) return Fail("ACCOUNT_NOT_TL", $"Yalnızca TL banka hesabı eşlenebilir (hesap türü: {acc.Currency}).");
         store.SetBankAccountMap(iban, acc.Id, acc.Label, user);
         users.Audit(user, "bank_account_map", "OK", null, ip, $"{iban[^4..]} → {acc.Id}");
         return new { Mapped = true, AccountId = acc.Id, acc.Label };

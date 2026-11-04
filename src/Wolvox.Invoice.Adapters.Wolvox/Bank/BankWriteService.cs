@@ -32,30 +32,31 @@ public sealed class BankWriteService(WolvoxReadOnlyDb db)
     public const decimal MaxAmount = 1_000_000_000m;
 
     /// <summary>Banka hesabı etiketi ve var mı: "BANKA ADI - HESAP TANIMI - TL" (CARIHR.BANKA_ADI; 007 CARIHR 52133 biçimi).</summary>
-    public Task<(long Id, string Label)?> FindAccountAsync(long accountId, CancellationToken ct = default) =>
+    public Task<(long Id, string Label, string Currency)?> FindAccountAsync(long accountId, CancellationToken ct = default) =>
         db.QueryAsync("""
-            SELECT H.BLKODU, B.BANKA_ADI, H.TANIMI
+            SELECT H.BLKODU, B.BANKA_ADI, H.TANIMI, H.HESAP_TURU
             FROM BANKA_HESAP H LEFT JOIN BANKA_ADI B ON B.BLKODU = H.BLBNKODU
             WHERE H.BLKODU = @id
             """, p => p.Add("@id", accountId), async r =>
         {
-            if (!await r.ReadAsync(ct)) return ((long, string)?)null;
+            if (!await r.ReadAsync(ct)) return ((long, string, string)?)null;
             var bank = WolvoxReadOnlyDb.GetString(r, 1)?.Trim();
             var name = WolvoxReadOnlyDb.GetString(r, 2)?.Trim();
-            return (r.GetInt64(0), $"{bank} - {name} - TL");
+            var cur = WolvoxReadOnlyDb.GetString(r, 3)?.Trim() ?? "";
+            return (r.GetInt64(0), $"{bank} - {name} - {cur}", cur);   // 007 BANKA_HESAP 4: HESAP_TURU = 'TL' → "… - TL HESABI - TL"
         }, ct);
 
     /// <summary>WOLVOX banka hesapları (seçim listesi): kod, etiket, IBAN (boş olabilir).</summary>
     public Task<List<(long Id, string Label, string? Iban)>> ListAccountsAsync(CancellationToken ct = default) =>
         db.QueryAsync("""
-            SELECT H.BLKODU, B.BANKA_ADI, H.TANIMI, H.IBAN_NO
+            SELECT H.BLKODU, B.BANKA_ADI, H.TANIMI, H.IBAN_NO, H.HESAP_TURU
             FROM BANKA_HESAP H LEFT JOIN BANKA_ADI B ON B.BLKODU = H.BLBNKODU
             ORDER BY H.BLKODU
             """, null, async r =>
         {
             var list = new List<(long, string, string?)>();
             while (await r.ReadAsync(ct))
-                list.Add((r.GetInt64(0), $"{WolvoxReadOnlyDb.GetString(r, 1)?.Trim()} - {WolvoxReadOnlyDb.GetString(r, 2)?.Trim()} - TL", WolvoxReadOnlyDb.GetString(r, 3)?.Trim()));
+                list.Add((r.GetInt64(0), $"{WolvoxReadOnlyDb.GetString(r, 1)?.Trim()} - {WolvoxReadOnlyDb.GetString(r, 2)?.Trim()} - {WolvoxReadOnlyDb.GetString(r, 4)?.Trim()}", WolvoxReadOnlyDb.GetString(r, 3)?.Trim()));
             return list;
         }, ct);
 
@@ -82,6 +83,7 @@ public sealed class BankWriteService(WolvoxReadOnlyDb db)
         {
             if (req.AccountId is not { } accId) errors.Add("Banka hesabı seçilmedi.");
             else if (await FindAccountAsync(accId, ct) is not { } acc) errors.Add($"Banka hesabı bulunamadı (BANKA_HESAP {accId}).");
+            else if (!string.Equals(acc.Currency, "TL", StringComparison.OrdinalIgnoreCase)) errors.Add($"Yalnızca TL banka hesabı desteklenir (hesap türü: {acc.Currency}).");
             else label = acc.Label;
         }
 
