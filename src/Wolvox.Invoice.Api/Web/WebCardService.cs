@@ -13,6 +13,20 @@ namespace Wolvox.Invoice.Api.Web;
 /// kayıt <see cref="WriteGuard"/> + ayrıca <c>WOLVOX_ALLOW_CARD_WRITE=true</c> ister (fatura yazımından bağımsız açılıp kapanır).
 /// Yazımlar tek tek (kilitle): çift tıklamada ikinci istek ilk kartı görür (aynı VKN / barkod / ad kontrolü).
 /// </summary>
+/// <summary>Cari kartı düzenleme isteği (form değerleri; boş metin = alanı boşalt). Firma kartında yalnızca ünvan, kişi kartında ad + soyad dikkate alınır.</summary>
+public sealed class CustomerEditRequest
+{
+    public string? TradeName { get; set; }
+    public string? FirstName { get; set; }
+    public string? LastName { get; set; }
+    public string? TaxOffice { get; set; }
+    public string? Address { get; set; }
+    public string? City { get; set; }
+    public string? District { get; set; }
+    public string? Phone { get; set; }
+    public string? Email { get; set; }
+}
+
 public sealed class WebCardService(
     CardWriteService cards, WolvoxDirectory directory, WebUserStore users, IntegrationOptions options,
     IReadOnlyDictionary<string, string> env, WolvoxReadOnlyDb db, DefaultValueProfile? profile, SubmissionStore store, ILogger<WebCardService> log)
@@ -20,14 +34,22 @@ public sealed class WebCardService(
     public const string CardWriteFlag = "WOLVOX_ALLOW_CARD_WRITE";
     /// <summary>Mevcut stok kartını düzenleme (kart ekleme izninden ayrı; varsayılan kapalı).</summary>
     public const string StockUpdateFlag = "WOLVOX_ALLOW_STOCK_UPDATE";
+    /// <summary>Mevcut cari kartını sınırlı düzenleme (ünvan/ad, vergi dairesi, adres, il, ilçe, telefon, e-posta; kart ekleme izninden ayrı; varsayılan kapalı).</summary>
+    public const string CustomerUpdateFlag = "WOLVOX_ALLOW_CUSTOMER_UPDATE";
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly StockCardUpdater _stockUpdater = new(db);
+    private readonly CustomerCardUpdater _customerUpdater = new(db);
 
     public bool CardWriteFlagOn => bool.TryParse(env.GetValueOrDefault(CardWriteFlag), out var v) && v;
     public bool StockUpdateFlagOn => bool.TryParse(env.GetValueOrDefault(StockUpdateFlag), out var v) && v;
 
     /// <summary>Stok kartı düzenleme gerçekten yazılır mı (DRY_RUN kapalı, yazma izni ve stok güncelleme izni açık).</summary>
     public bool StockUpdateEnabled => options.AllowDirectDbWrite && !options.DryRun && StockUpdateFlagOn;
+
+    public bool CustomerUpdateFlagOn => bool.TryParse(env.GetValueOrDefault(CustomerUpdateFlag), out var v) && v;
+
+    /// <summary>Cari kartı düzenleme gerçekten yazılır mı (DRY_RUN kapalı, yazma izni ve cari güncelleme izni açık).</summary>
+    public bool CustomerUpdateEnabled => options.AllowDirectDbWrite && !options.DryRun && CustomerUpdateFlagOn;
 
     /// <summary>Kart gerçekten yazılır mı (DRY_RUN kapalı, yazma izni ve kart yazma izni açık).</summary>
     public bool WriteEnabled => options.AllowDirectDbWrite && !options.DryRun && CardWriteFlagOn;
@@ -268,6 +290,90 @@ public sealed class WebCardService(
             }
             users.Audit(user, action, "UPDATED", ip: ip, detail: $"{before.Code} (BLKODU {id}): {string.Join("; ", outcome.Applied)}; sayım satırı {refreshed}");
             log.LogInformation("Stok kartı güncellendi: {User} {Code} ({Id}) {Changes}", user, before.Code, id, string.Join("; ", outcome.Applied));
+            return new CardResult(null, new(), plan.Warnings, before.Code, id, Written: true, Card: summary,
+                Verification: new { Clean = outcome.VerifiedClean, outcome.Issues, outcome.VerificationError });
+        }
+        finally { _writeLock.Release(); }
+    }
+
+    /// <summary>Düzenleme penceresi için cari kartının güncel hali (salt okunur).</summary>
+    public async Task<object> GetCustomerAsync(long id, CancellationToken ct)
+    {
+        var c = await _customerUpdater.ReadAsync(id, ct);
+        if (c is null) return Fail("NOT_FOUND", new() { "Cari kartı bulunamadı." });
+        return new
+        {
+            ErrorCode = (string?)null, Errors = Array.Empty<string>(),
+            Item = new { c.Id, c.Code, c.TradeName, c.FirstName, c.LastName, c.IsCompany, c.TaxOffice, c.Address, c.City, c.District, c.Phone, c.Email },
+            Editable = CustomerUpdateEnabled, EditFlag = CustomerUpdateFlagOn,
+        };
+    }
+
+    /// <summary>
+    /// Mevcut cari kartını düzenler (Cari listesi → Düzenle; kullanıcı kararı 2026-11-05, her şirkette). Düzenlenenler: ünvan (firma) / ad + soyad (kişi),
+    /// vergi dairesi, adres, il, ilçe, telefon, e-posta (<see cref="CustomerCardUpdater"/>). Kod, VKN/TCKN, döviz, e-belge türü, bakiye değişmez.
+    /// Yazım <see cref="WriteGuard"/> + <c>WOLVOX_ALLOW_CUSTOMER_UPDATE=true</c> ister (şirket başına <c>COMPANY_&lt;kod&gt;_</c> önekiyle); DRY_RUN'da yalnızca fark gösterilir.
+    /// </summary>
+    public async Task<CardResult> UpdateCustomerAsync(long id, CustomerEditRequest r, string user, string? ip, CancellationToken ct)
+    {
+        const string action = "card_customer_update";
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            directory.Invalidate();   // başka bir yerde değişen kart eski önbellekten okunmasın
+            var before = await _customerUpdater.ReadAsync(id, ct);
+            if (before is null) return Fail("NOT_FOUND", new() { "Cari kartı bulunamadı." });
+            var plan = CustomerCardUpdater.Plan(before, new CustomerEdit(r.TradeName, r.FirstName, r.LastName, r.TaxOffice, r.Address, r.City, r.District, r.Phone, r.Email));
+            var summary = new { before.Code, Changes = plan.Changes.Select(c => c.Describe()).ToList() };
+            if (plan.Errors.Count > 0)
+            {
+                users.Audit(user, action, "REJECTED", ip: ip, detail: $"{before.Code}: {plan.Errors[0]}");
+                return new CardResult("VALIDATION_ERROR", plan.Errors, plan.Warnings, before.Code, before.Id, Card: summary);
+            }
+            if (!plan.HasChanges)
+                return new CardResult("NOTHING_TO_CHANGE", new() { "Değişiklik yok." }, plan.Warnings, before.Code, before.Id, Card: summary);
+
+            if (options.DryRun || !options.AllowDirectDbWrite)
+            {
+                users.Audit(user, action, "DRY_RUN", ip: ip, detail: before.Code);
+                plan.Warnings.Add("Prova: DRY_RUN açık ya da yazma izni kapalı; kart WOLVOX'ta değiştirilmedi.");
+                return new CardResult(null, new(), plan.Warnings, before.Code, before.Id, DryRun: true, Card: summary);
+            }
+            if (!CustomerUpdateFlagOn)
+            {
+                users.Audit(user, action, "CUSTOMER_UPDATE_DISABLED", ip: ip, detail: before.Code);
+                return Fail("CUSTOMER_UPDATE_DISABLED",
+                    new() { $"WOLVOX'ta cari kartı düzenleme kapalı ({CustomerUpdateFlag}=true değil). Sunucu yöneticisi açabilir." }, plan.Warnings);
+            }
+            try { WriteGuard.Ensure(options, env, db.Options, productionCapable: true); }
+            catch (InvalidOperationException ex)
+            {
+                users.Audit(user, action, "WRITE_DENIED", ip: ip, detail: ex.Message);
+                return Fail("WRITE_DENIED", new() { ex.Message }, plan.Warnings);
+            }
+
+            CustomerUpdateOutcome outcome;
+            try { outcome = await _customerUpdater.ApplyAsync(plan, WriteUser, DateTime.Now, ct); }
+            catch (CustomerChangedException ex)
+            {
+                users.Audit(user, action, "CONFLICT", ip: ip, detail: before.Code);
+                return Fail("CARD_CHANGED", new() { ex.Message }, plan.Warnings);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                log.LogError(ex, "Cari kartı güncellenemedi ({Code})", before.Code);
+                users.Audit(user, action, "WOLVOX_ERROR", ip: ip, detail: $"{before.Code}: {ex.GetType().Name}");
+                return Fail("WOLVOX_ERROR", new() { "Cari kartı WOLVOX'ta güncellenemedi (işlem geri alındı): " + ex.Message.Split('\n')[0] }, plan.Warnings);
+            }
+            finally { directory.Invalidate(); }
+
+            if (!outcome.VerifiedClean)
+            {
+                log.LogWarning("Cari kartı güncellendi ama doğrulama farkı var: {Code} {Error} {Issues}", before.Code, outcome.VerificationError, string.Join("; ", outcome.Issues));
+                plan.Warnings.Add("Kart güncellendi; geri okuma kontrolünde fark var, WOLVOX'ta kartı kontrol edin.");
+            }
+            users.Audit(user, action, "UPDATED", ip: ip, detail: $"{before.Code} (BLKODU {id}): {string.Join("; ", outcome.Applied)}");
+            log.LogInformation("Cari kartı güncellendi: {User} {Code} ({Id}) {Changes}", user, before.Code, id, string.Join("; ", outcome.Applied));
             return new CardResult(null, new(), plan.Warnings, before.Code, id, Written: true, Card: summary,
                 Verification: new { Clean = outcome.VerifiedClean, outcome.Issues, outcome.VerificationError });
         }

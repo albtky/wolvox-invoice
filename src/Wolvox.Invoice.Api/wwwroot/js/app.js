@@ -3649,6 +3649,68 @@
   }
   initCount();
 
+  // ---------- Cari listesi → Düzenle: WOLVOX cari kartında sınırlı düzenleme ----------
+  // GET /cards/customers/{id} (kartın güncel hali) · POST /cards/customers/{id}/update (ünvan/ad-soyad, vergi dairesi, adres, il, ilçe, telefon, e-posta).
+  // Yazım sunucuda WOLVOX_ALLOW_CUSTOMER_UPDATE ister (şirket başına; kapalıysa Kaydet pasif). Kod, VKN/TCKN, döviz, e-belge türü ve bakiye değişmez.
+  const cu = { card: null, busy: false, seq: 0, onSaved: null };
+  const CU_FIELDS = ["cu-trade", "cu-first", "cu-last", "cu-taxoffice", "cu-address", "cu-city", "cu-district", "cu-phone", "cu-email", "cu-save"];
+
+  async function cuOpen(item) {
+    cu.card = null;
+    const seq = ++cu.seq;
+    clear($("cu-msg")); $("cu-note").hidden = true;
+    $("cu-code").textContent = item.code + " · kod ve VKN/TCKN değişmez; kesilmiş belgeler değişmez.";
+    for (const id of CU_FIELDS) { if (id !== "cu-save") $(id).value = ""; $(id).disabled = true; }
+    $("cu-company-wrap").hidden = false; $("cu-first-wrap").hidden = true; $("cu-last-wrap").hidden = true;
+    $("cu-dialog").showModal();
+    let r;
+    try { r = await api("/cards/customers/" + item.id); }
+    catch (e) { if (seq === cu.seq) alerts($("cu-msg"), [e.message], "alert-error"); return; }
+    if (seq !== cu.seq) return;
+    if (r.error_code) { alerts($("cu-msg"), r.errors, "alert-error"); return; }
+    const c = r.item;
+    cu.card = c;
+    $("cu-company-wrap").hidden = !c.is_company; $("cu-first-wrap").hidden = c.is_company; $("cu-last-wrap").hidden = c.is_company;
+    $("cu-trade").value = c.trade_name || ""; $("cu-first").value = c.first_name || ""; $("cu-last").value = c.last_name || "";
+    $("cu-taxoffice").value = c.tax_office || ""; $("cu-address").value = c.address || ""; $("cu-city").value = c.city || "";
+    $("cu-district").value = c.district || ""; $("cu-phone").value = c.phone || ""; $("cu-email").value = c.email || "";
+    for (const id of CU_FIELDS) $(id).disabled = false;
+    if (!r.edit_flag) {
+      $("cu-note").textContent = "WOLVOX'ta cari kartı düzenleme bu şirkette kapalı (WOLVOX_ALLOW_CUSTOMER_UPDATE). Alanlar görülebilir, kaydedilemez.";
+      $("cu-note").hidden = false; $("cu-save").disabled = true;
+    } else if (!r.editable) {
+      $("cu-note").textContent = "Prova modu: Kaydet WOLVOX'u değiştirmez, yalnızca yapılacak farkı gösterir.";
+      $("cu-note").hidden = false;
+    }
+    (c.is_company ? $("cu-trade") : $("cu-first")).focus();
+  }
+
+  async function cuSave(ev) {
+    ev.preventDefault();
+    if (cu.busy || !cu.card) return;
+    const box = clear($("cu-msg")), btn = $("cu-save");
+    cu.busy = true; btn.disabled = true;
+    let r;
+    try {
+      r = await api("/cards/customers/" + cu.card.id + "/update", { method: "POST", body: {
+        trade_name: $("cu-trade").value, first_name: $("cu-first").value, last_name: $("cu-last").value, tax_office: $("cu-taxoffice").value,
+        address: $("cu-address").value, city: $("cu-city").value, district: $("cu-district").value, phone: $("cu-phone").value, email: $("cu-email").value } });
+    } catch (e) { cu.busy = false; btn.disabled = false; alerts(box, [e.message], "alert-error"); return; }
+    cu.busy = false; btn.disabled = false;
+    if (r.error_code) { alerts(box, (r.errors || []).concat(r.warnings || []), r.error_code === "NOTHING_TO_CHANGE" ? "alert-info" : "alert-error"); return; }
+    const changes = (r.card && r.card.changes) || [];
+    if (r.dry_run) { alerts(box, ["Prova: WOLVOX'ta değişiklik yapılmadı. Yapılacak fark:"].concat(changes, r.warnings || []), "alert-info"); return; }
+    const saved = cu.onSaved; cu.onSaved = null;
+    $("cu-dialog").close();
+    if (saved) await saved([r.code + " cari kartı güncellendi."].concat(changes, r.warnings || []));
+  }
+
+  function initCustomerEdit() {
+    $("cu-form").addEventListener("submit", cuSave);
+    for (const id of ["cu-x", "cu-cancel"]) $(id).addEventListener("click", () => $("cu-dialog").close());
+    $("cu-dialog").addEventListener("close", () => { cu.seq++; cu.onSaved = null; });
+  }
+
   // ---------- Cari listesi / Stok listesi (salt okunur liste; stokta düzenleme mevcut stok kartı düzenleme penceresiyle) ----------
   // GET /customers/list · /stocks/list ?q=&page=&size=(20|50|100). Aktif kartlar; arama Türkçe harf duyarsız. Sayfa boyutu tarayıcıda hatırlanır.
   const LIST_SIZE_KEY = "kf-list-size";
@@ -3668,7 +3730,9 @@
       return el("div", { class: "ct-sess" },
         el("div", { class: "ct-sess-main" }, el("strong", { text: it.name || it.code }),
           el("small", { class: "muted", text: [it.code, it.tax_number ? "VKN " + it.tax_number : it.tc_number ? "TCKN " + it.tc_number : null, it.city].filter(Boolean).join(" · ") })),
-        el("div", { class: "ct-sess-end" }, ...tags));
+        el("div", { class: "ct-sess-end" }, ...tags,
+          el("button", { class: "btn btn-ghost btn-sm", type: "button", title: "Cari kartını düzenle (ünvan, adres, telefon, e-posta…)", text: "Düzenle",
+            onclick: () => { cu.onSaved = async (msgs) => { await loadList("cari"); alerts(clear($("cl-msg")), msgs, "alert-ok"); }; cuOpen(it); } })));
     }
     return el("div", { class: "ct-sess" },
       el("div", { class: "ct-sess-main" }, el("strong", { text: it.name || it.code }),
@@ -3723,6 +3787,7 @@
     }
   }
   initLists();
+  initCustomerEdit();
 
   // ---------- Banka hareketleri (Faz 1): ekstreyi tarayıcıda oku → içeri al → karşı tarafı cariye eşle (WOLVOX'a yazmaz) ----------
   const BK_MODE_KEY = "kf-bank-mode";

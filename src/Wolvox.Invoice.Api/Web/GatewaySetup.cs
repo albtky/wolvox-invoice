@@ -221,6 +221,9 @@ public static class GatewaySetup
             Results.Json(await svc.PreviewStockAsync(r, ct)));
         g.MapPost("/cards/stocks", async (StockCardRequest r, HttpContext ctx, WebCardService svc, CancellationToken ct) =>
             Results.Json(await svc.CreateStockAsync(r, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
+        g.MapGet("/cards/customers/{id:long}", async (long id, WebCardService svc, CancellationToken ct) => Results.Json(await svc.GetCustomerAsync(id, ct)));
+        g.MapPost("/cards/customers/{id:long}/update", async (long id, CustomerEditRequest r, HttpContext ctx, WebCardService svc, CancellationToken ct) =>
+            Results.Json(await svc.UpdateCustomerAsync(id, r, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
         g.MapGet("/cards/stocks/{id:long}", async (long id, WebCardService svc, CancellationToken ct) => Results.Json(await svc.GetStockAsync(id, ct)));
         g.MapPost("/cards/stocks/{id:long}/update", async (long id, StockCardRequest r, HttpContext ctx, WebCardService svc, CancellationToken ct) =>
             Results.Json(await svc.UpdateStockAsync(id, r, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");

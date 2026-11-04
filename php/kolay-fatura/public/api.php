@@ -375,13 +375,14 @@ if ($method === 'GET' && preg_match('#^/stockcount/([0-9a-f]{32})/export$#D', $r
     }
     Http::error('BACKEND_ERROR', 'Excel alınamadı (' . $status . ').', 502);
 }
+// Cari listesi → Düzenle (WOLVOX_ALLOW_CUSTOMER_UPDATE) aynı iki yolu kullanır.
 // Stok sayımı → ürün adı → "Stok kartını düzenle": kartın güncel hali (salt okunur) ve mevcut kartı güncelleme (yazım .NET'te:
 // WriteGuard + WOLVOX_ALLOW_STOCK_UPDATE, varsayılan kapalı; PHP WOLVOX'a bağlanmaz). Kart kimliği rakam; gövde .NET'te doğrulanır.
-if ($method === 'GET' && preg_match('#^/cards/stocks/(\d{1,9})$#D', $route, $m)) {
+if ($method === 'GET' && preg_match('#^/cards/(?:stocks|customers)/(\d{1,9})$#D', $route, $m)) {
     limit('card-read:' . strtolower($username), 600, 3600);
     forward($gateway, 'GET', $route, $username, $ip);
 }
-if ($method === 'POST' && preg_match('#^/cards/stocks/(\d{1,9})/update$#D', $route, $m)) {
+if ($method === 'POST' && preg_match('#^/cards/(?:stocks|customers)/(\d{1,9})/update$#D', $route, $m)) {
     limit('ai:' . strtolower($username), 20, 60);
     limit('card:' . strtolower($username), 120, 3600);
     [, $raw] = body();

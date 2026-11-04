@@ -308,7 +308,7 @@ public sealed class WebInvoiceService(
 
     public static object CustomerDto(WolvoxDirectory.CustomerEntry c, bool suggested = false) => new
     {
-        c.Code, c.Name, c.TaxNumber, c.TcNumber, c.City,
+        c.Id, c.Code, c.Name, c.TaxNumber, c.TcNumber, c.City,
         EInvoice = c.EInvoiceUsage switch { 1 => "e-Fatura", 2 => "e-Arşiv", _ => null },
         c.PublicInstitution,
         Currency = c.CurrencySymbol,                                                    // "$" = dolar takipli

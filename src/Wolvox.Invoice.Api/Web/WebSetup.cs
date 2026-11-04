@@ -452,6 +452,9 @@ public static class WebSetup
         auth.MapPost("/cards/stocks", async (StockCardRequest r, HttpContext ctx, WebCardService svc, CancellationToken ct) =>
             Results.Json(await svc.CreateStockAsync(r, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
         // Mevcut stok kartını düzenle (Stok sayımı → ürün adı): WriteGuard + WOLVOX_ALLOW_STOCK_UPDATE
+        auth.MapGet("/cards/customers/{id:long}", async (long id, WebCardService svc, CancellationToken ct) => Results.Json(await svc.GetCustomerAsync(id, ct)));
+        auth.MapPost("/cards/customers/{id:long}/update", async (long id, CustomerEditRequest r, HttpContext ctx, WebCardService svc, CancellationToken ct) =>
+            Results.Json(await svc.UpdateCustomerAsync(id, r, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
         auth.MapGet("/cards/stocks/{id:long}", async (long id, WebCardService svc, CancellationToken ct) => Results.Json(await svc.GetStockAsync(id, ct)));
         auth.MapPost("/cards/stocks/{id:long}/update", async (long id, StockCardRequest r, HttpContext ctx, WebCardService svc, CancellationToken ct) =>
             Results.Json(await svc.UpdateStockAsync(id, r, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai").AddEndpointFilter(Csrf);

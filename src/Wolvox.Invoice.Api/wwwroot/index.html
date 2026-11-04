@@ -1139,6 +1139,30 @@
   </dialog>
 
   <!-- Stok sayımı → ürün adı: WOLVOX stok kartını düzenle (ad, barkod, KDV, satış fiyatı, web görünürlüğü). Barkod, sayımdaki okutma akışıyla (okuyucu / kamera) girilir. -->
+  <dialog id="cu-dialog" class="edit-dialog" aria-label="Cari kartını düzenle">
+    <form id="cu-form" class="card-form" novalidate autocomplete="off">
+      <div class="card-head"><div><h2>Cari kartını düzenle</h2><p id="cu-code" class="muted"></p></div>
+        <button id="cu-x" class="btn btn-icon" type="button" aria-label="Kapat"><svg class="i"><use href="#i-x"/></svg></button></div>
+      <div id="cu-note" class="alert alert-warn" hidden></div>
+      <div class="form-grid">
+        <label id="cu-company-wrap" class="span2"><span class="lbl">Ünvan <span class="req" aria-hidden="true">*</span></span><input id="cu-trade" maxlength="250"></label>
+        <label id="cu-first-wrap"><span class="lbl">Ad <span class="req" aria-hidden="true">*</span></span><input id="cu-first" maxlength="50"></label>
+        <label id="cu-last-wrap"><span class="lbl">Soyad</span><input id="cu-last" maxlength="50"></label>
+        <label class="span2"><span class="lbl">Vergi dairesi</span><input id="cu-taxoffice" maxlength="250"></label>
+        <label class="span2"><span class="lbl">Adres</span><input id="cu-address" maxlength="250"></label>
+        <label><span class="lbl">İl</span><input id="cu-city" maxlength="25"></label>
+        <label><span class="lbl">İlçe</span><input id="cu-district" maxlength="25"></label>
+        <label><span class="lbl">Telefon</span><input id="cu-phone" inputmode="tel" maxlength="20"></label>
+        <label><span class="lbl">E-posta</span><input id="cu-email" type="email" inputmode="email" maxlength="60" autocapitalize="off" spellcheck="false"></label>
+      </div>
+      <p class="muted">Cari kodu, VKN / TCKN, döviz, e-belge türü ve bakiye bu ekrandan değiştirilemez.</p>
+      <div id="cu-msg" aria-live="polite"></div>
+      <div class="form-actions">
+        <button id="cu-cancel" class="btn btn-ghost" type="button">Vazgeç</button>
+        <button id="cu-save" class="btn btn-primary" type="submit"><svg class="i"><use href="#i-check"/></svg><span>Kaydet</span></button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="ce-dialog" class="edit-dialog" aria-label="Stok kartını düzenle">
     <form id="ce-form" class="card-form" novalidate autocomplete="off">
       <div class="card-head"><div><h2>Stok kartını düzenle</h2><p id="ce-code" class="muted"></p></div>
