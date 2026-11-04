@@ -334,6 +334,15 @@ public sealed partial class BankService(SubmissionStore store, WolvoxReadOnlyDb 
         finally { gate.Release(); }
     }
 
+    /// <summary>Eşlenmemiş hareketlerin dökümünü temizler (yalnızca NEW; eşlenen/atlanan/işlenen ve hatırlanan eşlemeler kalır).</summary>
+    public object ClearUnmatched(string user, string? ip)
+    {
+        var n = store.DeleteNewBankRows();
+        users.Audit(user, "bank_clear", "OK", null, ip, $"{n} eşlenmemiş hareket");
+        log.LogInformation("Banka: eşlenmemiş döküm temizlendi: {User} {Count} hareket", user, n);
+        return new { Cleared = n };
+    }
+
     /// <summary>Eşlemeyi ya da atlamayı geri alır (hareket yeniden "eşlenmemiş" olur). Hatırlanan eşleme silinmez.</summary>
     public object Reset(string id, string user, string? ip)
     {

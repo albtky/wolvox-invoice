@@ -550,6 +550,11 @@ switch ("$method $route") {
         [, $raw] = body();
         forward($gateway, 'POST', $route, $username, $ip, null, $raw);
 
+    case 'POST /bank/clear':
+        // Eşlenmemiş hareket dökümünü temizle (yalnızca Kolay Fatura deposu; WOLVOX'a dokunmaz)
+        limit('bank:' . strtolower($username), 2000, 3600);
+        forward($gateway, 'POST', $route, $username, $ip, null, '{}');
+
     case 'GET /bank/accounts':
         // Banka hesapları (WOLVOX, salt okunur) + ekstre IBAN eşlemeleri
         forward($gateway, 'GET', $route, $username, $ip);

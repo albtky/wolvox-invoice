@@ -3836,8 +3836,28 @@
     return wrap;
   }
 
+  // Eşlenmemiş dökümü temizle: yalnızca Kolay Fatura deposundaki NEW hareketler; aynı Excel yeniden yüklenebilir
+  function bkClearUi() {
+    const n = bk.rows.filter((r) => r.status === "NEW").length;
+    $("bk-clear-box").hidden = n === 0 || bk.filter !== "NEW";
+    $("bk-clear-confirm").hidden = true;
+    return n;
+  }
+  async function bkClear() {
+    if (bk.busy) return;
+    bk.busy = true;
+    let r;
+    try { r = await api("/bank/clear", { method: "POST", body: {} }); } catch (e) { bk.busy = false; bkMsg([e.message], "alert-error"); return; }
+    bk.busy = false;
+    if (r.error_code) { bkMsg(r.errors, "alert-error"); return; }
+    bk.open = null; bk.confirm = null;
+    bkMsg([r.cleared + " eşlenmemiş hareket temizlendi. Gerekirse aynı Excel'i yeniden yükleyebilirsiniz."], "alert-ok");
+    await loadBank(false);
+  }
+
   function bkRender() {
     const f = bk.filter;
+    bkClearUi();
     const rows = bk.rows.filter((r) => f === "ALL" || r.status === f);
     const list = clear($("bk-list"));
     if (!rows.length) { list.append(el("div", { class: "list-empty", text: f === "NEW" ? "Eşlenmemiş hareket yok." : "Bu durumda hareket yok." })); return; }
@@ -3852,6 +3872,13 @@
     bkSetMode(saved, false);
     $("bk-file").addEventListener("change", (e) => bkReadFile(e.target.files && e.target.files[0]));
     $("bk-import").addEventListener("click", bkImport);
+    $("bk-clear").addEventListener("click", () => {
+      const n = bkClearUi();
+      $("bk-clear-text").textContent = n + " eşlenmemiş hareket silinsin mi? Eşlenen, atlanan ve WOLVOX'a işlenen hareketler kalır. Aynı Excel'i yeniden yükleyerek geri getirebilirsiniz.";
+      $("bk-clear-confirm").hidden = false;
+    });
+    $("bk-clear-yes").addEventListener("click", bkClear);
+    $("bk-clear-no").addEventListener("click", () => { $("bk-clear-confirm").hidden = true; });
     $("bk-filter").addEventListener("click", (e) => {
       const b = e.target.closest("button[data-v]");
       if (!b) return;

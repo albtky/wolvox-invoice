@@ -99,4 +99,28 @@ public class BankStoreTests
         var m = Assert.Single(store.GetBankAccountMap());
         Assert.Equal(4, m.Value.AccountId);
     }
+
+    [Fact]
+    public void Temizle_yalnizca_eslenmemisleri_siler_ve_ayni_ekstre_geri_gelir()
+    {
+        using var store = SubmissionStore.OpenInMemory();
+        store.TryAddBankRow(Row("n1"));
+        store.TryAddBankRow(Row("n2"));
+        store.TryAddBankRow(Row("a1"));
+        store.TryAddBankRow(Row("s1"));
+        store.TryAddBankRow(Row("p1"));
+        store.UpdateBankRow("a1", BankRowStatus.Assigned, "PBE0001", "ACME", null, "u");
+        store.UpdateBankRow("s1", BankRowStatus.Skipped, null, null, null, "u");
+        store.UpdateBankRow("p1", BankRowStatus.Assigned, "PBE0001", "ACME", null, "u");
+        Assert.True(store.TryBeginBankPost("p1", "cari", "u"));
+        store.SetBankPartyMap("ACME LTD", "PBE0001", "ACME", "u");
+
+        Assert.Equal(2, store.DeleteNewBankRows());
+        Assert.Equal(new[] { "a1", "p1", "s1" }, store.ListBankRows(null, 10).Select(r => r.Id).OrderBy(x => x));
+        Assert.Single(store.GetBankPartyMap());      // hatırlanan eşleme korunur
+        Assert.Equal(0, store.DeleteNewBankRows());  // ikinci temizlik: silinecek bir şey yok
+
+        Assert.True(store.TryAddBankRow(Row("n1")));  // aynı ekstre yeniden yüklenince silinenler geri gelir
+        Assert.False(store.TryAddBankRow(Row("a1"))); // eşlenmiş olan yinelenen sayılır
+    }
 }

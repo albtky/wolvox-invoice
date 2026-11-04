@@ -219,6 +219,20 @@ public sealed partial class SubmissionStore
                 """, null, ("$i", iban), ("$a", accountId), ("$l", label), ("$u", user), ("$t", DateTimeOffset.Now.ToString("O", CultureInfo.InvariantCulture)));
     }
 
+    /// <summary>
+    /// Eşlenmemiş (NEW) hareketleri siler ve silinen adedi döner. Eşlenen / atlanan / yazımdaki / işlenen hareketlere ve hatırlanan eşlemelere dokunmaz.
+    /// Aynı ekstre yeniden içeri alınırsa silinenler yeniden gelir (kimlikleri aynıdır).
+    /// </summary>
+    public int DeleteNewBankRows()
+    {
+        lock (_gate)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM bank_rows WHERE status = 'NEW'";
+            return cmd.ExecuteNonQuery();
+        }
+    }
+
     /// <summary>Hatırlanan eşlemeler: karşı taraf anahtarı → (cari kodu, cari adı).</summary>
     public IReadOnlyDictionary<string, (string Code, string? Name)> GetBankPartyMap()
     {

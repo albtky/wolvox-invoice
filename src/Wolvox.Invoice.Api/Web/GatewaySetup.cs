@@ -188,6 +188,7 @@ public static class GatewaySetup
             Results.Json(await svc.MapAccountAsync(i, AuditUser(ctx), ClientIp(ctx), ct)));
         g.MapPost("/bank/{id}/post", async (string id, BankPostDto i, HttpContext ctx, BankService svc, CancellationToken ct) =>
             Results.Json(await svc.PostAsync(id, i, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
+        g.MapPost("/bank/clear", (HttpContext ctx, BankService svc) => Results.Json(svc.ClearUnmatched(AuditUser(ctx), ClientIp(ctx))));
         g.MapPost("/bank/{id}/reset", (string id, HttpContext ctx, BankService svc) =>
             Results.Json(svc.Reset(id, AuditUser(ctx), ClientIp(ctx))));
 

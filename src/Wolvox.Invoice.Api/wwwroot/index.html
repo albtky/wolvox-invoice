@@ -954,6 +954,14 @@
           <button type="button" data-v="NEW" class="active">Eşlenmemiş</button><button type="button" data-v="ASSIGNED">Eşlenen</button><button type="button" data-v="SKIPPED">Atlanan</button><button type="button" data-v="POSTED">İşlenen</button><button type="button" data-v="ALL">Tümü</button>
         </div>
       </div>
+      <div id="bk-clear-box" class="form-actions" hidden>
+        <button id="bk-clear" class="btn btn-ghost btn-sm" type="button" title="Eşlenmemiş hareketlerin dökümünü siler; eşlenen, atlanan ve işlenenlere dokunmaz"><svg class="i"><use href="#i-x"/></svg><span>Eşlenmemişleri temizle</span></button>
+      </div>
+      <div id="bk-clear-confirm" class="alert alert-warn" hidden>
+        <div id="bk-clear-text"></div>
+        <button id="bk-clear-yes" class="btn btn-primary btn-sm" type="button">Evet, temizle</button>
+        <button id="bk-clear-no" class="btn btn-ghost btn-sm" type="button">Vazgeç</button>
+      </div>
       <div id="bk-list"></div>
     </section>
    </div>
