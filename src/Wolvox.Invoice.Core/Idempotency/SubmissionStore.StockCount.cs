@@ -4,6 +4,9 @@ using Wolvox.Invoice.Core.StockCount;
 
 namespace Wolvox.Invoice.Core.Idempotency;
 
+/// <summary>Listeden silinmiş (geri alınabilir) sayım oturumu.</summary>
+public sealed record DeletedStockCountSession(StockCountSession Session, DateTimeOffset DeletedAt, string? DeletedBy);
+
 /// <summary>Bir stokun bir sayım oturumundaki satırı (Stok ara: "hangi sayımlarda sayıldı").</summary>
 public sealed record StockCountOccurrence(string SessionId, string Title, string Depo, string Status, DateTimeOffset CreatedAt, decimal Counted, int Scans);
 
@@ -45,6 +48,9 @@ public sealed partial class SubmissionStore
         // Geçiş: tersine sayım (2026-10-23): reversal_of = geri alan oturum → geri alınan oturum; reversed_by = geri alınan oturum → geri alan oturum
         if (!ColumnExists("stock_count_sessions", "reversal_of")) Exec("ALTER TABLE stock_count_sessions ADD COLUMN reversal_of TEXT");
         if (!ColumnExists("stock_count_sessions", "reversed_by")) Exec("ALTER TABLE stock_count_sessions ADD COLUMN reversed_by TEXT");
+        // Geçiş: sayımı listeden silme (2026-11-05; yumuşak silme, geri alınabilir; WOLVOX kaydına dokunmaz)
+        if (!ColumnExists("stock_count_sessions", "deleted_at")) Exec("ALTER TABLE stock_count_sessions ADD COLUMN deleted_at TEXT");
+        if (!ColumnExists("stock_count_sessions", "deleted_by")) Exec("ALTER TABLE stock_count_sessions ADD COLUMN deleted_by TEXT");
     }
 
     private static string Dec(decimal v) => v.ToString(CultureInfo.InvariantCulture);
@@ -63,7 +69,7 @@ public sealed partial class SubmissionStore
         SELECT s.id, s.title, s.depo, s.status, s.created_by, s.created_at, s.updated_at,
                (SELECT COUNT(*) FROM stock_count_items i WHERE i.session_id = s.id),
                COALESCE((SELECT SUM(CAST(i.counted AS REAL)) FROM stock_count_items i WHERE i.session_id = s.id), 0),
-               s.wolvox_count_id, s.posted_at, s.post_detail, s.reversal_of, s.reversed_by
+               s.wolvox_count_id, s.posted_at, s.post_detail, s.reversal_of, s.reversed_by, s.deleted_at, s.deleted_by
         FROM stock_count_sessions s
         """;
 
@@ -78,7 +84,7 @@ public sealed partial class SubmissionStore
         lock (_gate)
         {
             using var cmd = _conn.CreateCommand();
-            cmd.CommandText = SessionSelect + " ORDER BY s.created_at DESC";
+            cmd.CommandText = SessionSelect + " WHERE s.deleted_at IS NULL ORDER BY s.created_at DESC";
             using var r = cmd.ExecuteReader();
             var list = new List<StockCountSession>();
             while (r.Read()) list.Add(ReadSession(r));
@@ -95,7 +101,7 @@ public sealed partial class SubmissionStore
             cmd.CommandText = """
                 SELECT s.id, s.title, s.depo, s.status, s.created_at, i.counted, i.scans
                 FROM stock_count_items i JOIN stock_count_sessions s ON s.id = i.session_id
-                WHERE i.stock_id = $k ORDER BY s.created_at DESC LIMIT 50
+                WHERE i.stock_id = $k AND s.deleted_at IS NULL ORDER BY s.created_at DESC LIMIT 50
                 """;
             cmd.Parameters.AddWithValue("$k", stockId);
             using var r = cmd.ExecuteReader();
@@ -111,7 +117,7 @@ public sealed partial class SubmissionStore
         lock (_gate)
         {
             using var cmd = _conn.CreateCommand();
-            cmd.CommandText = SessionSelect + " WHERE s.id = $id";
+            cmd.CommandText = SessionSelect + " WHERE s.id = $id AND s.deleted_at IS NULL";
             cmd.Parameters.AddWithValue("$id", id);
             using var r = cmd.ExecuteReader();
             return r.Read() ? ReadSession(r) : null;
@@ -281,7 +287,7 @@ public sealed partial class SubmissionStore
         lock (_gate)
         {
             using var cmd = _conn.CreateCommand();
-            cmd.CommandText = SessionSelect + " WHERE s.reversal_of = $o AND s.status = $open";
+            cmd.CommandText = SessionSelect + " WHERE s.reversal_of = $o AND s.status = $open AND s.deleted_at IS NULL";
             cmd.Parameters.AddWithValue("$o", originalId);
             cmd.Parameters.AddWithValue("$open", StockCountStatus.Open);
             using var r = cmd.ExecuteReader();
@@ -307,6 +313,47 @@ public sealed partial class SubmissionStore
     }
 
     /// <summary>Açık oturumu iptal eder (WOLVOX'a bir şey yazılmamıştı). Açık değilse false.</summary>
+    /// <summary>Sayımı listeden siler (yumuşak silme: kayıt ve satırlar kalır, geri alınabilir). Yazımı süren (POSTING) ya da zaten silinmiş oturum için false.</summary>
+    public bool SoftDeleteStockCountSession(string sessionId, string user)
+    {
+        lock (_gate)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "UPDATE stock_count_sessions SET deleted_at = $t, deleted_by = $u WHERE id = $id AND deleted_at IS NULL AND status <> $posting";
+            cmd.Parameters.AddWithValue("$t", Ts(DateTimeOffset.Now));
+            cmd.Parameters.AddWithValue("$u", user);
+            cmd.Parameters.AddWithValue("$id", sessionId);
+            cmd.Parameters.AddWithValue("$posting", StockCountStatus.Posting);
+            return cmd.ExecuteNonQuery() == 1;
+        }
+    }
+
+    /// <summary>Silinen sayımı listeye geri alır. Silinmiş değilse false.</summary>
+    public bool RestoreStockCountSession(string sessionId)
+    {
+        lock (_gate)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "UPDATE stock_count_sessions SET deleted_at = NULL, deleted_by = NULL WHERE id = $id AND deleted_at IS NOT NULL";
+            cmd.Parameters.AddWithValue("$id", sessionId);
+            return cmd.ExecuteNonQuery() == 1;
+        }
+    }
+
+    /// <summary>Silinen sayımlar, en son silinen önce.</summary>
+    public IReadOnlyList<DeletedStockCountSession> ListDeletedStockCountSessions()
+    {
+        lock (_gate)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = SessionSelect + " WHERE s.deleted_at IS NOT NULL ORDER BY s.deleted_at DESC";
+            using var r = cmd.ExecuteReader();
+            var list = new List<DeletedStockCountSession>();
+            while (r.Read()) list.Add(new DeletedStockCountSession(ReadSession(r), ParseTs(r.GetString(14)), r.IsDBNull(15) ? null : r.GetString(15)));
+            return list;
+        }
+    }
+
     public bool CancelStockCountSession(string sessionId)
     {
         lock (_gate)

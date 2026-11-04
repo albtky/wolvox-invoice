@@ -414,6 +414,11 @@ public static class WebSetup
             Results.Json(await svc.ReverseAsync(id, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
         auth.MapPost("/stockcount/{id}/cancel", (string id, HttpContext ctx, StockCountService svc) =>
             Results.Json(svc.Cancel(id, ctx.User.Identity!.Name!, Ip(ctx)))).AddEndpointFilter(Csrf);
+        auth.MapGet("/stockcount/deleted", (StockCountService svc) => Results.Json(svc.ListDeleted()));
+        auth.MapPost("/stockcount/{id}/delete", (string id, HttpContext ctx, StockCountService svc) =>
+            Results.Json(svc.Delete(id, ctx.User.Identity!.Name!, Ip(ctx)))).AddEndpointFilter(Csrf);
+        auth.MapPost("/stockcount/{id}/restore", (string id, HttpContext ctx, StockCountService svc) =>
+            Results.Json(svc.Restore(id, ctx.User.Identity!.Name!, Ip(ctx)))).AddEndpointFilter(Csrf);
         auth.MapGet("/stockcount/find", async (string? q, StockLookupService svc, CancellationToken ct) => Results.Json(await svc.FindAsync(q, ct)));
         auth.MapGet("/stockcount/find/{id:long}", async (long id, StockLookupService svc, CancellationToken ct) => Results.Json(await svc.DetailAsync(id, ct)));
         auth.MapGet("/stockcount/{id}/preview", async (string id, StockCountService svc, CancellationToken ct) =>

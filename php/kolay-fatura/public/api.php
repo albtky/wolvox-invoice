@@ -401,7 +401,7 @@ if ($method === 'POST' && preg_match('#^/stockcount/([0-9a-f]{32})/import$#D', $
     [, $raw] = body(7 * 1024 * 1024);
     forward($gateway, 'POST', '/stockcount/' . $m[1] . '/import', $username, $ip, null, $raw);
 }
-if ($method === 'POST' && preg_match('#^/stockcount/([0-9a-f]{32})/(scan|cancel|commit|reverse)$#D', $route, $m)) {
+if ($method === 'POST' && preg_match('#^/stockcount/([0-9a-f]{32})/(scan|cancel|commit|reverse|delete|restore)$#D', $route, $m)) {
     limit('stockcount:' . strtolower($username), 3000, 3600);   // el terminali/okuyucu saniyede birkaç okutma yapabilir
     if ($m[2] === 'commit' || $m[2] === 'reverse') {   // reverse: WOLVOX fişini + bakiyeleri okur; commit: yazar
         limit('ai:' . strtolower($username), 20, 60);              // WOLVOX'a işle: ağır okuma + yazma
@@ -525,6 +525,10 @@ switch ("$method $route") {
     case 'GET /recurring':
     case 'GET /recurring/summary':
         // Periyodik faturalar: plan listesi + hatırlatma sayısı (entegrasyonun kendi deposu; EDM'ye gitmez)
+        forward($gateway, 'GET', $route, $username, $ip);
+
+    case 'GET /stockcount/deleted':
+        limit('stockcount:' . strtolower($username), 3000, 3600);
         forward($gateway, 'GET', $route, $username, $ip);
 
     case 'GET /stockcount/find':

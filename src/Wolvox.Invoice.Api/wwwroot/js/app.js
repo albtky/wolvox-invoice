@@ -2977,11 +2977,58 @@
     list.append(el("div", { class: "ct-sessions" }, ct.sessions.map((s) => el("div", { class: "ct-sess" + (s.status === "OPEN" ? "" : " closed") },
       el("div", { class: "ct-sess-main" },
         el("strong", { text: s.title }),
-        el("small", { class: "muted", text: s.item_count + " ürün · toplam " + ctQ(s.total_counted) + " adet · " + ctWhen(s.created_at) + " · " + ctWho(s.created_by) })),
+        el("small", { class: "muted", text: s.item_count + " ürün · toplam " + ctQ(s.total_counted) + " adet · " + ctWhen(s.created_at) + " · " + ctWho(s.created_by) }),
+        ct.confirmDelete === s.id ? el("div", { class: "alert alert-warn" },
+          el("div", { text: "“" + s.title + "” sayımı silinsin mi?" + (s.status === "POSTED" ? " Bu sayım WOLVOX'a işlenmişti: silmek WOLVOX'taki stok hareketini SİLMEZ, yalnızca bu listeden kaldırır." : "")
+            + " Silinen sayımı “Silinen kayıtları listele”den geri alabilirsiniz." }),
+          el("button", { class: "btn btn-danger-solid btn-sm", type: "button", text: "Evet, sil", onclick: () => deleteCount(s.id) }),
+          el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Vazgeç", onclick: () => { ct.confirmDelete = null; renderCountList(); } })) : null),
       el("div", { class: "ct-sess-end" }, badge(s.depo, "badge-info"), s.reversal_of ? badge("Geri alma", "badge-warn") : null, badge(...(CT_STATUS[s.status] || [s.status, ""])),
         s.reversed_by ? badge("Geri alındı", "badge-warn") : null,
         el("button", { class: "btn btn-sm " + (s.status === "OPEN" ? "btn-primary" : "btn-ghost"), type: "button", text: s.status === "OPEN" ? "Devam et" : "Görüntüle",
-          onclick: () => openCount(s.id) }))))));
+          onclick: () => openCount(s.id) }),
+        s.status === "POSTING" ? null : el("button", { class: "btn btn-ghost btn-sm", type: "button", title: "Sayımı listeden sil (geri alınabilir)", onclick: () => { ct.confirmDelete = s.id; renderCountList(); } },
+          icon("x"), el("span", { text: "Sil" })))))));
+  }
+
+  async function deleteCount(id) {
+    if (ct.busyDelete) return;
+    ct.busyDelete = true;
+    let r;
+    try { r = await api("/stockcount/" + encodeURIComponent(id) + "/delete", { method: "POST", body: {} }); }
+    catch (e) { ct.busyDelete = false; alerts(clear($("ct-warnings")), [e.message], "alert-error"); return; }
+    ct.busyDelete = false; ct.confirmDelete = null;
+    if (r.error_code) { alerts(clear($("ct-warnings")), r.errors, "alert-error"); return; }
+    await loadCount();
+    alerts(clear($("ct-warnings")), ["Sayım silindi. Geri almak için “Silinen kayıtları listele”yi kullanın."], "alert-ok");
+  }
+
+  // ---------- Silinen sayımlar (geri alma) ----------
+  async function loadDeletedCounts() {
+    const warn = clear($("cd-warnings")), list = clear($("cd-list"));
+    let r;
+    try { r = await api("/stockcount/deleted"); } catch (e) { alerts(warn, [e.message], "alert-error"); return; }
+    if (r.error_code) { alerts(warn, r.errors, "alert-error"); return; }
+    const items = r.items || [];
+    $("cd-count").textContent = items.length ? items.length + " silinmiş sayım" : "";
+    if (!items.length) { list.append(el("div", { class: "list-empty", text: "Silinmiş sayım yok." })); return; }
+    list.append(el("div", { class: "ct-sessions" }, items.map((d) => {
+      const s = d.session;
+      return el("div", { class: "ct-sess closed" },
+        el("div", { class: "ct-sess-main" }, el("strong", { text: s.title }),
+          el("small", { class: "muted", text: s.item_count + " ürün · toplam " + ctQ(s.total_counted) + " adet · oluşturulma " + ctWhen(s.created_at) + " · silinme " + ctWhen(d.deleted_at) + " · " + ctWho(d.deleted_by) })),
+        el("div", { class: "ct-sess-end" }, badge(s.depo, "badge-info"), badge(...(CT_STATUS[s.status] || [s.status, ""])),
+          el("button", { class: "btn btn-primary btn-sm", type: "button", text: "Geri al", onclick: () => restoreCount(s.id) })));
+    })));
+  }
+
+  async function restoreCount(id) {
+    let r;
+    try { r = await api("/stockcount/" + encodeURIComponent(id) + "/restore", { method: "POST", body: {} }); }
+    catch (e) { alerts(clear($("cd-warnings")), [e.message], "alert-error"); return; }
+    if (r.error_code) { alerts(clear($("cd-warnings")), r.errors, "alert-error"); return; }
+    await loadDeletedCounts();
+    alerts(clear($("cd-warnings")), ["Sayım geri alındı; sayım listesinde görünür."], "alert-ok");
   }
 
   async function openCount(id) {
@@ -4484,7 +4531,7 @@
   initPrice();
 
   // ---------- görünüm: sihirbaz / Faturalar / Cari ekle / Stok ekle ----------
-  const VIEWS = { "#fiyat": "price-view", "#tahsilat": "collection-view", "#banka": "bank-view","#faturalar": "invoices-view", "#gelen-faturalar": "incoming-view", "#periyodik": "recurring-view", "#ayarlar": "settings-view", "#rapor": "report-view", "#cari-ekle": "customer-card-view", "#cari-listesi": "customer-list-view", "#stok-listesi": "stock-list-view", "#stok-ekle": "stock-card-view", "#sayim": "count-view" };
+  const VIEWS = { "#fiyat": "price-view", "#tahsilat": "collection-view", "#banka": "bank-view","#faturalar": "invoices-view", "#gelen-faturalar": "incoming-view", "#periyodik": "recurring-view", "#ayarlar": "settings-view", "#rapor": "report-view", "#cari-ekle": "customer-card-view", "#cari-listesi": "customer-list-view", "#stok-listesi": "stock-list-view", "#stok-ekle": "stock-card-view", "#sayim": "count-view", "#sayim-silinenler": "count-deleted-view" };
   function route() {
     const view = VIEWS[location.hash] || "wizard-view";
     for (const id of ["wizard-view", ...Object.values(VIEWS)]) $(id).hidden = id !== view;
@@ -4492,7 +4539,8 @@
     $("nav-incoming").classList.toggle("active", view === "incoming-view");
     $("nav-report").classList.toggle("active", view === "report-view");
     $("nav-recurring").classList.toggle("active", view === "recurring-view");
-    $("nav-count").classList.toggle("active", view === "count-view");
+    $("nav-count").classList.toggle("active", view === "count-view" || view === "count-deleted-view");
+    if (view === "count-deleted-view") loadDeletedCounts();
     $("nav-collection").classList.toggle("active", view === "collection-view");
     $("nav-bank").classList.toggle("active", view === "bank-view");
     $("nav-customer-list").classList.toggle("active", view === "customer-list-view");

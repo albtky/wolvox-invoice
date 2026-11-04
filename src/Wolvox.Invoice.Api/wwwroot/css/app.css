@@ -462,7 +462,8 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
 #bank-view > .card, #collection-view > .card, #customer-list-view > .card, #stock-list-view > .card { margin-bottom: 1.1rem; }
 #bank-view #bk-warnings:not(:empty), #collection-view #co-warnings:not(:empty), #customer-list-view #cl-msg:not(:empty), #stock-list-view #sl-msg:not(:empty) { margin-bottom: 1.1rem; }
 /* Sayım sayfası: üst düzey kartlar arası boşluk */
-#count-view > .card { margin-bottom: 1.1rem; }
+#count-view > .card, #count-deleted-view > .card { margin-bottom: 1.1rem; }
+#ct-list-card .form-actions { margin-top: .9rem; }
 /* Sayım → Stok ara: depo kutucukları */
 #sk-card input[type=search] { width: 100%; }
 #sk-detail { margin-top: 1rem; }

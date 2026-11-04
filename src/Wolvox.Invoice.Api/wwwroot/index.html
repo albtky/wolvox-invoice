@@ -1026,6 +1026,25 @@
     </section>
    </div>
 
+   <!-- Silinen sayımlar: listeden silinen sayımlar (geri alınabilir; WOLVOX'a dokunulmaz) -->
+   <div id="count-deleted-view" hidden>
+    <div class="page-head">
+      <div>
+        <h1>Silinen sayımlar</h1>
+        <p>Sayım listesinden silinen kayıtlar. "Geri al" ile sayım listesine döner. Silme WOLVOX'taki stok hareketlerine dokunmaz.</p>
+      </div>
+      <a class="btn btn-ghost" href="#sayim"><svg class="i"><use href="#i-arrow-down"/></svg><span>Sayımlara dön</span></a>
+    </div>
+    <div id="cd-warnings"></div>
+    <section class="card">
+      <div class="card-head">
+        <span class="icon-tile" aria-hidden="true"><svg class="i"><use href="#i-list"/></svg></span>
+        <div><h2>Silinenler</h2><p id="cd-count"></p></div>
+      </div>
+      <div id="cd-list"></div>
+    </section>
+   </div>
+
    <!-- Stok sayımı: depo seç, barkod okut (kamera / okuyucu / terminal), adet gir, önizle. WOLVOX'a YAZMAZ (stok güncelleme ayrı, onaylı aşama). -->
    <div id="count-view" hidden>
     <div class="page-head">
@@ -1072,6 +1091,7 @@
         <div><h2>Sayımlar</h2><p>Açık bir sayıma devam edin ya da yenisini başlatın.</p></div>
       </div>
       <div id="ct-list"></div>
+      <div class="form-actions"><a id="ct-deleted-link" class="btn btn-ghost btn-sm" href="#sayim-silinenler"><svg class="i"><use href="#i-list"/></svg><span>Silinen kayıtları listele</span></a></div>
     </section>
 
     <div id="ct-session" hidden>

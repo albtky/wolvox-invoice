@@ -267,6 +267,31 @@ public sealed class StockCountService(SubmissionStore store, WolvoxReadOnlyDb db
         return Get(id);
     }
 
+    /// <summary>
+    /// Sayımı listeden siler (yumuşak silme; kullanıcı isteği 2026-11-05). WOLVOX'a dokunmaz: işlenmiş sayımın WOLVOX'taki stok hareketi silinmez,
+    /// yalnızca bu listeden kalkar. Yazımı süren oturum silinemez. Silinen sayım "Silinen kayıtlar"dan geri alınabilir.
+    /// </summary>
+    public object Delete(string id, string user, string? ip)
+    {
+        var s = store.GetStockCountSession(id);
+        if (s is null) return Fail("NOT_FOUND", "Sayım oturumu bulunamadı.");
+        if (s.Status == StockCountStatus.Posting) return Fail("SESSION_POSTING", "Bu sayımın WOLVOX'a yazımı sürüyor ya da yarıda kalmış; silinemez. WOLVOX'ta kontrol edin.");
+        if (!store.SoftDeleteStockCountSession(id, user)) return Fail("NOT_FOUND", "Sayım oturumu silinemedi.");
+        users.Audit(user, "stockcount_delete", "OK", id, ip, s.Status);
+        return new { Deleted = true, WasPosted = s.Status == StockCountStatus.Posted };
+    }
+
+    /// <summary>Silinen sayımlar (geri almak için).</summary>
+    public object ListDeleted() => new { Items = store.ListDeletedStockCountSessions().Select(d => new { d.Session, d.DeletedAt, d.DeletedBy }).ToList() };
+
+    /// <summary>Silinen sayımı sayım listesine geri alır.</summary>
+    public object Restore(string id, string user, string? ip)
+    {
+        if (!store.RestoreStockCountSession(id)) return Fail("NOT_FOUND", "Silinmiş sayım bulunamadı.");
+        users.Audit(user, "stockcount_restore", "OK", id, ip, null);
+        return new { Restored = true };
+    }
+
     public object Cancel(string id, string user, string? ip)
     {
         if (!store.CancelStockCountSession(id)) return Fail("NOT_FOUND", "Açık oturum bulunamadı.");
