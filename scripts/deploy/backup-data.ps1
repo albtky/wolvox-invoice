@@ -5,7 +5,7 @@
   ve yeniden uretilemez; data\web.db "kim kesti" denetim kaydi. SQLite WAL modunda calisiyor: servis acikken duz kopya
   tutarsiz olabilir -> servis kisa sure durdurulur, dosyalar kopyalanir, servis baslatilip /api/health denetlenir.
 
-  Yedeklenen: data\submissions.db*, data\web.db*, data\keys\, config\ (firma, XSLT, KAMU IBAN)
+  Yedeklenen: data\submissions*.db* (her sirket: 001 submissions.db, 007 submissions-007.db), data\web.db*, data\keys\, config\ (firma, XSLT, KAMU IBAN)
   Yedeklenmeyen: .env (gizli degerler; asil kopyalari parola yoneticisinde - docs\git-disi-dosyalar.md)
   Hedef: <BackupDir>\<yyyyMMdd-HHmm>\ ; KeepDays gunden eski yedek klasorleri silinir (yalnizca bu adla olusturulanlar).
   Istege bagli -CopyTo: ikinci bir yere (baska disk / ag paylasimi) de kopyalanir; ayni diskteki yedek disk arizasina karsi korumaz.
@@ -91,18 +91,20 @@ if (-not $NoServiceStop) {
 }
 try {
     New-Item -ItemType Directory -Force (Join-Path $target 'data') | Out-Null
-    $files = Get-ChildItem -LiteralPath $data -File | Where-Object { $_.Name -like 'submissions.db*' -or $_.Name -like 'web.db*' }
+    # Her sirketin islem kaydi: submissions.db (001) ve submissions-<kod>.db (007 vb.); WAL/SHM yan dosyalari dahil
+    $files = Get-ChildItem -LiteralPath $data -File | Where-Object { $_.Name -like 'submissions*.db*' -or $_.Name -like 'web.db*' }
     foreach ($f in $files) { Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $target 'data') }
     if (Test-Path (Join-Path $data 'keys')) { Copy-Item -LiteralPath (Join-Path $data 'keys') -Destination (Join-Path $target 'data') -Recurse }
     if (Test-Path (Join-Path $InstallDir 'config')) { Copy-Item -LiteralPath (Join-Path $InstallDir 'config') -Destination $target -Recurse }
     # Dogrulama: ana dosyalar var ve boyutlari ayni
-    foreach ($name in 'submissions.db', 'web.db') {
+    $mainDbs = @(Get-ChildItem -LiteralPath $data -File | Where-Object { $_.Name -like 'submissions*.db' -or $_.Name -eq 'web.db' } | ForEach-Object { $_.Name })
+    foreach ($name in $mainDbs) {
         $src = Join-Path $data $name; $dst = Join-Path $target "data\$name"
         if (Test-Path -LiteralPath $src) {
             if (-not (Test-Path -LiteralPath $dst) -or (Get-Item -LiteralPath $src).Length -ne (Get-Item -LiteralPath $dst).Length) { throw "$name kopyasi dogrulanamadi" }
         }
     }
-    Log "Kopyalandi: $($files.Count) veri dosyasi (submissions.db $([math]::Round((Get-Item -LiteralPath (Join-Path $data 'submissions.db')).Length / 1KB)) KB)"
+    Log "Kopyalandi: $($files.Count) veri dosyasi ($($mainDbs -join ', '))"
 } catch {
     $failed = $true
     Log "HATA kopyalama: $($_.Exception.Message)"
