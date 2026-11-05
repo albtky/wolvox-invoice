@@ -5,8 +5,15 @@
   ve yeniden uretilemez; data\web.db "kim kesti" denetim kaydi. SQLite WAL modunda calisiyor: servis acikken duz kopya
   tutarsiz olabilir -> servis kisa sure durdurulur, dosyalar kopyalanir, servis baslatilip /api/health denetlenir.
 
-  Yedeklenen: data\submissions*.db* (her sirket: 001 submissions.db, 007 submissions-007.db), data\web.db*, data\keys\, config\ (firma, XSLT, KAMU IBAN)
-  Yedeklenmeyen: .env (gizli degerler; asil kopyalari parola yoneticisinde - docs\git-disi-dosyalar.md)
+  Yedeklenen (TUM SIRKETLER, TUM MODULLER):
+    data\ klasorunun TAMAMI: her sirketin islem kaydi (001 submissions.db, 007 submissions-007.db, ... + WAL/SHM; icinde fatura kayitlari,
+         siparis/teklif, banka hareketleri, tahsilat, sayim, periyodik planlar, kart eslemeleri), web.db (kullanicilar + denetim), keys\ ve ileride eklenen her dosya
+    config\ (varsayilan sirket: firma bilgisi, XSLT, KAMU IBAN, yazma profilleri: fatura/tahsilat/sayim/banka sifir profilleri)
+    companies\<kod>\config\ (diger sirketler: satici bilgisi, XSLT, yazma profilleri); companies\*\docs (ham musteri verisi) haric
+    .env'de SUBMISSION_DB_PATH / WEB_USERS_DB ile data\ DISINA yonlendirilmis veritabani dosyalari (extra\ altina)
+    Her yedekte yedek-ozeti.txt: sirketler, dosya listesi ve boyutlari.
+  Yedeklenmeyen: .env (gizli degerler; asil kopyalari parola yoneticisinde - docs\git-disi-dosyalar.md). Istenirse -IncludeEnv ile .env de
+                 yedege eklenir (yedek klasoru yalnizca SYSTEM ve Yoneticilere aciktir; yine de gizli deger icerir, yedegi korunakli tutun).
   Hedef: <BackupDir>\<yyyyMMdd-HHmm>\ ; KeepDays gunden eski yedek klasorleri silinir (yalnizca bu adla olusturulanlar).
   Istege bagli -CopyTo: ikinci bir yere (baska disk / ag paylasimi) de kopyalanir; ayni diskteki yedek disk arizasina karsi korumaz.
   Gunluk: <BackupDir>\yedek.log
@@ -24,6 +31,7 @@ param(
     [int]$KeepDays = 30,
     [string]$CopyTo = '',
     [switch]$Install,
+    [switch]$IncludeEnv,     # .env'yi de yedege ekle (varsayilan kapali: gizli degerler)
     [string]$At = '03:00',
     [string]$TaskName = 'WolvoxInvoiceApi Gunluk Yedek',
     [switch]$NoServiceStop   # yalnizca deneme: servis durdurulmaz (yedek tutarsiz olabilir)
@@ -38,6 +46,7 @@ if ($Install) {
     $script = $MyInvocation.MyCommand.Path
     $arg = "-NoProfile -ExecutionPolicy Bypass -File `"$script`" -InstallDir `"$InstallDir`" -ServiceName `"$ServiceName`" -BackupDir `"$BackupDir`" -KeepDays $KeepDays"
     if ($CopyTo) { $arg += " -CopyTo `"$CopyTo`"" }
+    if ($IncludeEnv) { $arg += " -IncludeEnv" }
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arg
     $trigger = New-ScheduledTaskTrigger -Daily -At $At
     $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 30)
@@ -90,21 +99,65 @@ if (-not $NoServiceStop) {
     if (-not $stopped) { Log "HATA servis durdurulamadi; yedek alinmadi (servis calismaya devam ediyor)"; exit 1 }
 }
 try {
-    New-Item -ItemType Directory -Force (Join-Path $target 'data') | Out-Null
-    # Her sirketin islem kaydi: submissions.db (001) ve submissions-<kod>.db (007 vb.); WAL/SHM yan dosyalari dahil
-    $files = Get-ChildItem -LiteralPath $data -File | Where-Object { $_.Name -like 'submissions*.db*' -or $_.Name -like 'web.db*' }
-    foreach ($f in $files) { Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $target 'data') }
-    if (Test-Path (Join-Path $data 'keys')) { Copy-Item -LiteralPath (Join-Path $data 'keys') -Destination (Join-Path $target 'data') -Recurse }
-    if (Test-Path (Join-Path $InstallDir 'config')) { Copy-Item -LiteralPath (Join-Path $InstallDir 'config') -Destination $target -Recurse }
-    # Dogrulama: ana dosyalar var ve boyutlari ayni
-    $mainDbs = @(Get-ChildItem -LiteralPath $data -File | Where-Object { $_.Name -like 'submissions*.db' -or $_.Name -eq 'web.db' } | ForEach-Object { $_.Name })
-    foreach ($name in $mainDbs) {
-        $src = Join-Path $data $name; $dst = Join-Path $target "data\$name"
-        if (Test-Path -LiteralPath $src) {
-            if (-not (Test-Path -LiteralPath $dst) -or (Get-Item -LiteralPath $src).Length -ne (Get-Item -LiteralPath $dst).Length) { throw "$name kopyasi dogrulanamadi" }
+    $targetData = Join-Path $target 'data'
+    New-Item -ItemType Directory -Force $targetData | Out-Null
+
+    # 1) data\ klasorunun tamami: tum sirketlerin islem kayitlari (submissions*.db + WAL/SHM), web.db, keys\ ve sonradan eklenen her dosya
+    if (Test-Path -LiteralPath $data) { Copy-Item -Path (Join-Path $data '*') -Destination $targetData -Recurse -Force }
+
+    # 2) config\ (varsayilan sirket) ve companies\ (diger sirketlerin config\ klasoru; docs\ = ham musteri verisi haric)
+    if (Test-Path (Join-Path $InstallDir 'config')) { Copy-Item -LiteralPath (Join-Path $InstallDir 'config') -Destination $target -Recurse -Force }
+    $companiesDir = Join-Path $InstallDir 'companies'
+    if (Test-Path -LiteralPath $companiesDir) {
+        & robocopy $companiesDir (Join-Path $target 'companies') /E /XD docs /NFL /NDL /NJH /NJS /NP | Out-Null
+        if ($LASTEXITCODE -ge 8) { throw "companies\ kopyalanamadi (robocopy $LASTEXITCODE)" }
+    }
+
+    # 3) .env ile data\ disina yonlendirilmis veritabanlari (SUBMISSION_DB_PATH, COMPANY_<kod>_SUBMISSION_DB_PATH, WEB_USERS_DB); degerler yol, gizli degil
+    $extra = @()
+    $envFile = Join-Path $InstallDir '.env'
+    $companies = '001'
+    if (Test-Path -LiteralPath $envFile) {
+        foreach ($l in (Get-Content -LiteralPath $envFile -Encoding UTF8)) {
+            if ($l -cmatch '^COMPANIES=(.*)$') { $companies = $Matches[1].Trim() }
+            if ($l -cmatch '^(COMPANY_[A-Za-z0-9]+_)?(SUBMISSION_DB_PATH|WEB_USERS_DB)=(.+)$') {
+                $pth = $Matches[3].Trim().Trim('"')
+                if (-not [IO.Path]::IsPathRooted($pth)) { $pth = Join-Path $InstallDir $pth }
+                $pth = [IO.Path]::GetFullPath($pth)
+                if ($pth.StartsWith([IO.Path]::GetFullPath($data), [StringComparison]::OrdinalIgnoreCase)) { continue }   # data\ icinde: zaten yedekte
+                foreach ($suffix in '', '-wal', '-shm') {
+                    if (Test-Path -LiteralPath ($pth + $suffix)) { $extra += ($pth + $suffix) }
+                }
+            }
         }
     }
-    Log "Kopyalandi: $($files.Count) veri dosyasi ($($mainDbs -join ', '))"
+    if ($extra.Count -gt 0) {
+        $targetExtra = Join-Path $target 'extra'
+        New-Item -ItemType Directory -Force $targetExtra | Out-Null
+        foreach ($f in ($extra | Select-Object -Unique)) { Copy-Item -LiteralPath $f -Destination $targetExtra -Force }
+    }
+
+    # 4) istege bagli: .env
+    if ($IncludeEnv -and (Test-Path -LiteralPath $envFile)) { Copy-Item -LiteralPath $envFile -Destination (Join-Path $target '.env') -Force }
+
+    # Dogrulama: data\ altindaki her dosya yedekte var; ana veritabani dosyalari (*.db) ve anahtarlar ayni boyutta
+    $srcFiles = @(); if (Test-Path -LiteralPath $data) { $srcFiles = @(Get-ChildItem -LiteralPath $data -Recurse -File) }
+    foreach ($f in $srcFiles) {
+        $rel = $f.FullName.Substring($data.Length).TrimStart('\')
+        $dst = Join-Path $targetData $rel
+        if (-not (Test-Path -LiteralPath $dst)) { throw "$rel yedekte yok" }
+        if (($f.Extension -eq '.db' -or $rel -like 'keys\*') -and (Get-Item -LiteralPath $dst).Length -ne $f.Length) { throw "$rel kopyasi dogrulanamadi" }
+    }
+
+    # Ozet: hangi sirketler / dosyalar
+    $summary = New-Object System.Collections.Generic.List[string]
+    $summary.Add("Yedek: $stamp"); $summary.Add("Sirketler (.env COMPANIES): $companies"); $summary.Add("")
+    foreach ($f in (Get-ChildItem -LiteralPath $target -Recurse -File | Sort-Object FullName)) {
+        $summary.Add(("{0,10:N0} KB  {1}" -f ([math]::Ceiling($f.Length / 1KB)), $f.FullName.Substring($target.Length).TrimStart('\')))
+    }
+    Set-Content -LiteralPath (Join-Path $target 'yedek-ozeti.txt') -Value $summary -Encoding UTF8
+    $dbList = @(Get-ChildItem -LiteralPath $targetData -File | Where-Object { $_.Name -like '*.db' } | ForEach-Object { $_.Name })
+    Log "Kopyalandi: $($srcFiles.Count) veri dosyasi; veritabanlari: $($dbList -join ', '); sirketler: $companies$(if ($extra.Count) { "; data disi: $($extra.Count) dosya" })"
 } catch {
     $failed = $true
     Log "HATA kopyalama: $($_.Exception.Message)"
