@@ -39,6 +39,9 @@ public sealed class WebInvoiceDraft
     /// <summary>Periyodik plandan hazırlanan fatura: plan kimliği ve kesilen dönem tarihi. Fatura kesilince dönem kapanır, plan ilerler.</summary>
     public string? RecurringPlanId { get; set; }
     public DateOnly? RecurringDue { get; set; }
+
+    /// <summary>Sipariş / tekliften hazırlanan fatura: belge kimliği (32 hex). Fatura WOLVOX'a yazılınca belge "Faturalandı" olur; aynı belge iki kez faturalanamaz.</summary>
+    public string? SourceDocumentId { get; set; }
 }
 
 /// <summary>
@@ -161,7 +164,7 @@ public static class WebInvoiceMapper
 public sealed class WebInvoiceService(
     InvoiceApiService api, WolvoxDirectory directory, WebUserStore users, AiInvoiceParser ai, AiOptions aiOptions,
     IntegrationOptions options, WolvoxReadOnlyDb db, IReadOnlyDictionary<string, string> env, ILogger<WebInvoiceService> log,
-    TcmbRates tcmb, IsbankRates isbank, RecurringService recurring)
+    TcmbRates tcmb, IsbankRates isbank, RecurringService recurring, DocumentService documents)
 {
     /// <summary>EDM'den okunan fatura PDF'i ya da hata (kod + kullanıcıya gösterilecek metin).</summary>
     public sealed record PdfResult(byte[]? Content, string FileName, string? ErrorCode = null, string? Error = null, int Status = 200);
@@ -524,6 +527,7 @@ public sealed class WebInvoiceService(
             };
             // Fatura kesilmiş ama plan o sırada ilerletilememişse (ör. depo hatası) yeniden denemede dönem kapatılır; kapalıysa değişmez
             if (d.RecurringPlanId is { } rp && d.RecurringDue is { } rd) recurring.RecordInvoiced(rp, rd, externalId, existing.WolvoxInvoiceNo, user);
+            if (d.SourceDocumentId is { } sdoc) documents.RecordInvoiced(sdoc, externalId, existing.WolvoxInvoiceNo, user);
             return replay;
         }
         // Periyodik plandan geliyorsa: dönem hâlâ sıradaki dönem mi (aynı dönem iki kez faturalanmasın) — WOLVOX'a yazmadan önce
@@ -534,6 +538,9 @@ public sealed class WebInvoiceService(
             if (recurring.CheckForInvoice(d.RecurringPlanId, d.RecurringDue.Value) is { } planError)
                 return new InvoiceResponse { ExternalId = externalId, ErrorCode = "RECURRING_STALE", Errors = { planError } };
         }
+        // Sipariş / tekliften geliyorsa: belge hâlâ faturalanabilir mi (aynı belge iki kez faturalanmasın) — WOLVOX'a yazmadan önce
+        if (d.SourceDocumentId is { } srcDoc && documents.CheckForInvoice(srcDoc) is { } docError)
+            return new InvoiceResponse { ExternalId = externalId, ErrorCode = "DOCUMENT_STALE", Errors = { docError } };
         var sub = existing is null ? await api.SubmitAsync(request!, ct) : await api.ReviseAsync(request!, ct);
         if (sub.ErrorCode is not null)
         {
@@ -550,6 +557,9 @@ public sealed class WebInvoiceService(
         if (d.RecurringPlanId is { } planId && d.RecurringDue is { } due && !approved.DryRun && rec?.WolvoxInvoiceId is not null
             && !recurring.RecordInvoiced(planId, due, externalId, rec.WolvoxInvoiceNo, user))
             approved.Warnings.Add("Fatura kesildi ama periyodik plan ilerletilemedi: Periyodik sayfasında planı kontrol edin (dönemi 'Atla' ile kapatın; yeniden fatura kesmeyin).");
+        if (d.SourceDocumentId is { } docId && !approved.DryRun && rec?.WolvoxInvoiceId is not null
+            && !documents.RecordInvoiced(docId, externalId, rec.WolvoxInvoiceNo, user))
+            approved.Warnings.Add("Fatura kesildi ama sipariş / teklif 'Faturalandı' olarak işaretlenemedi: Sipariş / Teklif sayfasında belgeyi kontrol edin (yeniden fatura kesmeyin).");
         return approved;
     }
 

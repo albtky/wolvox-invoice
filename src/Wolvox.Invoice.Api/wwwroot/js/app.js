@@ -30,6 +30,7 @@
     sendToEdm: true,        // e-belge EDM'ye taslak yüklensin (kapalı: yalnızca WOLVOX, WOLVOX'tan gönderilir)
     lastInvoice: null,      // kesilen ve EDM'ye yüklenen fatura {externalId, name}: PDF önizle/indir
     recurring: null,        // periyodik plandan hazırlanan fatura {id, due, title}: kesilince plan ilerler
+    sourceDoc: null,        // sipariş / tekliften hazırlanan fatura {id, no, type}: kesilince belge "Faturalandı" olur
   };
 
   // ---------- para birimi ----------
@@ -407,7 +408,7 @@
       v: 1, at: Date.now(), clientId: state.clientId, step: state.step, customer: state.customer,
       lines: state.lines.map((l) => ({ stock: l.stock, description: l.description, quantity: l.quantity, price: l.price, includesVat: l.includesVat, vatRate: l.vatRate })),
       date: state.date, note: state.note, closed: state.closed, priceCurrency: state.priceCurrency, docCurrency: state.docCurrency,
-      rate: state.rate, sendToEdm: state.sendToEdm, recurring: state.recurring,
+      rate: state.rate, sendToEdm: state.sendToEdm, recurring: state.recurring, sourceDoc: state.sourceDoc,
     };
   }
 
@@ -439,6 +440,7 @@
     state.rate = d.rate > 0 ? d.rate : null;
     state.sendToEdm = d.sendToEdm !== false;
     state.recurring = d.recurring && d.recurring.id ? d.recurring : null;
+    state.sourceDoc = d.sourceDoc && d.sourceDoc.id ? d.sourceDoc : null;
     state.preview = null; state.submitted = false;
     state.step = d.step >= 1 && d.step <= 4 ? d.step : 1;
     if (!state.customer) state.step = 1;
@@ -751,6 +753,7 @@
       // Periyodik plandan geldiyse kesimde plan/dönem gider: sunucu dönemi denetler ve fatura kesilince planı ilerletir
       recurring_plan_id: withSubmit && state.recurring ? state.recurring.id : null,
       recurring_due: withSubmit && state.recurring ? state.recurring.due : null,
+      source_document_id: withSubmit && state.sourceDoc ? state.sourceDoc.id : null,   // sipariş / tekliften geldiyse: kesilince belge "Faturalandı" olur
     };
   }
 
@@ -862,6 +865,7 @@
       state.submitted = true;
       const fromPlan = state.recurring;
       if (fromPlan) { state.recurring = null; refreshRecurringBadge(); }   // sunucu dönemi kapattı, plan ilerledi
+      if (state.sourceDoc) { state.sourceDoc = null; renderRecurringBanner(); }   // sunucu belgeyi "Faturalandı" yaptı
       const w = r.wolvox || {}, e = r.e_invoice || {};
       state.lastInvoice = e.uuid ? { externalId: r.external_id, name: e.invoice_no || w.invoice_no } : null;
       box.append(el("div", { class: "result-card" },
@@ -886,7 +890,7 @@
   function reset() {
     Object.assign(state, { step: 1, clientId: newClientId(), customer: null, customerCandidates: [], lines: [], note: "", closed: false, preview: null, submitted: false, date: state.me.today,
       priceCurrency: "TRY", docCurrency: null, rate: null, rateInfo: null,   // yeni faturada TCMB kuru yeniden okunur
-      sendToEdm: true, lastInvoice: null, recurring: null });
+      sendToEdm: true, lastInvoice: null, recurring: null, sourceDoc: null });
     $("inv-date").value = state.date; $("inv-note").value = ""; $("inv-closed").checked = false; $("ai-message").value = "";
     $("customer-q").value = ""; $("stock-q").value = "";
     clear($("preview")); clear($("result")); clear($("ai-warnings")); clear($("stock-results")); $("ai-status").textContent = ""; $("step-error").textContent = "";
@@ -2263,6 +2267,10 @@
   }
 
   function renderRecurringBanner() {
+    const sd = $("source-doc-active");
+    sd.hidden = !state.sourceDoc;
+    if (state.sourceDoc)
+      $("source-doc-active-text").textContent = (state.sourceDoc.type === "order" ? "Sipariş " : "Teklif ") + state.sourceDoc.no + " faturalanıyor. Fatura kesilince belge “Faturalandı” olur.";
     const a = $("recurring-active");
     a.hidden = !state.recurring;
     if (state.recurring)
@@ -3764,6 +3772,350 @@
   }
   initStockFind();
 
+  // ---------- Teklifler / Siparişler ----------
+  // Cari + stok kartlarıyla belge hazırlanır; belgeler Kolay Fatura'nın deposunda durur (WOLVOX'a yazılmaz). Teklif → siparişe çevrilebilir; her ikisi
+  // "Faturaya aktar" ile fatura sihirbazını doldurur: fatura mevcut onaylı akıştan kesilir ve kesilince belge "Faturalandı" olur (sunucu iki kez faturalamayı engeller).
+  const DC_STATUS = {
+    quote: { DRAFT: ["Taslak", ""], SENT: ["Gönderildi", "badge-info"], ACCEPTED: ["Onaylandı", "badge-ok"], REJECTED: ["Reddedildi", "badge-warn"], ORDERED: ["Siparişe çevrildi", "badge-info"], INVOICED: ["Faturalandı", "badge-ok"] },
+    order: { OPEN: ["Açık", "badge-ok"], CANCELLED: ["İptal", ""], INVOICED: ["Faturalandı", "badge-info"] },
+  };
+  const DC_SETTABLE = { quote: ["DRAFT", "SENT", "ACCEPTED", "REJECTED"], order: ["OPEN", "CANCELLED"] };
+  const DC_EDITABLE = { quote: ["DRAFT", "SENT", "ACCEPTED"], order: ["OPEN"] };
+  const dc = { type: "quote", status: "", q: "", seq: 0, id: null, doc: null, customer: null, lines: [], dirty: false, busy: false, pendingOpen: null, items: [] };
+  const dcLabel = (t = dc.type) => (t === "order" ? "Sipariş" : "Teklif");
+  const dcEditable = () => !dc.doc || DC_EDITABLE[dc.type].includes(dc.doc.status);
+  const dcMsg = (list, cls) => alerts(clear($("dc-msg")), list, cls);
+  const deMsg = (list, cls) => alerts(clear($("de-msg")), list, cls);
+
+  function dcTotals(lines) {
+    let excl = 0, gross = 0;
+    for (const l of lines) {
+      const q = Number(l.quantity), p = Number(l.price);
+      if (!(q > 0) || !(p >= 0) || Number.isNaN(p)) continue;
+      let n, g;
+      if (l.includesVat) { g = round(q * p, 2); n = round(g / (1 + l.vat_rate / 100), 2); }
+      else { n = round(q * p, 2); g = n + round(n * l.vat_rate / 100, 2); }
+      excl += n; gross += g;
+    }
+    return { excl, vat: gross - excl, gross };
+  }
+
+  function dcSetType(type) {
+    dc.type = type === "order" ? "order" : "quote";
+    const quote = dc.type === "quote";
+    $("dc-title").textContent = quote ? "Teklifler" : "Siparişler";
+    $("dc-desc").textContent = quote ? "Cari ve stok kartlarıyla teklif hazırlayın, durumunu izleyin, siparişe çevirin ya da faturaya aktarın."
+      : "Cari ve stok kartlarıyla sipariş girin, durumunu izleyin ve faturaya aktarın.";
+    $("dc-new-text").textContent = quote ? "Yeni teklif" : "Yeni sipariş";
+    $("de-valid-wrap").hidden = !quote;
+    const seg = clear($("dc-status"));
+    for (const [v, t] of [["", "Tümü"], ...Object.entries(DC_STATUS[dc.type]).map(([k, x]) => [k, x[0]])])
+      seg.append(el("button", { type: "button", "data-v": v, class: v === dc.status ? "active" : "", text: t }));
+    if (!seg.querySelector(".active")) { dc.status = ""; seg.firstChild.classList.add("active"); }
+  }
+
+  async function dcLoadList() {
+    const seq = ++dc.seq, list = clear($("dc-list"));
+    list.append(el("div", { class: "row muted" }, el("span", { class: "spinner" }), "Okunuyor…"));
+    let r;
+    try { r = await api("/documents?type=" + dc.type + "&status=" + encodeURIComponent(dc.status) + "&q=" + encodeURIComponent(dc.q)); }
+    catch (e) { if (seq === dc.seq) { clear(list); dcMsg([e.message], "alert-error"); } return; }
+    if (seq !== dc.seq) return;
+    clear(list);
+    if (r.error_code) { dcMsg(r.errors, "alert-error"); return; }
+    dc.items = r.items || [];
+    if (!dc.items.length) { list.append(el("div", { class: "list-empty", text: dc.q || dc.status ? "Eşleşen kayıt yok." : "Henüz " + dcLabel().toLowerCase() + " yok. “Yeni” ile başlayın." })); return; }
+    const today = state.me.today;
+    list.append(el("div", { class: "ct-sessions" }, dc.items.map((d) => {
+      const [stText, stCls] = (DC_STATUS[d.type === "ORDER" ? "order" : "quote"][d.status]) || [d.status, ""];
+      const expired = d.type === "QUOTE" && d.valid_until && d.valid_until < today && ["DRAFT", "SENT"].includes(d.status);
+      return el("div", { class: "ct-sess" + (["INVOICED", "CANCELLED", "REJECTED", "ORDERED"].includes(d.status) ? " closed" : "") },
+        el("div", { class: "ct-sess-main" }, el("strong", { text: d.no + " · " + d.customer_name }),
+          el("small", { class: "muted", text: [shortDate(d.date), d.valid_until ? "geçerlilik " + shortDate(d.valid_until) : null, d.line_count + " kalem", d.invoice_no ? "fatura " + d.invoice_no : null, d.note].filter(Boolean).join(" · ") })),
+        el("div", { class: "ct-sess-end" }, badge(stText, stCls), expired ? badge("Süresi doldu", "badge-warn") : null,
+          el("strong", { class: "num", text: AMT(d.total_gross, d.price_currency) }),
+          el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Aç", onclick: () => deOpen(d.id) })));
+    })));
+  }
+
+  // ----- düzenleyici -----
+  function deShow(editor) {
+    $("dc-list-wrap").hidden = editor; $("dc-edit-wrap").hidden = !editor;
+    window.scrollTo({ top: 0 });
+  }
+
+  function deFill() {
+    const d = dc.doc, ro = !dcEditable(), quote = dc.type === "quote";
+    $("de-title").textContent = d ? d.no : "Yeni " + dcLabel().toLowerCase();
+    $("de-sub").textContent = d ? ((DC_STATUS[dc.type][d.status] || [d.status])[0]) + (d.invoice_no ? " · fatura " + d.invoice_no : "") + (d.from_id ? " · tekliften hazırlandı" : "") : "";
+    $("de-date").value = dc.date; $("de-valid").value = dc.valid || ""; $("de-note").value = dc.note || "";
+    segSet("de-cur", dc.currency);
+    for (const id of ["de-date", "de-valid", "de-note", "de-stock-q", "de-customer-q", "de-save"]) $(id).disabled = ro;
+    for (const b of document.querySelectorAll("#de-cur button")) b.disabled = ro;
+    $("de-save").hidden = ro;
+    $("de-print").hidden = !d;
+    $("de-toorder").hidden = !(d && quote && DC_EDITABLE.quote.includes(d.status));
+    $("de-invoice").hidden = !(d && DC_EDITABLE[dc.type].includes(d.status));
+    const st = $("de-state"), sel = $("de-status-select");
+    st.hidden = !(d && DC_SETTABLE[dc.type].includes(d.status));
+    if (!st.hidden) { sel.replaceChildren(...DC_SETTABLE[dc.type].map((k) => el("option", { value: k, text: DC_STATUS[dc.type][k][0] }))); sel.value = d.status; }
+    deRenderCustomer(); deRenderLines();
+  }
+
+  function deRenderCustomer() {
+    const box = clear($("de-customer")), ro = !dcEditable();
+    $("de-customer-q").hidden = !!dc.customer; clear($("de-customer-results"));
+    if (!dc.customer) return;
+    box.append(badge(dc.customer.name + " · " + dc.customer.code, "badge-info", "user"),
+      ro ? null : el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Değiştir", onclick: () => { dc.customer = null; dc.dirty = true; deRenderCustomer(); $("de-customer-q").focus(); } }));
+  }
+
+  function deRenderLines() {
+    const box = clear($("de-lines")), ro = !dcEditable();
+    if (!dc.lines.length) { box.append(el("div", { class: "list-empty", text: "Henüz ürün eklenmedi." })); deRenderTotals(); return; }
+    const rates = (state.me && state.me.vat_rates) || [0, 1, 10, 20];
+    const cur = dc.currency === "USD" ? "$" : "₺";
+    box.append(...dc.lines.map((l, i) => {
+      const total = el("strong", { class: "num dc-line-total" });
+      const upd = () => { const t = dcTotals([l]); total.textContent = money.format(t.gross) + " " + cur; deRenderTotals(); };
+      const num_ = (val, onv, ph, w) => { const inp = el("input", { class: "dc-num", inputmode: "decimal", value: val === null || val === undefined ? "" : String(val).replace(".", ","), placeholder: ph, disabled: ro });
+        inp.addEventListener("input", () => { onv(parseTr(inp.value)); dc.dirty = true; upd(); }); return inp; };
+      const vat = el("select", { "aria-label": "KDV", disabled: ro }, rates.map((r) => el("option", { value: String(r), text: "%" + r })));
+      vat.value = String(l.vat_rate); vat.addEventListener("change", () => { l.vat_rate = Number(vat.value); dc.dirty = true; upd(); });
+      const incl = el("select", { "aria-label": "Fiyat türü", disabled: ro }, el("option", { value: "0", text: "KDV hariç" }), el("option", { value: "1", text: "KDV dahil" }));
+      incl.value = l.includesVat ? "1" : "0"; incl.addEventListener("change", () => { l.includesVat = incl.value === "1"; dc.dirty = true; upd(); });
+      upd();
+      return el("div", { class: "dc-line" },
+        el("div", { class: "dc-line-main" }, el("strong", { text: l.description || l.name }), el("small", { class: "muted", text: [l.stock_code, l.barcode ? "Barkod " + l.barcode : null, l.unit].filter(Boolean).join(" · ") + (l.hint ? " · " + l.hint : "") })),
+        el("div", { class: "dc-line-fields" },
+          el("label", {}, el("span", { class: "lbl", text: "Adet" }), num_(l.quantity, (v) => { l.quantity = v; }, "1")),
+          el("label", {}, el("span", { class: "lbl", text: "Birim fiyat (" + cur + ")" }), num_(l.price, (v) => { l.price = v; }, "0,00")),
+          el("label", {}, el("span", { class: "lbl", text: "Fiyat" }), incl),
+          el("label", {}, el("span", { class: "lbl", text: "KDV" }), vat),
+          el("div", { class: "dc-line-sum" }, el("span", { class: "lbl", text: "Tutar (KDV dahil)" }), total),
+          ro ? null : el("button", { class: "btn btn-ghost btn-sm", type: "button", title: "Satırı kaldır", onclick: () => { dc.lines.splice(i, 1); dc.dirty = true; deRenderLines(); } }, icon("x"))));
+    }));
+    deRenderTotals();
+  }
+
+  function deRenderTotals() {
+    const t = dcTotals(dc.lines), cur = dc.currency === "USD" ? "USD" : "TRY", box = clear($("de-totals"));
+    if (!dc.lines.length) return;
+    box.append(el("div", {}, el("span", { class: "muted", text: "Ara toplam (KDV hariç)" }), el("strong", { class: "num", text: AMT(t.excl, cur) })),
+      el("div", {}, el("span", { class: "muted", text: "KDV" }), el("strong", { class: "num", text: AMT(t.vat, cur) })),
+      el("div", { class: "dc-grand" }, el("span", { text: "Genel toplam" }), el("strong", { class: "num", text: AMT(t.gross, cur) })),
+      el("small", { class: "muted", text: "Tutarlar bilgi amaçlıdır; fatura kesiminde WOLVOX hesabı geçerlidir." }));
+  }
+
+  function deNew() {
+    dc.id = newClientId(); dc.doc = null; dc.customer = null; dc.lines = []; dc.dirty = false;
+    const d = new Date(state.me.today + "T00:00:00"); d.setDate(d.getDate() + 30);
+    dc.date = state.me.today; dc.valid = dc.type === "quote" ? d.toISOString().slice(0, 10) : ""; dc.currency = "TRY"; dc.note = "";
+    clear($("de-msg")); clear($("de-stock-results")); $("de-stock-q").value = ""; $("de-customer-q").value = "";
+    deFill(); deShow(true);
+  }
+
+  async function deOpen(id) {
+    let r;
+    try { r = await api("/documents/" + encodeURIComponent(id)); } catch (e) { dcMsg([e.message], "alert-error"); return; }
+    if (r.error_code) { dcMsg(r.errors, "alert-error"); return; }
+    const d = r.item;
+    dcSetType(d.type === "ORDER" ? "order" : "quote");
+    dc.id = d.id; dc.doc = d; dc.dirty = false;
+    dc.customer = { code: d.customer_code, name: d.customer_name };
+    dc.date = d.date; dc.valid = d.valid_until || ""; dc.currency = d.price_currency; dc.note = d.note || "";
+    dc.lines = d.lines.map((l) => ({ stock_code: l.stock_code, name: l.description || "", description: l.description || null, barcode: l.barcode, unit: l.unit,
+      quantity: l.quantity, price: l.price, includesVat: l.price_includes_vat, vat_rate: l.vat_rate }));
+    clear($("de-msg")); clear($("de-stock-results")); $("de-stock-q").value = "";
+    deFill(); deShow(true);
+    // Ürün adları stok kartından (açıklama boşsa)
+    for (const l of dc.lines) if (!l.name) { try { const ss = await api("/stocks?q=" + encodeURIComponent(l.stock_code)); const s = Array.isArray(ss) ? ss.find((x) => x.code === l.stock_code) : null; l.name = s ? s.name : l.stock_code; } catch { l.name = l.stock_code; } }
+    deRenderLines();
+  }
+
+  function dePayload() {
+    return {
+      id: dc.id, type: dc.type, customer_code: dc.customer && dc.customer.code, date: $("de-date").value || null, valid_until: dc.type === "quote" ? ($("de-valid").value || null) : null,
+      price_currency: dc.currency, note: $("de-note").value.trim() || null,
+      lines: dc.lines.map((l) => ({ stock_code: l.stock_code, description: l.description, quantity: l.quantity, price: l.price, price_includes_vat: !!l.includesVat, vat_rate: l.vat_rate })),
+    };
+  }
+
+  /** Kaydeder; başarılıysa true. */
+  async function deSave(quiet = false) {
+    if (dc.busy) return false;
+    const problems = [];
+    if (!dc.customer) problems.push("Cari seçilmedi.");
+    if (!dc.lines.length) problems.push("En az bir ürün ekleyin.");
+    dc.lines.forEach((l, i) => {
+      if (!(Number(l.quantity) > 0)) problems.push((i + 1) + ". satır: adet girin.");
+      if (l.price === null || l.price === undefined || Number.isNaN(l.price) || l.price < 0) problems.push((i + 1) + ". satır: birim fiyat girin.");
+    });
+    if (problems.length) { deMsg(problems, "alert-error"); return false; }
+    dc.busy = true; $("de-save").disabled = true;
+    let r;
+    try { r = await api("/documents", { method: "POST", body: dePayload() }); }
+    catch (e) { dc.busy = false; $("de-save").disabled = false; deMsg([e.message], "alert-error"); return false; }
+    dc.busy = false; $("de-save").disabled = false;
+    if (r.error_code) { deMsg(r.errors, "alert-error"); return false; }
+    dc.doc = r.item; dc.dirty = false;
+    deFill();
+    if (!quiet) deMsg([dc.doc.no + " kaydedildi."], "alert-ok");
+    return true;
+  }
+
+  const deCustomerSearch = debounce(async (q) => {
+    const box = clear($("de-customer-results"));
+    if (q.trim().length < 2) return;
+    let list;
+    try { list = await api("/customers?q=" + encodeURIComponent(q)); } catch (e) { box.append(empty(e.message)); return; }
+    if (!Array.isArray(list) || !list.length) { box.append(empty("Eşleşen cari bulunamadı.")); return; }
+    box.append(...[suggestHint(list), ...list.map((c) => el("button", { class: "result", type: "button",
+      onclick: () => { dc.customer = { code: c.code, name: c.name }; dc.dirty = true; $("de-customer-q").value = ""; deRenderCustomer(); $("de-stock-q").focus(); } },
+      el("div", { class: "result-main" }, el("strong", { text: c.name }), el("small", { text: [c.code, c.tax_number || c.tc_number, c.city].filter(Boolean).join(" · ") }))))].filter(Boolean));
+  }, 250);
+
+  async function deAddStock(s) {
+    clear($("de-stock-results")); $("de-stock-q").value = "";
+    const existing = dc.lines.find((l) => l.stock_code === s.code);
+    if (existing) { existing.quantity = (Number(existing.quantity) || 0) + 1; dc.dirty = true; deRenderLines(); return; }
+    const line = { stock_code: s.code, name: s.name, description: null, barcode: s.barcode, unit: s.unit, quantity: 1, price: null, includesVat: false,
+      vat_rate: s.vat_rate !== null && s.vat_rate !== undefined ? Number(s.vat_rate) : 20, hint: null };
+    dc.lines.push(line); dc.dirty = true; deRenderLines();
+    // Satış fiyatı 1 (WOLVOX, KDV hariç) belge para birimindeyse otomatik gelir; değilse elle girilir
+    try {
+      const r = await api("/prices/lookup?code=" + encodeURIComponent(s.code));
+      const it = r && r.item;
+      if (it && it.price_excl !== null && it.price_excl !== undefined) {
+        const want = dc.currency === "USD" ? "USD" : "TRY";
+        if ((it.currency || "TRY") === want) line.price = it.price_excl; else line.hint = "satış fiyatı " + (it.currency === "USD" ? "$" : "₺") + " cinsinden; fiyatı girin";
+      } else line.hint = "satış fiyatı yok; fiyatı girin";
+    } catch { line.hint = "fiyat okunamadı; fiyatı girin"; }
+    deRenderLines();
+  }
+
+  async function deStockSearch(q, enter) {
+    const box = clear($("de-stock-results"));
+    if (q.trim().length < 2 && !enter) return;
+    let list;
+    try { list = await api("/stocks?q=" + encodeURIComponent(q)); } catch (e) { box.append(empty(e.message)); return; }
+    if (!Array.isArray(list) || !list.length) { box.append(empty("Eşleşen stok bulunamadı.")); return; }
+    const exact = list.filter((s) => !s.suggested && (s.barcode === q.trim() || s.code === q.trim()));
+    if (enter && (exact.length === 1 || list.length === 1)) { deAddStock(exact[0] || list[0]); return; }
+    box.append(...[suggestHint(list), ...list.map((s) => el("button", { class: "result", type: "button", onclick: () => deAddStock(s) },
+      el("div", { class: "result-main" }, el("strong", { text: s.name }), el("small", { text: [s.code, s.barcode ? "Barkod " + s.barcode : null, s.unit, s.vat_rate !== null && s.vat_rate !== undefined ? "KDV %" + s.vat_rate : null].filter(Boolean).join(" · ") }))))].filter(Boolean));
+  }
+  const deStockSearchSoon = debounce((q) => deStockSearch(q, false), 250);
+
+  async function deStatus() {
+    if (!dc.doc || dc.busy) return;
+    const target = $("de-status-select").value;
+    if (target === dc.doc.status) return;
+    dc.busy = true;
+    let r;
+    try { r = await api("/documents/" + dc.doc.id + "/status", { method: "POST", body: { status: target } }); } catch (e) { dc.busy = false; deMsg([e.message], "alert-error"); deFill(); return; }
+    dc.busy = false;
+    if (r.error_code) { deMsg(r.errors, "alert-error"); deFill(); return; }
+    dc.doc = r.item; deFill(); deMsg(["Durum güncellendi: " + DC_STATUS[dc.type][dc.doc.status][0] + "."], "alert-ok");
+  }
+
+  async function deToOrder() {
+    if (dc.busy || !dc.doc) return;
+    if (dc.dirty && !(await deSave(true))) return;
+    dc.busy = true;
+    let r;
+    try { r = await api("/documents/" + dc.doc.id + "/to-order", { method: "POST", body: {} }); } catch (e) { dc.busy = false; deMsg([e.message], "alert-error"); return; }
+    dc.busy = false;
+    if (r.error_code) { deMsg(r.errors, "alert-error"); return; }
+    dc.pendingOpen = r.item.id; dc.pendingMsg = r.item.no + " siparişi oluşturuldu (" + r.quote.no + " tekliften).";
+    location.hash = "#siparisler";   // route() siparişi açar
+  }
+
+  /** Belgeyi fatura sihirbazına aktarır (Periyodik "Fatura hazırla" ile aynı yol): kayıtsız değişiklik önce kaydedilir. */
+  async function deInvoice(btn) {
+    if (dc.busy || !dc.doc) return;
+    if (dc.dirty && !(await deSave(true))) return;
+    const d = dc.doc;
+    btn.disabled = true;
+    try {
+      const cs = await api("/customers?q=" + encodeURIComponent(d.customer_code));
+      const customer = Array.isArray(cs) ? cs.find((c) => c.code === d.customer_code) : null;
+      if (!customer) { deMsg(["Cari WOLVOX'ta bulunamadı ya da pasif: " + d.customer_code], "alert-error"); return; }
+      const stocks = {};
+      for (const code of new Set(d.lines.map((l) => l.stock_code))) {
+        const ss = await api("/stocks?q=" + encodeURIComponent(code));
+        const s = Array.isArray(ss) ? ss.find((x) => x.code === code) : null;
+        if (!s) { deMsg(["Stok WOLVOX'ta bulunamadı ya da pasif: " + code + ". Belgeden ürünü değiştirin."], "alert-error"); return; }
+        stocks[code] = s;
+      }
+      reset();   // yeni sihirbaz oturumu (yeni client_id)
+      state.customer = customer; state.docCurrency = null;
+      state.lines = d.lines.map((l) => newLine(stocks[l.stock_code], { quantity: l.quantity, price: l.price, includesVat: l.price_includes_vat, vatRate: l.vat_rate, description: l.description || null }));
+      state.priceCurrency = d.price_currency === "USD" ? "USD" : "TRY";
+      state.note = dcLabel(d.type === "ORDER" ? "order" : "quote") + " " + d.no; $("inv-note").value = state.note;
+      state.sourceDoc = { id: d.id, no: d.no, type: d.type === "ORDER" ? "order" : "quote" };
+      if (tracksUsd() || usesUsd()) await ensureRate();
+      state.preview = null;
+      state.step = stepError(2) ? 2 : 4;
+      renderAll();
+      location.hash = "";
+      if (state.step === 4) loadPreview();
+    } catch (e) {
+      deMsg([e.message], "alert-error");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // ----- yazdır / PDF (tarayıcının yazdırma penceresi; "PDF olarak kaydet" seçilebilir) -----
+  function dePrint() {
+    const d = dc.doc;
+    if (!d) return;
+    const cur = d.price_currency === "USD" ? "USD" : "TRY", t = dcTotals(dc.lines);
+    const company = state.me && state.me.company ? state.me.company.name : "";
+    const box = clear($("dc-print"));
+    box.append(
+      el("div", { class: "pr-head" }, el("div", {}, el("h1", { text: dcLabel(d.type === "ORDER" ? "order" : "quote").toLocaleUpperCase("tr-TR") }), el("p", { text: d.no })), el("div", { class: "pr-company", text: company })),
+      el("div", { class: "pr-meta" },
+        el("div", {}, el("small", { text: "Cari" }), el("strong", { text: d.customer_name }), el("span", { text: d.customer_code })),
+        el("div", {}, el("small", { text: "Tarih" }), el("strong", { text: shortDate(d.date) }), d.valid_until ? el("span", { text: "Geçerlilik: " + shortDate(d.valid_until) }) : null)),
+      el("table", { class: "pr-table" },
+        el("thead", {}, el("tr", {}, ["#", "Ürün", "Adet", "Birim fiyat", "KDV", "Tutar"].map((h) => el("th", { text: h })))),
+        el("tbody", {}, dc.lines.map((l, i) => { const lt = dcTotals([l]);
+          return el("tr", {}, el("td", { text: String(i + 1) }), el("td", {}, el("strong", { text: l.description || l.name }), el("br"), el("small", { text: [l.stock_code, l.barcode].filter(Boolean).join(" · ") })),
+            el("td", { class: "r", text: num.format(l.quantity) + (l.unit ? " " + l.unit : "") }), el("td", { class: "r", text: AMT(l.price, cur) + (l.includesVat ? " (KDV dahil)" : "") }),
+            el("td", { class: "r", text: "%" + l.vat_rate }), el("td", { class: "r", text: AMT(lt.gross, cur) })); }))),
+      el("div", { class: "pr-totals" },
+        el("div", {}, el("span", { text: "Ara toplam (KDV hariç)" }), el("strong", { text: AMT(t.excl, cur) })),
+        el("div", {}, el("span", { text: "KDV" }), el("strong", { text: AMT(t.vat, cur) })),
+        el("div", { class: "pr-grand" }, el("span", { text: "Genel toplam" }), el("strong", { text: AMT(t.gross, cur) }))),
+      d.note ? el("p", { class: "pr-note", text: "Not: " + d.note }) : null);
+    box.hidden = false;
+    document.body.classList.add("printing-doc");
+    const done = () => { document.body.classList.remove("printing-doc"); box.hidden = true; window.removeEventListener("afterprint", done); };
+    window.addEventListener("afterprint", done);
+    window.print();
+  }
+
+  function initDocuments() {
+    $("dc-new").addEventListener("click", deNew);
+    $("de-back").addEventListener("click", () => { if (dc.dirty && dcEditable() && !window.__dcLeave) { deMsg(["Kaydedilmemiş değişiklikler var. Kaydedin ya da “Listeye dön”e tekrar basarak vazgeçin."], "alert-warn"); window.__dcLeave = true; return; } window.__dcLeave = false; dc.dirty = false; deShow(false); dcLoadList(); });
+    $("dc-q").addEventListener("input", debounce((e) => { dc.q = e.target.value.trim(); dcLoadList(); }, 300));
+    $("dc-status").addEventListener("click", (e) => { const b = e.target.closest("button[data-v]"); if (!b) return; dc.status = b.dataset.v; for (const x of $("dc-status").children) x.classList.toggle("active", x === b); dcLoadList(); });
+    $("de-form").addEventListener("submit", (e) => { e.preventDefault(); deSave(); });
+    $("de-customer-q").addEventListener("input", (e) => deCustomerSearch(e.target.value));
+    $("de-stock-q").addEventListener("input", (e) => deStockSearchSoon(e.target.value));
+    $("de-stock-q").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); deStockSearch(e.target.value, true); } });
+    for (const id of ["de-date", "de-valid", "de-note"]) $(id).addEventListener("input", () => { dc.dirty = true; });
+    $("de-cur").addEventListener("click", (e) => { const b = e.target.closest("button[data-v]"); if (!b || !dcEditable()) return; dc.currency = b.dataset.v; segSet("de-cur", dc.currency); dc.dirty = true;
+      if (dc.lines.length) deMsg(["Para birimi değişti: satır fiyatlarını yeni para biriminde kontrol edin."], "alert-warn"); deRenderLines(); });
+    $("de-status-select").addEventListener("change", deStatus);
+    $("de-toorder").addEventListener("click", deToOrder);
+    $("de-invoice").addEventListener("click", (e) => deInvoice(e.currentTarget));
+    $("de-print").addEventListener("click", dePrint);
+  }
+  initDocuments();
+
   // ---------- Cari listesi → Düzenle: WOLVOX cari kartında sınırlı düzenleme ----------
   // GET /cards/customers/{id} (kartın güncel hali) · POST /cards/customers/{id}/update (ünvan/ad-soyad, vergi dairesi, adres, il, ilçe, telefon, e-posta).
   // Yazım sunucuda WOLVOX_ALLOW_CUSTOMER_UPDATE ister (şirket başına; kapalıysa Kaydet pasif). Kod, VKN/TCKN, döviz, e-belge türü ve bakiye değişmez.
@@ -4531,7 +4883,7 @@
   initPrice();
 
   // ---------- görünüm: sihirbaz / Faturalar / Cari ekle / Stok ekle ----------
-  const VIEWS = { "#fiyat": "price-view", "#tahsilat": "collection-view", "#banka": "bank-view","#faturalar": "invoices-view", "#gelen-faturalar": "incoming-view", "#periyodik": "recurring-view", "#ayarlar": "settings-view", "#rapor": "report-view", "#cari-ekle": "customer-card-view", "#cari-listesi": "customer-list-view", "#stok-listesi": "stock-list-view", "#stok-ekle": "stock-card-view", "#sayim": "count-view", "#sayim-silinenler": "count-deleted-view" };
+  const VIEWS = { "#fiyat": "price-view", "#tahsilat": "collection-view", "#banka": "bank-view","#faturalar": "invoices-view", "#gelen-faturalar": "incoming-view", "#periyodik": "recurring-view", "#ayarlar": "settings-view", "#rapor": "report-view", "#cari-ekle": "customer-card-view", "#cari-listesi": "customer-list-view", "#teklifler": "dc-view", "#siparisler": "dc-view", "#stok-listesi": "stock-list-view", "#stok-ekle": "stock-card-view", "#sayim": "count-view", "#sayim-silinenler": "count-deleted-view" };
   function route() {
     const view = VIEWS[location.hash] || "wizard-view";
     for (const id of ["wizard-view", ...Object.values(VIEWS)]) $(id).hidden = id !== view;
@@ -4544,6 +4896,14 @@
     $("nav-collection").classList.toggle("active", view === "collection-view");
     $("nav-bank").classList.toggle("active", view === "bank-view");
     $("nav-customer-list").classList.toggle("active", view === "customer-list-view");
+    $("nav-quotes").classList.toggle("active", location.hash === "#teklifler");
+    $("nav-orders").classList.toggle("active", location.hash === "#siparisler");
+    if (view === "dc-view") {
+      dcSetType(location.hash === "#siparisler" ? "order" : "quote");
+      window.__dcLeave = false;
+      if (dc.pendingOpen) { const id = dc.pendingOpen; dc.pendingOpen = null; deOpen(id).then(() => { if (dc.pendingMsg) { deMsg([dc.pendingMsg], "alert-ok"); dc.pendingMsg = null; } }); }
+      else { deShow(false); dcLoadList(); }
+    }
     $("nav-stock-list").classList.toggle("active", view === "stock-list-view");
     if (view === "customer-list-view") loadList("cari");   // her gelişte güncel liste
     if (view === "stock-list-view") loadList("stok");
@@ -4682,6 +5042,7 @@
   $("rc-months").addEventListener("change", updateRcPeriodHint);
   for (const b of document.querySelectorAll("#rc-filter button")) b.addEventListener("click", () => { rc.filter = b.dataset.v; segSet("rc-filter", b.dataset.v); renderRecurring(); });
   $("recurring-detach").addEventListener("click", () => { state.recurring = null; renderRecurringBanner(); });
+  $("source-doc-detach").addEventListener("click", () => { state.sourceDoc = null; renderRecurringBanner(); saveDraftSoon(); });
   $("logout-btn").addEventListener("click", async () => {
     try { await api("/logout", { method: "POST" }); } finally { location.replace(CFG.login); }
   });

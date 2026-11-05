@@ -45,6 +45,9 @@
     <symbol id="i-user-plus" viewBox="0 0 24 24"><circle cx="10" cy="8" r="4"/><path d="M2 21a8 8 0 0 1 13.3-6"/><path d="M19 14v6M16 17h6"/></symbol>
     <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M1 21a8 8 0 0 1 16 0"/><path d="M16 4a4 4 0 0 1 0 8M19 21a8 8 0 0 0-3-6"/></symbol>
     <symbol id="i-boxes" viewBox="0 0 24 24"><path d="m21 8-9-5-9 5 9 5 9-5Z"/><path d="M3 8v8l9 5 9-5V8M12 13v8"/></symbol>
+    <symbol id="i-quote" viewBox="0 0 24 24"><path d="M9 4h6a1 1 0 0 1 1 1v1H8V5a1 1 0 0 1 1-1Z"/><path d="M16 6h2a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/></symbol>
+    <symbol id="i-cart" viewBox="0 0 24 24"><circle cx="9" cy="20" r="1.4"/><circle cx="18" cy="20" r="1.4"/><path d="M2 3h3l2.4 11.2a1 1 0 0 0 1 .8h9.2a1 1 0 0 0 1-.8L20 7H6"/></symbol>
+    <symbol id="i-print" viewBox="0 0 24 24"><path d="M7 9V3h10v6"/><path d="M7 17H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-2"/><path d="M7 14h10v7H7z"/></symbol>
     <symbol id="i-box-plus" viewBox="0 0 24 24"><path d="M21 10V8l-9-5-9 5v8l9 5 2-1.1"/><path d="m3 8 9 5 9-5M12 13v8"/><path d="M19 15v6M16 18h6"/></symbol>
     <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 4v14M18 12l-6 6-6-6"/><path d="M5 21h14"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6"/></symbol>
@@ -67,6 +70,8 @@
         <a id="nav-customer-list" class="nav-btn" href="#cari-listesi" title="Cari listesi: ara, listele"><svg class="i"><use href="#i-users"/></svg><span>Cari listesi</span></a>
         <a id="nav-stock" class="nav-btn" href="#stok-ekle" title="WOLVOX'a yeni stok kartı"><svg class="i"><use href="#i-box-plus"/></svg><span>Stok ekle</span></a>
         <a id="nav-stock-list" class="nav-btn" href="#stok-listesi" title="Stok listesi: ara, listele, düzenle"><svg class="i"><use href="#i-boxes"/></svg><span>Stok listesi</span></a>
+        <a id="nav-quotes" class="nav-btn" href="#teklifler" title="Teklifler: cari ve stok kartlarıyla teklif hazırla, siparişe / faturaya aktar"><svg class="i"><use href="#i-quote"/></svg><span>Teklifler</span></a>
+        <a id="nav-orders" class="nav-btn" href="#siparisler" title="Siparişler: cari ve stok kartlarıyla sipariş gir, faturaya aktar"><svg class="i"><use href="#i-cart"/></svg><span>Siparişler</span></a>
         <a id="nav-invoices" class="nav-btn" href="#faturalar" title="Kesilen faturalar"><svg class="i"><use href="#i-list"/></svg><span>Faturalar</span></a>
         <a id="nav-incoming" class="nav-btn" href="#gelen-faturalar" title="EDM'ye gelen e-faturalar"><svg class="i"><use href="#i-arrow-down"/></svg><span>Gelen Faturalar</span></a>
         <a id="nav-recurring" class="nav-btn" href="#periyodik" title="Periyodik faturalar: aylık bakım, yıllık hosting, VDS kirası ve hatırlatmalar"><svg class="i"><use href="#i-calendar"/></svg><span>Periyodik</span><b id="nav-recurring-count" class="nav-count" hidden></b></a>
@@ -109,6 +114,11 @@
     <div id="recurring-active" class="alert alert-info" hidden>
       <div id="recurring-active-text"></div>
       <button id="recurring-detach" class="btn btn-ghost btn-sm" type="button">Plandan ayır</button>
+    </div>
+
+    <div id="source-doc-active" class="alert alert-info" hidden>
+      <div id="source-doc-active-text"></div>
+      <button id="source-doc-detach" class="btn btn-ghost btn-sm" type="button">Belgeden ayır</button>
     </div>
 
     <div class="layout">
@@ -1026,6 +1036,69 @@
     </section>
    </div>
 
+   <!-- Teklifler / Siparişler: cari + stok kartlarıyla belge hazırla, siparişe çevir, faturaya aktar. Belgeler Kolay Fatura'nın deposunda durur; WOLVOX'a yazılmaz. -->
+   <div id="dc-view" hidden>
+    <div id="dc-list-wrap">
+      <div class="page-head">
+        <div>
+          <h1 id="dc-title">Teklifler</h1>
+          <p id="dc-desc"></p>
+        </div>
+        <button id="dc-new" class="btn btn-primary btn-lg" type="button"><svg class="i"><use href="#i-plus"/></svg><span id="dc-new-text">Yeni teklif</span></button>
+      </div>
+      <div id="dc-msg"></div>
+      <section class="card filter-card">
+        <input id="dc-q" type="search" placeholder="Numara, cari adı ya da not ile arayın" aria-label="Ara" autocomplete="off">
+        <div class="seg seg-sm" id="dc-status" role="group" aria-label="Durum"></div>
+      </section>
+      <section class="card"><div id="dc-list"></div></section>
+    </div>
+
+    <div id="dc-edit-wrap" hidden>
+      <div class="page-head">
+        <div>
+          <h1 id="de-title">Yeni teklif</h1>
+          <p id="de-sub" class="muted"></p>
+        </div>
+        <button id="de-back" class="btn btn-ghost" type="button">Listeye dön</button>
+      </div>
+      <div id="de-msg"></div>
+      <form id="de-form" class="card card-form" novalidate autocomplete="off">
+        <div class="form-grid">
+          <div class="span-all field-block">
+            <span class="field-label">Cari <span class="req" aria-hidden="true">*</span></span>
+            <div id="de-customer" class="rc-picked"></div>
+            <input id="de-customer-q" placeholder="Cari adı, kodu ya da VKN ile arayın" aria-label="Cari ara">
+            <div id="de-customer-results" class="results"></div>
+          </div>
+          <label><span class="lbl">Tarih</span><input id="de-date" type="date"></label>
+          <label id="de-valid-wrap"><span class="lbl">Geçerlilik tarihi</span><input id="de-valid" type="date"></label>
+          <div class="field-block">
+            <span class="field-label">Para birimi</span>
+            <div class="seg seg-sm" id="de-cur" role="group" aria-label="Para birimi"><button type="button" data-v="TRY" class="active">₺ TL</button><button type="button" data-v="USD">$ USD</button></div>
+          </div>
+          <label class="span2"><span class="lbl">Not</span><input id="de-note" maxlength="500" placeholder="İsteğe bağlı (ödeme koşulu, teslim süresi…)"></label>
+        </div>
+        <div class="field-block">
+          <span class="field-label">Ürünler <span class="req" aria-hidden="true">*</span></span>
+          <input id="de-stock-q" placeholder="Barkod okutun ya da stok kodu / ürün adı ile arayıp ekleyin" aria-label="Ürün ara" enterkeyhint="search">
+          <div id="de-stock-results" class="results"></div>
+          <div id="de-lines"></div>
+        </div>
+        <div id="de-totals" class="dc-totals"></div>
+        <div class="form-actions">
+          <button id="de-print" class="btn btn-ghost" type="button" hidden><svg class="i"><use href="#i-print"/></svg><span>Yazdır / PDF</span></button>
+          <button id="de-toorder" class="btn btn-ghost" type="button" hidden><svg class="i"><use href="#i-cart"/></svg><span>Siparişe çevir</span></button>
+          <button id="de-invoice" class="btn btn-success" type="button" hidden><svg class="i"><use href="#i-doc"/></svg><span>Faturaya aktar</span></button>
+          <button id="de-save" class="btn btn-primary" type="submit"><svg class="i"><use href="#i-check"/></svg><span>Kaydet</span></button>
+        </div>
+        <div id="de-state" class="dc-state" hidden>
+          <label><span class="lbl">Durum</span><select id="de-status-select"></select></label>
+        </div>
+      </form>
+    </div>
+   </div>
+
    <!-- Silinen sayımlar: listeden silinen sayımlar (geri alınabilir; WOLVOX'a dokunulmaz) -->
    <div id="count-deleted-view" hidden>
     <div class="page-head">
@@ -1169,6 +1242,7 @@
   </dialog>
 
   <!-- Stok sayımı → ürün adı: WOLVOX stok kartını düzenle (ad, barkod, KDV, satış fiyatı, web görünürlüğü). Barkod, sayımdaki okutma akışıyla (okuyucu / kamera) girilir. -->
+  <div id="dc-print" class="dc-print" hidden></div>
   <dialog id="cu-dialog" class="edit-dialog" aria-label="Cari kartını düzenle">
     <form id="cu-form" class="card-form" novalidate autocomplete="off">
       <div class="card-head"><div><h2>Cari kartını düzenle</h2><p id="cu-code" class="muted"></p></div>

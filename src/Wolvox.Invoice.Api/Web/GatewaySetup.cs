@@ -184,6 +184,16 @@ public static class GatewaySetup
         g.MapGet("/stockcount/{id}/preview", async (string id, StockCountService svc, CancellationToken ct) =>
             Results.Json(await svc.PreviewAsync(id, ct)));
 
+        // Sipariş / teklif (web arayüzüyle aynı servis; WOLVOX'a yazmaz)
+        g.MapGet("/documents", (string? type, string? status, string? q, DocumentService svc) => Results.Json(svc.List(type, status, q)));
+        g.MapGet("/documents/{id}", (string id, DocumentService svc) => Results.Json(svc.Get(id)));
+        g.MapPost("/documents", async (DocumentInputDto i, HttpContext ctx, DocumentService svc, CancellationToken ct) =>
+            Results.Json(await svc.SaveAsync(i, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
+        g.MapPost("/documents/{id}/status", (string id, DocumentStatusDto i, HttpContext ctx, DocumentService svc) =>
+            Results.Json(svc.SetStatus(id, i, AuditUser(ctx), ClientIp(ctx))));
+        g.MapPost("/documents/{id}/to-order", (string id, HttpContext ctx, DocumentService svc) =>
+            Results.Json(svc.ToOrder(id, AuditUser(ctx), ClientIp(ctx))));
+
         // Banka modülü (Faz 1; web arayüzüyle aynı servis; WOLVOX'a yazmaz)
         g.MapGet("/bank", (BankService svc) => Results.Json(svc.Info()));
         g.MapPost("/bank/import", (BankImportDto i, HttpContext ctx, BankService svc) =>

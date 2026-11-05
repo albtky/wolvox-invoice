@@ -41,6 +41,7 @@ public static class WebSetup
         s.AddScoped<StockCountService>();  // stok sayımı: oturum + barkod + önizleme (WOLVOX salt okunur; yazma yok)
         s.AddScoped<PriceLookupService>();  // fiyat gör: barkodla stok satış fiyatı 1 (salt okunur)
         s.AddScoped<StockLookupService>();  // Sayım → Stok ara: depo bazında adet + sayımlar (salt okunur)
+        s.AddScoped<DocumentService>();  // sipariş / teklif + faturaya aktarma (WOLVOX'a yazmaz; WebInvoiceService buna bağlı: her iki kayıtta olmalı)
         s.AddScoped<BankService>();  // banka modülü Faz 1: ekstre içeri alma + cariye eşleme (WOLVOX'a yazmaz)
         s.AddScoped<CollectionService>();  // cari tahsilat / tediye (kasa; TL + döviz): önizleme + WOLVOX'a işle (WOLVOX_ALLOW_COLLECTION_WRITE)
         s.AddScoped<AccountantService>();  // mali müşavir (GİB) ayarı: şirket başına, şifreli parola (yalnızca PHP Ayarlar sayfası, geçit)
@@ -423,6 +424,16 @@ public static class WebSetup
         auth.MapGet("/stockcount/find/{id:long}", async (long id, StockLookupService svc, CancellationToken ct) => Results.Json(await svc.DetailAsync(id, ct)));
         auth.MapGet("/stockcount/{id}/preview", async (string id, StockCountService svc, CancellationToken ct) =>
             Results.Json(await svc.PreviewAsync(id, ct)));
+
+        // Sipariş / teklif: kendi deposunda (WOLVOX'a yazmaz); faturaya aktarma mevcut fatura sihirbazı + onaylı akıştan (WebInvoiceDraft.SourceDocumentId)
+        auth.MapGet("/documents", (string? type, string? status, string? q, DocumentService svc) => Results.Json(svc.List(type, status, q)));
+        auth.MapGet("/documents/{id}", (string id, DocumentService svc) => Results.Json(svc.Get(id)));
+        auth.MapPost("/documents", async (DocumentInputDto i, HttpContext ctx, DocumentService svc, CancellationToken ct) =>
+            Results.Json(await svc.SaveAsync(i, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
+        auth.MapPost("/documents/{id}/status", (string id, DocumentStatusDto i, HttpContext ctx, DocumentService svc) =>
+            Results.Json(svc.SetStatus(id, i, ctx.User.Identity!.Name!, Ip(ctx)))).AddEndpointFilter(Csrf);
+        auth.MapPost("/documents/{id}/to-order", (string id, HttpContext ctx, DocumentService svc) =>
+            Results.Json(svc.ToOrder(id, ctx.User.Identity!.Name!, Ip(ctx)))).AddEndpointFilter(Csrf);
 
         // Banka modülü (Faz 1): ekstre satırlarını içeri al, cariye eşle / atla / geri al (WOLVOX'a yazmaz; yalnızca cari varlığı salt okunur doğrulanır)
         auth.MapGet("/bank", (BankService svc) => Results.Json(svc.Info()));

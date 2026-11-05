@@ -335,6 +335,20 @@ if ($method === 'POST' && preg_match('#^/collections/([0-9A-Za-z-]{16,64})/delet
     forward($gateway, 'POST', '/collections/' . $m[1] . '/delete', $username, $ip, null, $raw);
 }
 
+// Sipariş / teklif: belge kimliği 32 hex (CSRF yukarıda POST için zorunlu); gövde .NET'te doğrulanır; WOLVOX'a yazılmaz
+if ($method === 'GET' && preg_match('#^/documents/([0-9a-f]{32})$#D', $route, $m)) {
+    limit('documents:' . strtolower($username), 3000, 3600);
+    forward($gateway, 'GET', $route, $username, $ip);
+}
+if ($method === 'POST' && preg_match('#^/documents/([0-9a-f]{32})/(status|to-order)$#D', $route, $m)) {
+    limit('documents:' . strtolower($username), 3000, 3600);
+    $raw = '{}';
+    if ($m[2] === 'status') {
+        [, $raw] = body();
+    }
+    forward($gateway, 'POST', $route, $username, $ip, null, $raw);
+}
+
 // Banka modülü (Faz 1; WOLVOX'a yazmaz): hareket kimliği 32 hex (CSRF yukarıda POST için zorunlu); gövde .NET'te doğrulanır
 if ($method === 'POST' && preg_match('#^/bank/([0-9a-f]{32})/(assign|skip|post|reset)$#D', $route, $m)) {
     limit('bank:' . strtolower($username), 2000, 3600);
@@ -579,6 +593,20 @@ switch ("$method $route") {
         // Eşlenmemiş hareket dökümünü temizle (yalnızca Kolay Fatura deposu; WOLVOX'a dokunmaz)
         limit('bank:' . strtolower($username), 2000, 3600);
         forward($gateway, 'POST', $route, $username, $ip, null, '{}');
+
+    case 'GET /documents':
+        limit('documents:' . strtolower($username), 3000, 3600);
+        forward($gateway, 'GET', $route, $username, $ip, [
+            'type' => mb_substr((string)($_GET['type'] ?? ''), 0, 10),
+            'status' => mb_substr((string)($_GET['status'] ?? ''), 0, 20),
+            'q' => mb_substr((string)($_GET['q'] ?? ''), 0, 100),
+        ]);
+
+    case 'POST /documents':
+        limit('ai:' . strtolower($username), 20, 60);
+        limit('documents:' . strtolower($username), 3000, 3600);
+        [, $raw] = body();
+        forward($gateway, 'POST', $route, $username, $ip, null, $raw);
 
     case 'GET /bank/accounts':
         // Banka hesapları (WOLVOX, salt okunur) + ekstre IBAN eşlemeleri

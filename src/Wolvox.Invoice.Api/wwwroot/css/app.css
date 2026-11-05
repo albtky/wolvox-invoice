@@ -464,6 +464,49 @@ body.multi-company .nav-btn:not(.active) span { display: none; }
 /* Sayım sayfası: üst düzey kartlar arası boşluk */
 #count-view > .card, #count-deleted-view > .card { margin-bottom: 1.1rem; }
 #ct-list-card .form-actions { margin-top: .9rem; }
+/* Teklifler / Siparişler */
+#dc-list-wrap > .card, #dc-edit-wrap > .card { margin-bottom: 1.1rem; }
+#dc-list-wrap #dc-msg:not(:empty), #dc-edit-wrap #de-msg:not(:empty) { margin-bottom: 1.1rem; }
+#dc-view .filter-card { display: flex; flex-wrap: wrap; gap: .8rem; align-items: center; }
+#dc-view .filter-card input { flex: 1 1 240px; }
+#de-form .field-block { margin-bottom: 1rem; }
+#de-form .form-grid { margin-bottom: 1.1rem; }
+#de-stock-q, #de-customer-q { width: 100%; }
+.dc-line { display: flex; flex-direction: column; gap: .6rem; padding: .85rem .9rem; margin-top: .6rem; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-2); }
+.dc-line-main { display: flex; flex-direction: column; gap: .1rem; min-width: 0; }
+.dc-line-main strong { overflow-wrap: anywhere; }
+.dc-line-fields { display: flex; flex-wrap: wrap; gap: .7rem; align-items: flex-end; }
+.dc-line-fields label { display: flex; flex-direction: column; gap: .2rem; min-width: 0; }
+.dc-line-fields .dc-num { width: 7.5rem; }
+.dc-line-fields select { min-width: 5.5rem; }
+.dc-line-sum { display: flex; flex-direction: column; gap: .2rem; margin-left: auto; text-align: right; }
+.dc-totals { display: flex; flex-direction: column; gap: .35rem; align-items: flex-end; margin: 1rem 0; }
+.dc-totals > div { display: flex; gap: 1.2rem; justify-content: space-between; min-width: 17rem; }
+.dc-totals .dc-grand { font-size: 1.15rem; padding-top: .4rem; border-top: 1px solid var(--border); }
+.dc-state { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--border); }
+.dc-state label { display: flex; flex-direction: column; gap: .2rem; max-width: 16rem; }
+/* Yazdırma: yalnızca belge görünür */
+.dc-print { display: none; }
+.dc-print[hidden] { display: none; }
+@media print {
+  body.printing-doc > *:not(#dc-print) { display: none !important; }
+  body.printing-doc #dc-print { display: block !important; padding: 0; color: #111; background: #fff; font-size: 12px; }
+  body.printing-doc { background: #fff !important; }
+  .dc-print .pr-head { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #111; padding-bottom: .6rem; margin-bottom: 1rem; }
+  .dc-print h1 { font-size: 22px; margin: 0; letter-spacing: .04em; }
+  .dc-print p { margin: .15rem 0 0; }
+  .dc-print .pr-company { font-weight: 700; font-size: 14px; text-align: right; }
+  .dc-print .pr-meta { display: flex; justify-content: space-between; gap: 2rem; margin-bottom: 1rem; }
+  .dc-print .pr-meta div { display: flex; flex-direction: column; gap: .1rem; }
+  .dc-print .pr-table { width: 100%; border-collapse: collapse; }
+  .dc-print .pr-table th, .dc-print .pr-table td { border-bottom: 1px solid #bbb; padding: .4rem .35rem; text-align: left; vertical-align: top; }
+  .dc-print .pr-table th { background: #eee; }
+  .dc-print .pr-table .r { text-align: right; white-space: nowrap; }
+  .dc-print .pr-totals { margin: 1rem 0 0 auto; width: 18rem; }
+  .dc-print .pr-totals div { display: flex; justify-content: space-between; padding: .2rem 0; }
+  .dc-print .pr-grand { font-size: 14px; border-top: 2px solid #111; margin-top: .3rem; padding-top: .35rem !important; }
+  .dc-print .pr-note { margin-top: 1.2rem; }
+}
 /* Sayım → Stok ara: depo kutucukları */
 #sk-card input[type=search] { width: 100%; }
 #sk-detail { margin-top: 1rem; }
