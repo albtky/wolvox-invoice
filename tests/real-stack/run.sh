@@ -25,8 +25,18 @@ API_KEY="$(rand 16)"; GW_KEY="$(rand 24)"; APP_SECRET="$(rand 24)"
 export KF_PW="Kf-$(rand 8)-Aa1!"   # kullanıcı şifresi (en az 12 karakter); yalnızca bu koşuda geçerli
 
 mkdir -p "$WORK/api" "$WORK/php" "$WORK/out"
-echo "== .NET servisi yayımlanıyor"
-dotnet publish "$ROOT/src/Wolvox.Invoice.Api" -c Release -o "$WORK/api/bin" -v quiet -nologo >/dev/null
+if [ "${KF_SINGLE_FILE:-0}" = "1" ]; then
+  # Sunucu paketiyle AYNI yayın biçimi (tek dosya + gömülü runtime + sıkıştırma; Linux hedefli): tek dosyaya özgü sorunları (Assembly.Location, gömülü yazı tipi,
+  # yerel SQLite kütüphanesi) paketlemeden önce yakalar. Paketin kendisi win-x64'tür (scripts\deploy\publish.ps1); burada yalnızca RID farklıdır.
+  echo "== .NET servisi tek dosya (linux-x64, runtime gömülü) yayımlanıyor"
+  dotnet publish "$ROOT/src/Wolvox.Invoice.Api" -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -p:DebugType=None \
+    -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o "$WORK/api/bin" -v quiet -nologo >/dev/null
+  API_CMD=("$WORK/api/bin/Wolvox.Invoice.Api")
+else
+  echo "== .NET servisi yayımlanıyor"
+  dotnet publish "$ROOT/src/Wolvox.Invoice.Api" -c Release -o "$WORK/api/bin" -v quiet -nologo >/dev/null
+  API_CMD=(dotnet "$WORK/api/bin/Wolvox.Invoice.Api.dll")
+fi
 
 # --- API .env: iki şirket, WOLVOX adresleri SAHTE (bağlantı reddedilir), yazma kapalı, PHP geçidi + .NET web arayüzü açık (yalnızca localhost) ---
 cat > "$WORK/api/.env" <<EOF
@@ -82,7 +92,7 @@ chmod 600 "$APP/.env"
 mkdir -p "$WORK/api/data"; cp "$APP/data/users.db" "$WORK/api/data/web.db"
 
 echo "== servis başlatılıyor"
-(cd "$WORK/api" && exec dotnet bin/Wolvox.Invoice.Api.dll > "$WORK/api.log" 2>&1) &
+(cd "$WORK/api" && exec "${API_CMD[@]}" > "$WORK/api.log" 2>&1) &
 PIDS+=($!)
 for i in $(seq 1 60); do
   curl -fs -o /dev/null -H "X-Gateway-Key: $GW_KEY" -H "X-Web-User: admin1" "http://127.0.0.1:$GW_PORT/gateway/v1/companies" && break

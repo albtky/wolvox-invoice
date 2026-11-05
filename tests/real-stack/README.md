@@ -14,6 +14,7 @@
 ```bash
 bash tests/real-stack/run.sh          # ~40 sn; KF_KEEP=1 geçici klasörü korur (günlükler, indirilen PDF'ler: <klasör>/out)
 ```
+`KF_SINGLE_FILE=1 bash tests/real-stack/run.sh`: servisi sunucu paketiyle **aynı biçimde** (tek dosya + gömülü runtime + sıkıştırma; Linux hedefli) yayımlayıp aynı 43 denetimi koşar — paketlemeden önce tek dosyaya özgü sorunları (gömülü yazı tipi, yerel SQLite, `Assembly.Location`) yakalamak için.
 Gerekenler: `dotnet` SDK 8, `php` 8.1+, `node` + `playwright` (bulut oturumlarında hazır), `python3`, poppler (`pdftotext`, `pdfimages`). Portlar: `KF_PORT_API` 5191, `KF_PORT_GATEWAY` 9291, `KF_PORT_WEB` 8091, `KF_PORT_PHP` 8081.
 
 ## Neleri denetler (43 denetim)
