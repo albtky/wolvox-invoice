@@ -16,6 +16,8 @@ public sealed class DocumentLineDto
     public decimal? Price { get; set; }
     public bool PriceIncludesVat { get; set; }
     public decimal? VatRate { get; set; }
+    /// <summary>Satır iskontosu yüzdesi (0–100, en çok 2 ondalık); boşsa 0.</summary>
+    public decimal? DiscountRate { get; set; }
 }
 
 public sealed class DocumentInputDto
@@ -37,28 +39,60 @@ public sealed class DocumentStatusDto
     public string? Status { get; set; }
 }
 
-/// <summary>Satır toplamları (bilgi amaçlı; faturada WOLVOX hesabı geçerlidir): satır KDV hariç/dahil tutarı 2 hane.</summary>
+/// <summary>Bir satırın tutarları (belge para biriminde, 2 hane): KDV hariç iskonto öncesi, iskonto, KDV hariç net, KDV, KDV dahil toplam, KDV hariç birim fiyat.</summary>
+public sealed record DocumentLineAmounts(decimal BaseExcl, decimal DiscountExcl, decimal NetExcl, decimal Vat, decimal Gross, decimal UnitPriceExcl);
+
+/// <summary>Belge toplamı: ara toplam (iskonto öncesi, KDV hariç), iskonto, matrah, oran bazında KDV, toplam KDV, genel toplam.</summary>
+public sealed record DocumentTotalsDetail(decimal Subtotal, decimal Discount, decimal NetBase, IReadOnlyList<(decimal Rate, decimal Base, decimal Vat)> VatGroups, decimal Vat, decimal Grand);
+
+/// <summary>
+/// Satır toplamları (bilgi amaçlı; faturada WOLVOX hesabı geçerlidir): satır KDV hariç/dahil tutarı 2 hane. Tek hesap kuralı: düzenleyici (JS), liste, PDF çıktısı ve fatura aktarımı aynı sonucu görür.
+/// İskonto satır tutarına uygulanır (KDV dahil fiyatta KDV dahil tutara, KDV hariç fiyatta matraha); iskonto 0 iken eski hesapla birebir aynıdır.
+/// </summary>
 public static class DocumentTotals
 {
+    public static DocumentLineAmounts Line(DocumentLine l)
+    {
+        const MidpointRounding R = MidpointRounding.AwayFromZero;
+        var divisor = 1 + l.VatRate / 100m;
+        decimal baseExcl, net, vat, gross;
+        if (l.PriceIncludesVat)
+        {
+            var g0 = Math.Round(l.Quantity * l.Price, 2, R);                         // KDV dahil, iskonto öncesi
+            gross = g0 - Math.Round(g0 * l.DiscountRate / 100m, 2, R);
+            net = Math.Round(gross / divisor, 2, R);
+            vat = gross - net;
+            baseExcl = Math.Round(g0 / divisor, 2, R);
+        }
+        else
+        {
+            baseExcl = Math.Round(l.Quantity * l.Price, 2, R);
+            net = baseExcl - Math.Round(baseExcl * l.DiscountRate / 100m, 2, R);
+            vat = Math.Round(net * l.VatRate / 100m, 2, R);
+            gross = net + vat;
+        }
+        var unit = l.PriceIncludesVat ? Math.Round(l.Price / divisor, 4, R) : l.Price;
+        return new DocumentLineAmounts(baseExcl, Math.Max(baseExcl - net, 0m), net, vat, gross, unit);
+    }
+
     public static (decimal Excl, decimal Vat, decimal Gross) Compute(IEnumerable<DocumentLine> lines)
     {
         decimal excl = 0, vat = 0, gross = 0;
         foreach (var l in lines)
         {
-            decimal n, g;
-            if (l.PriceIncludesVat)
-            {
-                g = Math.Round(l.Quantity * l.Price, 2, MidpointRounding.AwayFromZero);
-                n = Math.Round(g / (1 + l.VatRate / 100m), 2, MidpointRounding.AwayFromZero);
-            }
-            else
-            {
-                n = Math.Round(l.Quantity * l.Price, 2, MidpointRounding.AwayFromZero);
-                g = n + Math.Round(n * l.VatRate / 100m, 2, MidpointRounding.AwayFromZero);
-            }
-            excl += n; gross += g; vat += g - n;
+            var a = Line(l);
+            excl += a.NetExcl; gross += a.Gross; vat += a.Vat;
         }
         return (excl, vat, gross);
+    }
+
+    public static DocumentTotalsDetail Detail(IEnumerable<DocumentLine> lines)
+    {
+        var amounts = lines.Select(l => (L: l, A: Line(l))).ToList();
+        var groups = amounts.GroupBy(x => x.L.VatRate).OrderBy(g => g.Key)
+            .Select(g => (Rate: g.Key, Base: g.Sum(x => x.A.NetExcl), Vat: g.Sum(x => x.A.Vat))).ToList();
+        return new DocumentTotalsDetail(amounts.Sum(x => x.A.BaseExcl), amounts.Sum(x => x.A.DiscountExcl), amounts.Sum(x => x.A.NetExcl), groups,
+            amounts.Sum(x => x.A.Vat), amounts.Sum(x => x.A.Gross));
     }
 }
 
@@ -81,6 +115,12 @@ public sealed partial class DocumentService(SubmissionStore store, WolvoxDirecto
     private static InvoiceResponse Fail(string code, params string[] errors) => new() { ErrorCode = code, Errors = errors.ToList() };
 
     private static string? TypeOf(string? t) => t?.Trim().ToLowerInvariant() switch { "quote" => DocumentType.Quote, "order" => DocumentType.Order, _ => null };
+
+    /// <summary>Belge türü (<c>quote</c> / <c>order</c>) geçerli mi. <c>/documents/price</c> ucu türsüz çağrılamaz: modül koruması (<see cref="ModuleGuard"/>) hangi modülün ucu olduğunu tür ile anlar.</summary>
+    public static bool IsKnownType(string? type) => TypeOf(type) is not null;
+
+    /// <summary>Teklif / sipariş satırı için stok kartının satış fiyatı 1 (salt okunur). "Fiyat Gör" modülünün ucundan (<c>/prices/lookup</c>) AYRIDIR: o modül pasifken de belge fiyatı otomatik gelir.</summary>
+    public static InvoiceResponse BadPriceType() => Fail("VALIDATION_ERROR", "Belge türü gerekli (quote / order).");
 
     private static string[] EditableStatuses(string type) => type == DocumentType.Quote ? QuoteEditable : [DocumentStatus.Open];
     private static string[] InvoiceableStatuses(string type) => type == DocumentType.Quote ? QuoteEditable : [DocumentStatus.Open];
@@ -120,8 +160,9 @@ public sealed partial class DocumentService(SubmissionStore store, WolvoxDirecto
         DateOnly? validUntil = null;
         if (!string.IsNullOrWhiteSpace(i.ValidUntil))
         {
-            if (!DateOnly.TryParseExact(i.ValidUntil.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var v)) errors.Add("Geçerlilik tarihi yyyy-MM-dd biçiminde olmalı.");
-            else if (v < date) errors.Add("Geçerlilik tarihi belge tarihinden önce olamaz.");
+            var dateLabel = type == DocumentType.Order ? "Teslim tarihi" : "Geçerlilik tarihi";   // sipariş: teslim tarihi (aynı alan)
+            if (!DateOnly.TryParseExact(i.ValidUntil.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var v)) errors.Add($"{dateLabel} yyyy-MM-dd biçiminde olmalı.");
+            else if (v < date) errors.Add($"{dateLabel} belge tarihinden önce olamaz.");
             else validUntil = v;
         }
         var currency = i.PriceCurrency?.Trim().ToUpperInvariant() ?? "TRY";
@@ -148,9 +189,11 @@ public sealed partial class DocumentService(SubmissionStore store, WolvoxDirecto
                 if (l.Quantity is not { } q || q <= 0 || q > 1_000_000m || decimal.Round(q, 4) != q) { errors.Add($"{n}. satır: adet 0'dan büyük (en çok 4 ondalık) olmalı."); continue; }
                 if (l.Price is not { } p || p < 0 || p > 1_000_000_000m || decimal.Round(p, 4) != p) { errors.Add($"{n}. satır: fiyat 0 ya da daha büyük (en çok 4 ondalık) olmalı."); continue; }
                 if (l.VatRate is not { } vr || !options.AllowedVatRates.Contains(vr)) { errors.Add($"{n}. satır: KDV oranı geçersiz."); continue; }
+                var dr = l.DiscountRate ?? 0m;
+                if (dr < 0 || dr > 100 || decimal.Round(dr, 2) != dr) { errors.Add($"{n}. satır: iskonto 0 ile 100 arasında (en çok 2 ondalık) bir yüzde olmalı."); continue; }
                 var desc = l.Description?.Trim();
                 if (desc is { Length: > 250 }) { errors.Add($"{n}. satır: ürün adı en fazla 250 karakter olabilir."); continue; }
-                lines.Add(new DocumentLine(stock.Code, string.IsNullOrEmpty(desc) || desc == stock.Name ? null : desc, stock.Barcode, stock.Unit, q, p, l.PriceIncludesVat, vr));
+                lines.Add(new DocumentLine(stock.Code, string.IsNullOrEmpty(desc) || desc == stock.Name ? null : desc, stock.Barcode, stock.Unit, q, p, l.PriceIncludesVat, vr, dr));
             }
         }
         if (errors.Count > 0) return Fail("VALIDATION_ERROR", errors.ToArray());

@@ -116,6 +116,16 @@ check('Pasif kullanıcı giremez', $store->login('muhasebe', 'Baska-guclu-sifre-
 $store->audit('muhasebe', 'login', 'OK', null, '127.0.0.1');
 check('İşlem kaydı', $store->recent('login', 5)[0]['result'] === 'OK');
 
+// ---- Şirket başına ayar uçları (Admin::COMPANY_SCOPED): mali müşavir, şirket bilgileri + logo, modül ayarları ----
+$scoped = (new ReflectionClassConstant(\KolayFatura\Admin::class, 'COMPANY_SCOPED'))->getValue();
+foreach (['/settings/accountant', '/settings/accountant/delete', '/settings/company-profile', '/settings/company-profile/logo', '/settings/company-profile/logo/delete', '/settings/modules'] as $r) {
+    check("Şirket başına ayar ucu tanımlı: $r", isset($scoped[$r]) && is_string($scoped[$r]['audit'] ?? null) && $scoped[$r]['audit'] !== '');
+}
+check('Okuma (GET) yalnızca bilgi uçlarında açık; logo yükleme / silme ve kaydetmeler POST', $scoped['/settings/modules']['get'] === true && $scoped['/settings/company-profile']['get'] === true
+    && $scoped['/settings/company-profile/logo']['get'] === false && $scoped['/settings/company-profile/logo/delete']['get'] === false);
+check('Yalnızca logo yükleme ucu büyük gövde ister', array_keys(array_filter($scoped, static fn ($sp) => !empty($sp['large']))) === ['/settings/company-profile/logo']);
+check('Logo gövde sınırı 512 KB logonun base64 hâlini (~683 KB) kapsar ve genel sınırdan büyüktür', \KolayFatura\Admin::LARGE_BODY_BYTES >= 700 * 1024 && \KolayFatura\Admin::LARGE_BODY_BYTES > 256 * 1024);
+
 // ---- WhatsApp ile giriş kodu ----
 check('WA numara: 0532…', WhatsApp::normalizePhone('0532 123 45 67') === '905321234567');
 check('WA numara: 532…', WhatsApp::normalizePhone('532-123-4567') === '905321234567');

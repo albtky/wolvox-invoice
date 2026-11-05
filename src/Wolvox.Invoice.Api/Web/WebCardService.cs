@@ -296,6 +296,16 @@ public sealed class WebCardService(
         finally { _writeLock.Release(); }
     }
 
+    /// <summary>Belge çıktısı (teklif / sipariş PDF'i) için cari kartından adres, vergi dairesi, telefon, e-posta (salt okunur).</summary>
+    public async Task<CustomerContact?> ReadContactAsync(long id, CancellationToken ct)
+    {
+        var c = await _customerUpdater.ReadAsync(id, ct);
+        if (c is null) return null;
+        var place = string.Join(" / ", new[] { c.District, c.City }.Where(x => !string.IsNullOrWhiteSpace(x)));
+        var address = string.Join("\n", new[] { c.Address, place }.Where(x => !string.IsNullOrWhiteSpace(x)));
+        return new CustomerContact(address.Length > 0 ? address : null, c.TaxOffice, c.Phone, c.Email);
+    }
+
     /// <summary>Düzenleme penceresi için cari kartının güncel hali (salt okunur).</summary>
     public async Task<object> GetCustomerAsync(long id, CancellationToken ct)
     {

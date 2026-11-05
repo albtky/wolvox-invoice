@@ -23,9 +23,9 @@ final class Admin
         if ($method === 'GET' && $route === '/settings') {
             Http::json(self::overview($user, $isAdmin, $config, $users));
         }
-        // Mali müşavir (GİB) ayarı: şirket başına .NET servisinde tutulur; PHP yalnızca yönetici + şifre doğrulamasıyla aktarır
-        if (($route === '/settings/accountant' || $route === '/settings/accountant/delete') && $forward !== null) {
-            self::accountant($method, $route, $user, $isAdmin, $users, $ip, $body, $limit, $forward);
+        // Şirket başına ayarlar (mali müşavir, şirket bilgileri + logo, modül ayarları): .NET servisinde tutulur; PHP yalnızca yönetici + şifre doğrulamasıyla aktarır
+        if (isset(self::COMPANY_SCOPED[$route]) && $forward !== null) {
+            self::companyScoped($method, $route, $user, $isAdmin, $users, $ip, $body, $limit, $forward);
         }
         if ($method !== 'POST') {
             Http::error('NOT_FOUND', 'Bulunamadı.', 404);
@@ -63,33 +63,48 @@ final class Admin
     }
 
     /**
-     * GET /settings/accountant (görüntüle; parola dönmez) · POST /settings/accountant (kaydet) · POST /settings/accountant/delete.
-     * Yalnızca yönetici. Değiştiren işlem yöneticinin şifresini yeniden ister (GİB parolası gibi bir sırrı yazdığı için); şifre geçide gitmez.
-     * Şirket seçimi X-Company ile geçide taşınır (001 ve 007 ayrı kayıt).
+     * Şirket başına ayar uçları (X-Company ile 001 / 007 ayrı kayıt); hepsi YALNIZCA yönetici içindir. Okuma (GET) yönetici oturumuyla; DEĞİŞTİREN her işlem yöneticinin şifresini
+     * yeniden ister (GİB parolası, logo, modül aç/kapa gibi sonuçları büyük ayarlar; çalınmış oturum tek başına değiştiremesin; yanlış şifre kilit sayacına işler); şifre geçide gitmez.
+     *   GET /settings/accountant · POST /settings/accountant · POST /settings/accountant/delete                       (mali müşavir; parola yanıtta dönmez)
+     *   GET /settings/company-profile · POST /settings/company-profile · POST …/logo · POST …/logo/delete            (belge çıktısındaki firma bilgileri + logo)
+     *   GET /settings/modules · POST /settings/modules                                                               (modül aktif / pasif; pasif modülün verisi silinmez)
      * @param callable(string, string, ?string): never $forward
      */
-    private static function accountant(string $method, string $route, array $user, bool $isAdmin, UserStore $users, string $ip,
+    private const COMPANY_SCOPED = [
+        '/settings/accountant' => ['get' => true, 'audit' => 'settings_accountant'],
+        '/settings/accountant/delete' => ['get' => false, 'audit' => 'settings_accountant_delete'],
+        '/settings/company-profile' => ['get' => true, 'audit' => 'settings_company_profile'],
+        '/settings/company-profile/logo' => ['get' => false, 'audit' => 'settings_company_logo', 'large' => true],
+        '/settings/company-profile/logo/delete' => ['get' => false, 'audit' => 'settings_company_logo_delete'],
+        '/settings/modules' => ['get' => true, 'audit' => 'settings_modules'],
+    ];
+
+    /** Logo (base64 PNG / JPEG, en çok 512 KB → ~700 KB) taşıyan istek gövdesi sınırı. */
+    public const LARGE_BODY_BYTES = 2 * 1024 * 1024;
+
+    private static function companyScoped(string $method, string $route, array $user, bool $isAdmin, UserStore $users, string $ip,
         callable $body, callable $limit, callable $forward): never
     {
         if (!$isAdmin) {
             Http::error('FORBIDDEN', 'Bu işlem için yönetici yetkisi gerekir.', 403);
         }
+        $spec = self::COMPANY_SCOPED[$route];
         $name = (string)$user['username'];
-        $limit('accountant:' . strtolower($name), 60, 3600);
-        if ($method === 'GET' && $route === '/settings/accountant') {
-            $forward('GET', '/settings/accountant', null);
+        $limit('settingsco:' . strtolower($name), 120, 3600);
+        if ($method === 'GET' && $spec['get']) {
+            $forward('GET', $route, null);
         }
         if ($method !== 'POST') {
             Http::error('NOT_FOUND', 'Bulunamadı.', 404);
         }
-        [$b] = $body();
+        [$b] = ($spec['large'] ?? false) ? $body(self::LARGE_BODY_BYTES) : $body();
         $pw = $b['current_password'] ?? null;
         if (!is_string($pw) || $pw === '' || !$users->confirmPassword((int)$user['id'], $pw)) {
             $users->audit($name, 'settings_auth', 'BAD_PASSWORD', null, $ip, $route);
             Http::error('BAD_PASSWORD', 'Yönetici şifresi hatalı.', 403);
         }
         unset($b['current_password']);   // .NET bilinmeyen alanı reddeder; şifre geçide gitmez
-        $users->audit($name, $route === '/settings/accountant' ? 'settings_accountant' : 'settings_accountant_delete', 'FORWARDED', null, $ip);
+        $users->audit($name, $spec['audit'], 'FORWARDED', null, $ip);
         $forward('POST', $route, json_encode($b === [] ? new \stdClass() : $b, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}');
     }
 

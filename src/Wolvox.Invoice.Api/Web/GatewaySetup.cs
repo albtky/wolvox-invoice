@@ -57,10 +57,10 @@ public static class GatewaySetup
     public static void MapWolvoxGateway(this WebApplication app, GatewayOptions gateway)
     {
         if (!gateway.Enabled) return;
-        var g = app.MapGroup("/gateway/v1").RequireRateLimiting("gateway").AddEndpointFilter(RequireUser);
+        var g = app.MapGroup("/gateway/v1").RequireRateLimiting("gateway").AddEndpointFilter(RequireUser).AddEndpointFilter(ModuleGuard.Filter);   // pasif modülün uçları 423 MODULE_INACTIVE
 
-        g.MapGet("/config", (IntegrationOptions o, IReadOnlyDictionary<string, string> env, WebInvoiceService svc, WebCardService cards) =>
-            Results.Json(WebSetup.ClientConfig(o, env, svc, cards)));
+        g.MapGet("/config", (IntegrationOptions o, IReadOnlyDictionary<string, string> env, WebInvoiceService svc, WebCardService cards, ModuleService modules) =>
+            Results.Json(WebSetup.ClientConfig(o, env, svc, cards, modules)));
 
         // Şirket listesi (şirket seçici); şirketten bağımsız
         g.MapGet("/companies", (CompanyRuntime rt) => Results.Json(CompanySetup.List(rt)));
@@ -186,7 +186,11 @@ public static class GatewaySetup
 
         // Sipariş / teklif (web arayüzüyle aynı servis; WOLVOX'a yazmaz)
         g.MapGet("/documents", (string? type, string? status, string? q, DocumentService svc) => Results.Json(svc.List(type, status, q)));
+        g.MapGet("/documents/price", async (string? type, string? code, PriceLookupService svc, CancellationToken ct) =>
+            DocumentService.IsKnownType(type) ? Results.Json(await svc.LookupAsync(code, ct)) : Results.Json(DocumentService.BadPriceType(), statusCode: 400));
         g.MapGet("/documents/{id}", (string id, DocumentService svc) => Results.Json(svc.Get(id)));
+        g.MapGet("/documents/{id}/pdf", async (string id, HttpContext ctx, DocumentPdfService svc, CancellationToken ct) =>
+            WebSetup.PdfResponse(await svc.BuildAsync(id, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
         g.MapPost("/documents", async (DocumentInputDto i, HttpContext ctx, DocumentService svc, CancellationToken ct) =>
             Results.Json(await svc.SaveAsync(i, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
         g.MapPost("/documents/{id}/status", (string id, DocumentStatusDto i, HttpContext ctx, DocumentService svc) =>
@@ -222,6 +226,20 @@ public static class GatewaySetup
             Results.Json(await svc.DeleteAsync(id, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
         g.MapPost("/collections", async (CollectionInputDto i, HttpContext ctx, CollectionService svc, CancellationToken ct) =>
             Results.Json(await svc.CommitAsync(i, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
+
+        // Şirket bilgileri (belge çıktısındaki firma bloğu + logo): şirket başına; yetki PHP Ayarlar sayfasında (yönetici + şifre)
+        g.MapGet("/settings/company-profile", (CompanyProfileService svc) => Results.Json(svc.Get()));
+        g.MapPost("/settings/company-profile", (CompanyProfileInput i, HttpContext ctx, CompanyProfileService svc) =>
+            Results.Json(svc.Save(i, AuditUser(ctx), ClientIp(ctx))));
+        g.MapPost("/settings/company-profile/logo", (CompanyLogoInput i, HttpContext ctx, CompanyProfileService svc) =>
+            Results.Json(svc.SetLogo(i, AuditUser(ctx), ClientIp(ctx))));
+        g.MapPost("/settings/company-profile/logo/delete", (HttpContext ctx, CompanyProfileService svc) =>
+            Results.Json(svc.ClearLogo(AuditUser(ctx), ClientIp(ctx))));
+
+        // Modül Ayarları: şirket başına aktif / pasif; yetki (yönetici + şifre) PHP Ayarlar sayfasında doğrulanır, geçit yalnızca PHP'yi tanır
+        g.MapGet("/settings/modules", (ModuleService svc) => Results.Json(svc.List()));
+        g.MapPost("/settings/modules", (ModuleSaveInput i, HttpContext ctx, ModuleService svc) =>
+            Results.Json(svc.Save(i, AuditUser(ctx), ClientIp(ctx))));
 
         // Mali müşavir (GİB) ayarı: şirket başına; parola şifreli saklanır ve hiçbir yanıtta dönmez (yalnızca PHP Ayarlar sayfası kullanır)
         g.MapGet("/settings/accountant", (AccountantService svc) => Results.Json(svc.Get()));

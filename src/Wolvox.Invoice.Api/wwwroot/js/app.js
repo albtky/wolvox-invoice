@@ -33,6 +33,50 @@
     sourceDoc: null,        // sipariş / tekliften hazırlanan fatura {id, no, type}: kesilince belge "Faturalandı" olur
   };
 
+  // ---------- modüller (Ayarlar → Modül Ayarları; şirket başına) ----------
+  // Durum açılışta BİR KEZ /me ile gelir (state.me.modules: [{key, name, routes, active}]) ve burada önbelleğe alınır; Modül Ayarları kaydedilince sunucunun
+  // döndürdüğü yeni liste ile değiştirilir (sayfa yenilenmez). Pasif modül: menüden kalkar (.module-off), adresi elle yazılsa da sayfa açılmaz (route()),
+  // sunucu uçları da 423 MODULE_INACTIVE döner (api() bunu yakalayıp menüyü günceller). Listede olmayan modül (eski sunucu / yeni eklenen) AKTİF sayılır.
+  const modState = { byKey: new Map() };
+  const moduleOn = (key) => { const m = modState.byKey.get(key); return !m || m.active !== false; };
+
+  /** Rota (hash; ana sayfa için boş) hangi modüle ait; kayıtlı olmayan rota null. */
+  function moduleOfRoute(hash) {
+    const h = hash === "#" ? "" : hash || "";
+    for (const m of modState.byKey.values()) if ((m.routes || []).includes(h)) return m;
+    return null;
+  }
+
+  /** data-module taşıyan her öğe (menü bağlantıları, hızlı kısayollar, bantlar) modül pasifse gizlenir. hidden özniteliğine dokunulmaz (başka kodlar kullanır). */
+  function applyModules() {
+    for (const e of document.querySelectorAll("[data-module]")) e.classList.toggle("module-off", !moduleOn(e.dataset.module));
+  }
+
+  /** Yeni modül listesi (açılışta /me, kayıttan sonra sunucu yanıtı). Pasiften aktife dönen modülün açılışta atlanan yüklemeleri şimdi yapılır. */
+  function setModules(list) {
+    const before = new Map([...modState.byKey].map(([k, m]) => [k, m.active !== false]));
+    modState.byKey = new Map((Array.isArray(list) ? list : []).filter((m) => m && m.key).map((m) => [m.key, m]));
+    if (state.me) state.me.modules = [...modState.byKey.values()];
+    applyModules();
+    for (const key of ["fatura", "periyodik"])
+      if (before.get(key) === false && moduleOn(key)) { if (key === "fatura") loadRecent(); else refreshRecurringBadge(); }
+  }
+
+  /** Sunucu 423 MODULE_INACTIVE döndü: modül bu oturum açıkken pasife alınmış → menüyü güncelle, açık sayfa o modülse açıklama paneline geç. */
+  function noteModuleInactive(key) {
+    const m = key && modState.byKey.get(key);
+    if (!m || m.active === false) return;
+    m.active = false;
+    applyModules();
+    if (state.me && moduleOfRoute(routeKey()) === m) route();
+  }
+
+  /** Menüdeki ilk aktif sayfanın adresi (ana sayfa pasifken açılış hedefi); hiçbiri yoksa Ayarlar (çekirdek modül, her zaman açık). */
+  function firstActiveRoute() {
+    for (const a of document.querySelectorAll("a.nav-btn[data-module]")) if (moduleOn(a.dataset.module)) return a.getAttribute("href");
+    return "#ayarlar";
+  }
+
   // ---------- para birimi ----------
   const tracksUsd = () => !!(state.customer && state.customer.currency === "$");
   const docCur = () => tracksUsd() ? (state.docCurrency || state.customer.default_document_currency || "TRY") : "TRY";
@@ -234,6 +278,7 @@
     if (r.status === 429) throw new Error("Çok fazla istek; biraz bekleyin.");
     const j = await r.json().catch(() => ({}));
     if (r.status === 400 && j.error_code === "CSRF" && !retried) { await refreshCsrf(); return api(path, opts, true); }
+    if (r.status === 423 && j.error_code === "MODULE_INACTIVE") noteModuleInactive(j.module);   // modül pasife alınmış: menü güncellenir, hata metni olduğu gibi gösterilir
     if (!r.ok && !j.error_code) throw new Error("Sunucu hatası (" + r.status + ").");
     return j;
   }
@@ -279,15 +324,21 @@
   }
 
   let pdfUrl = null;
+  /** PDF önizleme penceresi (EDM fatura görüntüsü ve belge çıktısı ortak). printable: pencerede "Yazdır" düğmesi de gösterilir. */
+  function showPdfDialog(blob, fileName, title, printable) {
+    if (pdfUrl) URL.revokeObjectURL(pdfUrl);
+    pdfUrl = URL.createObjectURL(blob);
+    $("pdf-title").textContent = title;
+    $("pdf-frame").src = pdfUrl;
+    $("pdf-dialog-dl").onclick = () => saveBlob(blob, fileName);
+    const pr = $("pdf-dialog-print");
+    pr.hidden = !printable;
+    pr.onclick = () => { try { $("pdf-frame").contentWindow.focus(); $("pdf-frame").contentWindow.print(); } catch { $("pdf-dialog-dl").click(); } };   // yazdırılamazsa indir
+    $("pdf-dialog").showModal();
+  }
+
   function previewPdf(externalId, name, btn) {
-    return withPdf(externalId, btn, (blob) => {
-      if (pdfUrl) URL.revokeObjectURL(pdfUrl);
-      pdfUrl = URL.createObjectURL(blob);
-      $("pdf-title").textContent = (name || "Fatura") + " · EDM görüntüsü";
-      $("pdf-frame").src = pdfUrl;
-      $("pdf-dialog-dl").onclick = () => saveBlob(blob, pdfName(externalId, name));
-      $("pdf-dialog").showModal();
-    });
+    return withPdf(externalId, btn, (blob) => showPdfDialog(blob, pdfName(externalId, name), (name || "Fatura") + " · EDM görüntüsü", false));
   }
 
   function closePdf() {
@@ -359,6 +410,7 @@
       e.company = state.me.error_code === "UNKNOWN_COMPANY" || state.me.error_code === "COMPANY_UNAVAILABLE";
       throw e;
     }
+    setModules(state.me.modules);   // modül durumu bir kez yüklenir (eski sunucu göndermezse hepsi aktif)
     if (state.me.company && state.me.company.name) {
       $("sum-company-dt").hidden = $("sum-company").hidden = false;
       $("sum-company").textContent = state.me.company.code + " · " + state.me.company.name;
@@ -390,8 +442,8 @@
     const restored = restoreDraft();   // yarım kalan fatura (varsa) geri yüklenir
     renderAll();
     if (restored && state.step === 4) loadPreview();
-    loadRecent();
-    refreshRecurringBadge();   // zamanı gelen periyodik fatura sayısı (üst çubuk rozeti + ana sayfa bandı)
+    if (moduleOn("fatura")) loadRecent();
+    if (moduleOn("periyodik")) refreshRecurringBadge();   // zamanı gelen periyodik fatura sayısı (üst çubuk rozeti + ana sayfa bandı)
     route();
   }
 
@@ -456,7 +508,7 @@
   function renderCardDraftBanners() {
     for (const kind of ["cc", "sc"]) {
       const box = clear($(kind + "-draft"));
-      box.hidden = !hasDraftContent() || state.submitted;
+      box.hidden = !hasDraftContent() || state.submitted || !moduleOn("fatura");   // Fatura modülü pasifse "Faturaya dön" gösterilmez
       if (box.hidden) continue;
       box.append(
         el("div", {}, el("strong", { text: "Devam eden bir fatura var" }),
@@ -470,7 +522,7 @@
   function countOpen() { return !!(ct.session && ct.session.status === "OPEN"); }
   function renderCountBanner() {
     const box = clear($("sc-count"));
-    box.hidden = !countOpen();
+    box.hidden = !countOpen() || !moduleOn("sayim");
     if (box.hidden) return;
     box.append(
       el("div", {}, el("strong", { text: "Devam eden bir sayım var" }),
@@ -1348,6 +1400,7 @@
     } else {
       supBox = el("div", { class: "gp-box gp-box-warn" }, el("small", { text: "WOLVOX tedarikçi carisi" }),
         el("strong", { class: "error-text", text: "Bu VKN/TCKN ile cari yok" }),
+        ...(!moduleOn("cari") ? [el("small", { class: "muted", text: "Cari ekleme (Cari modülü) pasif: yöneticiden açmasını isteyin ya da cariyi WOLVOX'ta açın." })] : [
         el("button", { class: "btn-link", type: "button", text: "Cari ekle ile aç (e-faturadaki bilgilerle)",
           title: "Ünvan, vergi no, vergi dairesi, adres, il, ilçe, telefon ve e-posta e-faturadan forma yazılır; kontrol edip kaydedin",
           onclick: () => prefillCard("#cari-ekle", {
@@ -1358,7 +1411,7 @@
             // Gelen e-faturanın göndereni GİB e-Fatura mükellefidir (TİCARİ/TEMEL/KAMU profil): cari de e-Fatura açılsın
             if (["TICARIFATURA", "TEMELFATURA", "KAMU"].includes(inv.profile)) { segSet("cc-einv", "e-Fatura"); cardChanged("cc"); }
           }) }),
-        el("small", { class: "muted", text: "Satıcının ünvanı, vergi dairesi, adresi, ili, ilçesi, telefonu ve e-postası e-faturadan alınır; kaydetmeden önce kontrol edin." }));
+        el("small", { class: "muted", text: "Satıcının ünvanı, vergi dairesi, adresi, ili, ilçesi, telefonu ve e-postası e-faturadan alınır; kaydetmeden önce kontrol edin." })]));
     }
     const dollarSupplier = !!(sup.selected && sup.selected.currency === "$");
     let rateBoxEl = null;
@@ -1531,8 +1584,8 @@
     return el("div", { class: "chooser" },
       el("strong", { class: "error-text", text: l.selected ? "Başka stok seçin" : "Stok seçin" }), flagBox, input, results,
       el("div", { class: "flags" },
-        el("button", { class: "btn-link", type: "button", text: "Yeni stok kartı aç",
-          onclick: () => prefillCard("#stok-ekle", { "sc-name": l.name, "sc-vat": l.vat_percent }) }),
+        moduleOn("stok") ? el("button", { class: "btn-link", type: "button", text: "Yeni stok kartı aç",
+          onclick: () => prefillCard("#stok-ekle", { "sc-name": l.name, "sc-vat": l.vat_percent }) }) : null,
         l.selected ? el("button", { class: "btn-link", type: "button", text: "Vazgeç",
           onclick: () => { purchase.editing[l.no] = false; renderPurchase(false); } }) : null));
   }
@@ -2177,16 +2230,16 @@
       const title = r.written ? (kind === "cc" ? "Cari kaydedildi: " : "Stok kaydedildi: ") + r.code
         : "Prova tamam: kart WOLVOX'a yazılmadı";
       const actions = el("div", { class: "form-actions" });
-      if (r.written) {
+      if (r.written && moduleOn("fatura")) {
         actions.append(el("button", { class: "btn btn-primary", type: "button", onclick: () => useCard(kind, r.code) },
           icon("doc"), el("span", { text: kind === "cc" ? "Bu cariye fatura kes" : "Faturaya ekle" })));
       }
       if (r.written && purchase.uuid)   // Gelen Faturalar'dan "Cari ekle ile aç" ile gelindiyse alışa işleme ekranına dönülür (yeni kart eşlemeye girer)
         actions.append(el("button", { class: "btn btn-primary", type: "button", onclick: () => { location.hash = "#gelen-faturalar"; } },
           icon("arrow-left"), el("span", { text: "Alışa işlemeye dön" })));
-      if (kind === "sc" && countOpen())   // stok kartı sayım sırasında açıldıysa sayıma kaldığı yerden dönülür (bekleyen okutma tekrarlanır)
+      if (kind === "sc" && countOpen() && moduleOn("sayim"))   // stok kartı sayım sırasında açıldıysa sayıma kaldığı yerden dönülür (bekleyen okutma tekrarlanır)
         actions.append(el("button", { class: "btn btn-primary", type: "button", onclick: returnToCount }, icon("arrow-left"), el("span", { text: "Sayıma devam" })));
-      if (hasDraftContent() && !state.submitted)   // devam eden fatura varsa kartı kullanmadan da dönülebilir (bilgiler korunur)
+      if (hasDraftContent() && !state.submitted && moduleOn("fatura"))   // devam eden fatura varsa kartı kullanmadan da dönülebilir (bilgiler korunur)
         actions.append(el("button", { class: "btn btn-ghost", type: "button", onclick: returnToInvoice }, icon("arrow-left"), el("span", { text: "Faturaya dön" })));
       actions.append(el("button", { class: "btn btn-ghost", type: "button", onclick: () => resetCard(kind) },
         icon("plus"), el("span", { text: kind === "cc" ? "Yeni cari" : "Yeni stok" })));
@@ -2270,7 +2323,7 @@
     const sd = $("source-doc-active");
     sd.hidden = !state.sourceDoc;
     if (state.sourceDoc)
-      $("source-doc-active-text").textContent = (state.sourceDoc.type === "order" ? "Sipariş " : "Teklif ") + state.sourceDoc.no + " faturalanıyor. Fatura kesilince belge “Faturalandı” olur.";
+      $("source-doc-active-text").textContent = (state.sourceDoc.type === "order" ? "Sipariş " : "Teklif ") + state.sourceDoc.no + " faturalanıyor. Fatura kesilince belge “Faturalandı” olur." + (state.sourceDoc.discounted ? " Belgedeki iskontolar birim fiyata yansıtıldı." : "");
     const a = $("recurring-active");
     a.hidden = !state.recurring;
     if (state.recurring)
@@ -2601,13 +2654,17 @@
     setSettingsTab(st.tab || "general");
   }
 
-  // ----- Sekmeler: Hesap ve yönetim | Mali müşavir (şirket başına; yalnızca yönetici) -----
+  // ----- Sekmeler: Hesap ve yönetim | Mali müşavir | Şirket bilgileri | Modül Ayarları (son üçü şirket başına; yalnızca yönetici) -----
   function setSettingsTab(t) {
     st.tab = t;
     segSet("st-tabs", t);
     $("st-pane-general").hidden = t !== "general";
     $("st-pane-accountant").hidden = t !== "accountant";
+    $("st-pane-company").hidden = t !== "company";
+    $("st-pane-modules").hidden = t !== "modules";
     if (t === "accountant") loadAccountant();
+    if (t === "company") loadCompany();
+    if (t === "modules") loadModules();
   }
 
   const ACC_OPTS = [["st-acc-o1", "other_integrator"], ["st-acc-o2", "e_arsiv"], ["st-acc-o3", "e_smm"], ["st-acc-o4", "e_mm"], ["st-acc-o5", "e_okc"]];
@@ -2682,6 +2739,220 @@
     $("st-acc-admin-pw").value = "";
     await loadAccountant();
     alerts(clear($("st-acc-msg")), ["Mali müşavir kaydı silindi."], "alert-ok");
+  }
+
+
+  // ----- Şirket bilgileri (teklif / sipariş çıktısı): şirket başına; yönetici + şifre. Logo seçilince önizlenir, "Kaydet" ile yüklenir. -----
+  const CO_FIELDS = [["st-co-trade", "trade_name"], ["st-co-address", "address"], ["st-co-phone", "phone"], ["st-co-email", "email"], ["st-co-web", "website"],
+    ["st-co-taxoffice", "tax_office"], ["st-co-taxno", "tax_number"], ["st-co-mersis", "mersis"], ["st-co-bank", "bank_info"],
+    ["st-co-payment", "payment_terms"], ["st-co-delivery", "delivery_terms"], ["st-co-validity", "validity_terms"]];
+  const coLogo = { has: false, url: null, pending: null, remove: false, maxKb: 512 };
+
+  function renderLogo() {
+    const box = clear($("st-logo-preview")), url = coLogo.remove ? null : coLogo.pending ? coLogo.pending.dataUrl : coLogo.url;
+    if (url) box.append(el("img", { src: url, alt: "Şirket logosu" }));
+    else box.append(el("span", { class: "muted", text: coLogo.remove ? "Logo kaldırılacak (Kaydet ile)" : "Logo yüklenmedi" }));
+    const rm = $("st-logo-remove"), label = rm.querySelector("span");
+    rm.hidden = !(coLogo.pending || coLogo.remove || coLogo.has);
+    label.textContent = coLogo.pending ? "Seçimi geri al" : coLogo.remove ? "Kaldırmayı geri al" : "Logoyu kaldır";
+    $("st-logo-hint").textContent = coLogo.pending ? "Yeni logo seçildi; “Kaydet” ile yüklenir."
+      : "PNG ya da JPEG, en çok " + coLogo.maxKb + " KB. Çıktının sol üstünde görünür; yeni logo “Kaydet” ile yüklenir.";
+  }
+
+  function pickLogo(file) {
+    const box = clear($("st-co-msg"));
+    if (!file) return;
+    if (!["image/png", "image/jpeg"].includes(file.type)) { alerts(box, ["Logo PNG ya da JPEG olmalı."], "alert-error"); return; }
+    if (file.size > coLogo.maxKb * 1024) { alerts(box, ["Logo en çok " + coLogo.maxKb + " KB olabilir (seçilen: " + Math.ceil(file.size / 1024) + " KB). Daha küçük bir dosya seçin."], "alert-error"); return; }
+    const fr = new FileReader();
+    fr.onload = () => { coLogo.pending = { dataUrl: String(fr.result) }; coLogo.remove = false; renderLogo(); };
+    fr.onerror = () => alerts(box, ["Logo dosyası okunamadı."], "alert-error");
+    fr.readAsDataURL(file);
+  }
+
+  function undoLogo() {
+    if (coLogo.pending) coLogo.pending = null; else if (coLogo.remove) coLogo.remove = false; else if (coLogo.has) coLogo.remove = true;
+    $("st-logo-file").value = "";
+    renderLogo();
+  }
+
+  let coSeq = 0;   // üst üste başlayan okumalardan yalnızca SONUNCUSU uygulanır (gecikmiş eski yanıt, yazılanı ezmesin)
+  async function loadCompany() {
+    const box = clear($("st-co-msg")), seq = ++coSeq;
+    let r;
+    try { r = await api("/settings/company-profile"); }
+    catch (e) { if (seq === coSeq) alerts(box, [e.message], "alert-error"); return; }
+    if (seq !== coSeq) return;
+    if (r.error_code) { alerts(box, r.errors || ["Şirket bilgileri okunamadı."], "alert-error"); return; }
+    const co = state.me.company;
+    $("st-co-company").textContent = (co ? "Şirket: " + co.code + " · " + co.name + ". " : "")
+      + "Teklif ve sipariş çıktılarının (PDF / Yazdır) üst bilgisi ve altındaki koşullar. Her şirket için ayrıca girilir; boş bırakılan alan çıktıda görünmez.";
+    const f = r.fields || {};
+    for (const [id, key] of CO_FIELDS) $(id).value = f[key] || "";
+    const seed = $("st-co-seed");
+    seed.hidden = r.source !== "suggested";
+    seed.textContent = "Bu şirket için henüz kayıt yok: alanlar şirket adından ve EDM satıcı bilgisinden önerildi, çıktılar da kaydedene kadar bu öneriyi kullanır. Eksikleri (adres, banka / IBAN, koşullar) doldurup “Kaydet”e basın.";
+    coLogo.has = !!r.has_logo; coLogo.url = r.logo_data_url || null; coLogo.pending = null; coLogo.remove = false; coLogo.maxKb = r.max_logo_kb || 512;
+    $("st-logo-file").value = "";
+    renderLogo();
+  }
+
+  async function saveCompany(ev) {
+    ev.preventDefault();
+    const box = clear($("st-co-msg")), btn = $("st-co-save"), pw = $("st-co-admin-pw").value;
+    if (!$("st-co-trade").value.trim()) { alerts(box, ["Ünvan boş olamaz (çıktının başlığında görünür)."], "alert-error"); $("st-co-trade").focus(); return; }
+    if (!pw) { alerts(box, ["Önce yönetici şifrenizi girin."], "alert-error"); $("st-co-admin-pw").focus(); return; }
+    const body = { current_password: pw };
+    for (const [id, key] of CO_FIELDS) body[key] = $(id).value.trim() || null;
+    btn.disabled = true;
+    const fail = (list, code) => { btn.disabled = false; alerts(clear($("st-co-msg")), list, "alert-error"); if (code === "BAD_PASSWORD") $("st-co-admin-pw").value = ""; };
+    let r;
+    try { r = await api("/settings/company-profile", { method: "POST", body }); }
+    catch (e) { fail([e.message]); return; }
+    if (r.error_code) { fail(r.errors || ["Kaydedilemedi."], r.error_code); return; }
+    const done = ["Şirket bilgileri kaydedildi."];
+    if (coLogo.pending || coLogo.remove) {
+      let l;
+      try {
+        l = coLogo.pending ? await api("/settings/company-profile/logo", { method: "POST", body: { data_base64: coLogo.pending.dataUrl, current_password: pw } })
+          : await api("/settings/company-profile/logo/delete", { method: "POST", body: { current_password: pw } });
+      } catch (e) { fail(["Şirket bilgileri kaydedildi ancak logo işlenemedi: " + e.message]); return; }
+      if (l.error_code) { fail(["Şirket bilgileri kaydedildi ancak logo işlenemedi: " + (l.errors || []).join(" ")], l.error_code); return; }
+      done.push(coLogo.pending ? "Logo yüklendi." : "Logo kaldırıldı.");
+    }
+    $("st-co-admin-pw").value = "";
+    btn.disabled = false;
+    await loadCompany();
+    alerts(clear($("st-co-msg")), done, "alert-ok");
+  }
+
+  // ----- Modül Ayarları (şirket başına; yönetici + şifre) -----
+  // Anahtarlar ve bağımlılıklar sunucudan gelir (merkezi kayıt: ModuleRegistry). Bağlı modüller birlikte değişir: ana modül kapatılınca ona bağlı aktif modüller de
+  // kapanacak olarak işaretlenir, bağımlı modül açılınca gerekli ana modüller de açılır; hepsi onay penceresinde / satır notunda görünür. Sunucu aynı kuralı yeniden denetler.
+  const md = { items: [], orig: new Map(), pending: new Map(), notes: new Map(), saving: false };
+
+  function mdSetItems(items) {
+    md.items = items || [];
+    md.orig = new Map(md.items.map((m) => [m.key, !!m.active]));
+    md.pending = new Map(md.orig);
+    md.notes = new Map();
+  }
+  const mdName = (key) => { const m = md.items.find((x) => x.key === key); return m ? m.name : key; };
+  const mdChanges = () => [...md.pending].filter(([k, v]) => md.orig.get(k) !== v);
+
+  /** key'in ilişki kapanışı (depends_on: gerekli ana modüller · dependents: ona bağlı modüller), key hariç. */
+  function mdClosure(key, rel) {
+    const seen = new Set(), stack = [key];
+    while (stack.length) {
+      const cur = stack.pop(), m = md.items.find((x) => x.key === cur);
+      for (const d of (m && m[rel]) || []) if (!seen.has(d.key)) { seen.add(d.key); stack.push(d.key); }
+    }
+    return [...seen];
+  }
+
+  function mdToggle(m, want) {
+    md.notes = new Map();
+    if (want) {
+      const need = mdClosure(m.key, "depends_on").filter((k) => !md.pending.get(k));
+      md.pending.set(m.key, true);
+      for (const k of need) md.pending.set(k, true);
+      if (need.length) md.notes.set(m.key, "Gerekli " + (need.length > 1 ? "modüller" : "modül") + " de açılacak: " + need.map(mdName).join(", ") + ".");
+    } else {
+      const bound = mdClosure(m.key, "dependents").filter((k) => md.pending.get(k));
+      md.pending.set(m.key, false);
+      for (const k of bound) md.pending.set(k, false);
+      if (bound.length) md.notes.set(m.key, "Buna bağlı " + (bound.length > 1 ? "modüller" : "modül") + " de pasife alınacak: " + bound.map(mdName).join(", ") + ".");
+    }
+    mdRender();
+  }
+
+  function mdRow(m) {
+    const on = md.pending.get(m.key), changed = on !== md.orig.get(m.key);
+    const input = el("input", { type: "checkbox", role: "switch", "aria-label": m.name + " modülü", checked: on, disabled: m.core || md.saving });
+    input.addEventListener("change", () => mdToggle(m, input.checked));
+    const deps = (m.depends_on || []).map((d) => d.name);
+    return el("div", { class: "md-row" + (on ? "" : " off") + (changed ? " changed" : ""), "data-key": m.key },
+      el("span", { class: "icon-tile", "aria-hidden": "true" }, icon(m.icon || "doc")),
+      el("div", { class: "md-main" },
+        el("strong", { text: m.name }),
+        el("small", { text: m.description }),
+        el("div", { class: "md-meta" },
+          m.core ? badge("Her zaman açık", "badge-info", "shield") : null,
+          m.admin_only ? badge("Yalnızca yönetici", "") : null,
+          deps.length ? badge("Gerektirir: " + deps.join(", "), "") : null,
+          m.updated_at ? badge("Son değişiklik: " + ctWhen(m.updated_at) + (m.updated_by ? " · " + ctWho(m.updated_by) : ""), "") : null)),
+      el("label", { class: "switch" }, input, el("span", { text: on ? "Aktif" : "Pasif" })),
+      el("div", { class: "md-note", text: md.notes.get(m.key) || "" }));
+  }
+
+  function mdRender() {
+    const list = clear($("st-md-list")), n = mdChanges().length;
+    list.append(...md.items.map(mdRow));
+    $("st-md-save").disabled = n === 0 || md.saving;
+    $("st-md-reset").disabled = n === 0 || md.saving;
+    $("st-md-status").textContent = n ? n + " değişiklik kaydedilmeyi bekliyor." : "";
+  }
+
+  let mdSeq = 0;
+  async function loadModules() {
+    const box = clear($("st-md-msg")), seq = ++mdSeq;
+    let r;
+    try { r = await api("/settings/modules"); }
+    catch (e) { if (seq === mdSeq) alerts(box, [e.message], "alert-error"); return; }
+    if (seq !== mdSeq) return;
+    if (r.error_code) { alerts(box, r.errors || ["Modül ayarları okunamadı."], "alert-error"); return; }
+    const co = state.me.company;
+    $("st-md-company").textContent = (co ? "Şirket: " + co.code + " · " + co.name + ". " : "")
+      + "Kullanmadığınız modülleri pasife alın: menüden kalkar ve adresi elle yazılsa da açılmaz. Verileriniz silinmez; tekrar aktif edince olduğu gibi geri gelir. Bu ayar yalnızca bu şirket için geçerlidir.";
+    mdSetItems(r.items);
+    mdRender();
+  }
+
+  /** Pasife alma onayı (confirm() gömülü tarayıcılarda görünmez → sayfa içi pencere). Onaylanırsa true. */
+  function mdConfirmOff(keys) {
+    return new Promise((resolve) => {
+      const dlg = $("md-confirm"), list = clear($("md-confirm-list"));
+      $("md-confirm-text").textContent = (keys.length > 1 ? "Bu modüller" : "Bu modül") + " pasife alınırsa menüden kaldırılır ve erişilemez olur. Mevcut verileriniz silinmez.";
+      for (const k of keys) list.append(el("li", { text: mdName(k) }));
+      let answered = false;
+      const finish = (ok) => { if (answered) return; answered = true; resolve(ok); if (dlg.open) dlg.close(); };
+      dlg.addEventListener("close", () => finish(false), { once: true });   // Esc
+      $("md-confirm-ok").onclick = () => finish(true);
+      $("md-confirm-cancel").onclick = () => finish(false);
+      $("md-confirm-x").onclick = () => finish(false);
+      dlg.showModal();
+    });
+  }
+
+  async function mdSave() {
+    const box = clear($("st-md-msg")), changes = mdChanges();
+    if (!changes.length || md.saving) return;
+    const pw = $("st-md-admin-pw").value;
+    if (!pw) { alerts(box, ["Önce yönetici şifrenizi girin."], "alert-error"); $("st-md-admin-pw").focus(); return; }
+    const off = changes.filter(([, v]) => !v).map(([k]) => k);
+    if (off.length && !(await mdConfirmOff(off))) return;
+    md.saving = true; mdRender();
+    let r;
+    try { r = await api("/settings/modules", { method: "POST", body: { modules: changes.map(([key, active]) => ({ key, active })), current_password: pw } }); }
+    catch (e) { md.saving = false; mdRender(); alerts(box, [e.message], "alert-error"); return; }
+    md.saving = false;
+    if (r.error_code) {
+      alerts(box, r.errors || ["Kaydedilemedi."], "alert-error");
+      if (r.error_code === "BAD_PASSWORD") $("st-md-admin-pw").value = "";
+      mdRender();
+      return;
+    }
+    $("st-md-admin-pw").value = "";
+    mdSetItems(r.items);
+    setModules(r.modules);   // önbellek + menü anında güncellenir (sayfa yenilenmez)
+    mdRender();
+    alerts(clear(box), ["Modül ayarları kaydedildi. Menü güncellendi."], "alert-ok");
+  }
+
+  function mdReset() {
+    md.pending = new Map(md.orig); md.notes = new Map();
+    clear($("st-md-msg"));
+    mdRender();
   }
 
   function renderAccount() {
@@ -3787,17 +4058,34 @@
   const dcMsg = (list, cls) => alerts(clear($("dc-msg")), list, cls);
   const deMsg = (list, cls) => alerts(clear($("de-msg")), list, cls);
 
-  function dcTotals(lines) {
-    let excl = 0, gross = 0;
-    for (const l of lines) {
-      const q = Number(l.quantity), p = Number(l.price);
-      if (!(q > 0) || !(p >= 0) || Number.isNaN(p)) continue;
-      let n, g;
-      if (l.includesVat) { g = round(q * p, 2); n = round(g / (1 + l.vat_rate / 100), 2); }
-      else { n = round(q * p, 2); g = n + round(n * l.vat_rate / 100, 2); }
-      excl += n; gross += g;
+  /**
+   * Satır tutarları — sunucudaki DocumentTotals.Line ile AYNI kural (2 hane, yarım yukarı): iskonto KDV hariç fiyatta matraha, KDV dahil fiyatta KDV dahil tutara uygulanır;
+   * iskonto 0 iken eski hesapla birebir aynıdır. Tutarlar bilgi amaçlıdır (faturada WOLVOX hesabı geçerli).
+   */
+  function dcLineAmounts(l) {
+    const q = Number(l.quantity), p = Number(l.price);
+    if (!(q > 0) || !(p >= 0) || Number.isNaN(p)) return null;
+    const d = Number(l.discount) > 0 ? Number(l.discount) : 0, rate = Number(l.vat_rate), div = 1 + rate / 100;
+    let base, net, vat, gross;
+    if (l.includesVat) {
+      const g0 = round(q * p, 2);
+      gross = round(g0 - round(g0 * d / 100, 2), 2);
+      net = round(gross / div, 2); vat = round(gross - net, 2); base = round(g0 / div, 2);
+    } else {
+      base = round(q * p, 2); net = round(base - round(base * d / 100, 2), 2);
+      vat = round(net * rate / 100, 2); gross = round(net + vat, 2);
     }
-    return { excl, vat: gross - excl, gross };
+    return { base, disc: Math.max(round(base - net, 2), 0), net, vat, gross };
+  }
+
+  function dcTotals(lines) {
+    let base = 0, disc = 0, excl = 0, vat = 0, gross = 0;
+    for (const l of lines) {
+      const a = dcLineAmounts(l);
+      if (!a) continue;
+      base += a.base; disc += a.disc; excl += a.net; vat += a.vat; gross += a.gross;
+    }
+    return { base: round(base, 2), disc: round(disc, 2), excl: round(excl, 2), vat: round(vat, 2), gross: round(gross, 2) };
   }
 
   function dcSetType(type) {
@@ -3807,7 +4095,7 @@
     $("dc-desc").textContent = quote ? "Cari ve stok kartlarıyla teklif hazırlayın, durumunu izleyin, siparişe çevirin ya da faturaya aktarın."
       : "Cari ve stok kartlarıyla sipariş girin, durumunu izleyin ve faturaya aktarın.";
     $("dc-new-text").textContent = quote ? "Yeni teklif" : "Yeni sipariş";
-    $("de-valid-wrap").hidden = !quote;
+    $("de-valid-lbl").textContent = quote ? "Geçerlilik tarihi" : "Teslim tarihi";
     const seg = clear($("dc-status"));
     for (const [v, t] of [["", "Tümü"], ...Object.entries(DC_STATUS[dc.type]).map(([k, x]) => [k, x[0]])])
       seg.append(el("button", { type: "button", "data-v": v, class: v === dc.status ? "active" : "", text: t }));
@@ -3831,10 +4119,12 @@
       const expired = d.type === "QUOTE" && d.valid_until && d.valid_until < today && ["DRAFT", "SENT"].includes(d.status);
       return el("div", { class: "ct-sess" + (["INVOICED", "CANCELLED", "REJECTED", "ORDERED"].includes(d.status) ? " closed" : "") },
         el("div", { class: "ct-sess-main" }, el("strong", { text: d.no + " · " + d.customer_name }),
-          el("small", { class: "muted", text: [shortDate(d.date), d.valid_until ? "geçerlilik " + shortDate(d.valid_until) : null, d.line_count + " kalem", d.invoice_no ? "fatura " + d.invoice_no : null, d.note].filter(Boolean).join(" · ") })),
+          el("small", { class: "muted", text: [shortDate(d.date), d.valid_until ? (d.type === "ORDER" ? "teslim " : "geçerlilik ") + shortDate(d.valid_until) : null, d.line_count + " kalem", d.invoice_no ? "fatura " + d.invoice_no : null, d.note].filter(Boolean).join(" · ") })),
         el("div", { class: "ct-sess-end" }, badge(stText, stCls), expired ? badge("Süresi doldu", "badge-warn") : null,
           el("strong", { class: "num", text: AMT(d.total_gross, d.price_currency) }),
-          el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Aç", onclick: () => deOpen(d.id) })));
+          el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Aç", onclick: () => deOpen(d.id) }),
+          el("button", { class: "btn btn-ghost btn-sm btn-act", type: "button", title: "Yazdır", "aria-label": d.no + " yazdır", onclick: (e) => docOutput(d.id, "print", e.currentTarget, dcListErr) }, icon("print")),
+          el("button", { class: "btn btn-ghost btn-sm btn-act", type: "button", title: "PDF indir", "aria-label": d.no + " PDF indir", onclick: (e) => docOutput(d.id, "download", e.currentTarget, dcListErr) }, icon("download"))));
     })));
   }
 
@@ -3853,7 +4143,7 @@
     for (const id of ["de-date", "de-valid", "de-note", "de-stock-q", "de-customer-q", "de-save"]) $(id).disabled = ro;
     for (const b of document.querySelectorAll("#de-cur button")) b.disabled = ro;
     $("de-save").hidden = ro;
-    $("de-print").hidden = !d;
+    $("de-print").hidden = !d; $("de-pdf").hidden = !d;
     $("de-toorder").hidden = !(d && quote && DC_EDITABLE.quote.includes(d.status));
     $("de-invoice").hidden = !(d && DC_EDITABLE[dc.type].includes(d.status));
     const st = $("de-state"), sel = $("de-status-select");
@@ -3882,6 +4172,7 @@
         inp.addEventListener("input", () => { onv(parseTr(inp.value)); dc.dirty = true; upd(); }); return inp; };
       const vat = el("select", { "aria-label": "KDV", disabled: ro }, rates.map((r) => el("option", { value: String(r), text: "%" + r })));
       vat.value = String(l.vat_rate); vat.addEventListener("change", () => { l.vat_rate = Number(vat.value); dc.dirty = true; upd(); });
+      const disc = num_(l.discount > 0 ? l.discount : null, (v) => { l.discount = v; }, "0"); disc.classList.add("dc-disc"); disc.setAttribute("aria-label", "İskonto yüzdesi");
       const incl = el("select", { "aria-label": "Fiyat türü", disabled: ro }, el("option", { value: "0", text: "KDV hariç" }), el("option", { value: "1", text: "KDV dahil" }));
       incl.value = l.includesVat ? "1" : "0"; incl.addEventListener("change", () => { l.includesVat = incl.value === "1"; dc.dirty = true; upd(); });
       upd();
@@ -3892,6 +4183,7 @@
           el("label", {}, el("span", { class: "lbl", text: "Birim fiyat (" + cur + ")" }), num_(l.price, (v) => { l.price = v; }, "0,00")),
           el("label", {}, el("span", { class: "lbl", text: "Fiyat" }), incl),
           el("label", {}, el("span", { class: "lbl", text: "KDV" }), vat),
+          el("label", {}, el("span", { class: "lbl", text: "İskonto %" }), disc),
           el("div", { class: "dc-line-sum" }, el("span", { class: "lbl", text: "Tutar (KDV dahil)" }), total),
           ro ? null : el("button", { class: "btn btn-ghost btn-sm", type: "button", title: "Satırı kaldır", onclick: () => { dc.lines.splice(i, 1); dc.dirty = true; deRenderLines(); } }, icon("x"))));
     }));
@@ -3901,7 +4193,10 @@
   function deRenderTotals() {
     const t = dcTotals(dc.lines), cur = dc.currency === "USD" ? "USD" : "TRY", box = clear($("de-totals"));
     if (!dc.lines.length) return;
-    box.append(el("div", {}, el("span", { class: "muted", text: "Ara toplam (KDV hariç)" }), el("strong", { class: "num", text: AMT(t.excl, cur) })),
+    const disc = t.disc > 0;
+    box.append(el("div", {}, el("span", { class: "muted", text: disc ? "Ara toplam (KDV hariç, iskonto öncesi)" : "Ara toplam (KDV hariç)" }), el("strong", { class: "num", text: AMT(disc ? t.base : t.excl, cur) })),
+      disc ? el("div", { class: "dc-disc-row" }, el("span", { text: "İskonto" }), el("strong", { class: "num", text: "−" + AMT(t.disc, cur) })) : null,
+      disc ? el("div", {}, el("span", { class: "muted", text: "KDV hariç toplam" }), el("strong", { class: "num", text: AMT(t.excl, cur) })) : null,
       el("div", {}, el("span", { class: "muted", text: "KDV" }), el("strong", { class: "num", text: AMT(t.vat, cur) })),
       el("div", { class: "dc-grand" }, el("span", { text: "Genel toplam" }), el("strong", { class: "num", text: AMT(t.gross, cur) })),
       el("small", { class: "muted", text: "Tutarlar bilgi amaçlıdır; fatura kesiminde WOLVOX hesabı geçerlidir." }));
@@ -3925,7 +4220,7 @@
     dc.customer = { code: d.customer_code, name: d.customer_name };
     dc.date = d.date; dc.valid = d.valid_until || ""; dc.currency = d.price_currency; dc.note = d.note || "";
     dc.lines = d.lines.map((l) => ({ stock_code: l.stock_code, name: l.description || "", description: l.description || null, barcode: l.barcode, unit: l.unit,
-      quantity: l.quantity, price: l.price, includesVat: l.price_includes_vat, vat_rate: l.vat_rate }));
+      quantity: l.quantity, price: l.price, includesVat: l.price_includes_vat, vat_rate: l.vat_rate, discount: l.discount_rate > 0 ? l.discount_rate : null }));
     clear($("de-msg")); clear($("de-stock-results")); $("de-stock-q").value = "";
     deFill(); deShow(true);
     // Ürün adları stok kartından (açıklama boşsa)
@@ -3935,9 +4230,10 @@
 
   function dePayload() {
     return {
-      id: dc.id, type: dc.type, customer_code: dc.customer && dc.customer.code, date: $("de-date").value || null, valid_until: dc.type === "quote" ? ($("de-valid").value || null) : null,
+      id: dc.id, type: dc.type, customer_code: dc.customer && dc.customer.code, date: $("de-date").value || null, valid_until: $("de-valid").value || null,   // teklif: geçerlilik, sipariş: teslim tarihi
       price_currency: dc.currency, note: $("de-note").value.trim() || null,
-      lines: dc.lines.map((l) => ({ stock_code: l.stock_code, description: l.description, quantity: l.quantity, price: l.price, price_includes_vat: !!l.includesVat, vat_rate: l.vat_rate })),
+      lines: dc.lines.map((l) => ({ stock_code: l.stock_code, description: l.description, quantity: l.quantity, price: l.price, price_includes_vat: !!l.includesVat, vat_rate: l.vat_rate,
+        discount_rate: l.discount > 0 ? l.discount : 0 })),
     };
   }
 
@@ -3950,6 +4246,7 @@
     dc.lines.forEach((l, i) => {
       if (!(Number(l.quantity) > 0)) problems.push((i + 1) + ". satır: adet girin.");
       if (l.price === null || l.price === undefined || Number.isNaN(l.price) || l.price < 0) problems.push((i + 1) + ". satır: birim fiyat girin.");
+      if (l.discount !== null && l.discount !== undefined && (Number.isNaN(l.discount) || l.discount < 0 || l.discount > 100)) problems.push((i + 1) + ". satır: iskonto %0–100 arasında olmalı.");
     });
     if (problems.length) { deMsg(problems, "alert-error"); return false; }
     dc.busy = true; $("de-save").disabled = true;
@@ -3980,11 +4277,11 @@
     const existing = dc.lines.find((l) => l.stock_code === s.code);
     if (existing) { existing.quantity = (Number(existing.quantity) || 0) + 1; dc.dirty = true; deRenderLines(); return; }
     const line = { stock_code: s.code, name: s.name, description: null, barcode: s.barcode, unit: s.unit, quantity: 1, price: null, includesVat: false,
-      vat_rate: s.vat_rate !== null && s.vat_rate !== undefined ? Number(s.vat_rate) : 20, hint: null };
+      vat_rate: s.vat_rate !== null && s.vat_rate !== undefined ? Number(s.vat_rate) : 20, discount: null, hint: null };
     dc.lines.push(line); dc.dirty = true; deRenderLines();
     // Satış fiyatı 1 (WOLVOX, KDV hariç) belge para birimindeyse otomatik gelir; değilse elle girilir
     try {
-      const r = await api("/prices/lookup?code=" + encodeURIComponent(s.code));
+      const r = await api("/documents/price?type=" + dc.type + "&code=" + encodeURIComponent(s.code));   // Fiyat Gör modülünden bağımsız uç (o modül pasifken de çalışır)
       const it = r && r.item;
       if (it && it.price_excl !== null && it.price_excl !== undefined) {
         const want = dc.currency === "USD" ? "USD" : "TRY";
@@ -4046,10 +4343,12 @@
       }
       reset();   // yeni sihirbaz oturumu (yeni client_id)
       state.customer = customer; state.docCurrency = null;
-      state.lines = d.lines.map((l) => newLine(stocks[l.stock_code], { quantity: l.quantity, price: l.price, includesVat: l.price_includes_vat, vatRate: l.vat_rate, description: l.description || null }));
+      // Fatura sihirbazında satır iskontosu yok: belgedeki iskonto birim fiyata yansıtılır (4 hane); kullanıcı 4. adımda toplamı kontrol eder
+      state.lines = d.lines.map((l) => newLine(stocks[l.stock_code], { quantity: l.quantity, price: l.discount_rate > 0 ? round(l.price * (1 - l.discount_rate / 100), 4) : l.price,
+        includesVat: l.price_includes_vat, vatRate: l.vat_rate, description: l.description || null }));
       state.priceCurrency = d.price_currency === "USD" ? "USD" : "TRY";
       state.note = dcLabel(d.type === "ORDER" ? "order" : "quote") + " " + d.no; $("inv-note").value = state.note;
-      state.sourceDoc = { id: d.id, no: d.no, type: d.type === "ORDER" ? "order" : "quote" };
+      state.sourceDoc = { id: d.id, no: d.no, type: d.type === "ORDER" ? "order" : "quote", discounted: d.lines.some((l) => l.discount_rate > 0) };
       if (tracksUsd() || usesUsd()) await ensureRate();
       state.preview = null;
       state.step = stepError(2) ? 2 : 4;
@@ -4070,34 +4369,69 @@
     try { await invoiceDocument(dc.doc, (m) => deMsg(m, "alert-error")); } finally { btn.disabled = false; }
   }
 
-  // ----- yazdır / PDF (tarayıcının yazdırma penceresi; "PDF olarak kaydet" seçilebilir) -----
-  function dePrint() {
-    const d = dc.doc;
-    if (!d) return;
-    const cur = d.price_currency === "USD" ? "USD" : "TRY", t = dcTotals(dc.lines);
-    const company = state.me && state.me.company ? state.me.company.name : "";
-    const box = clear($("dc-print"));
-    box.append(
-      el("div", { class: "pr-head" }, el("div", {}, el("h1", { text: dcLabel(d.type === "ORDER" ? "order" : "quote").toLocaleUpperCase("tr-TR") }), el("p", { text: d.no })), el("div", { class: "pr-company", text: company })),
-      el("div", { class: "pr-meta" },
-        el("div", {}, el("small", { text: "Cari" }), el("strong", { text: d.customer_name }), el("span", { text: d.customer_code })),
-        el("div", {}, el("small", { text: "Tarih" }), el("strong", { text: shortDate(d.date) }), d.valid_until ? el("span", { text: "Geçerlilik: " + shortDate(d.valid_until) }) : null)),
-      el("table", { class: "pr-table" },
-        el("thead", {}, el("tr", {}, ["#", "Ürün", "Adet", "Birim fiyat", "KDV", "Tutar"].map((h) => el("th", { text: h })))),
-        el("tbody", {}, dc.lines.map((l, i) => { const lt = dcTotals([l]);
-          return el("tr", {}, el("td", { text: String(i + 1) }), el("td", {}, el("strong", { text: l.description || l.name }), el("br"), el("small", { text: [l.stock_code, l.barcode].filter(Boolean).join(" · ") })),
-            el("td", { class: "r", text: num.format(l.quantity) + (l.unit ? " " + l.unit : "") }), el("td", { class: "r", text: AMT(l.price, cur) + (l.includesVat ? " (KDV dahil)" : "") }),
-            el("td", { class: "r", text: "%" + l.vat_rate }), el("td", { class: "r", text: AMT(lt.gross, cur) })); }))),
-      el("div", { class: "pr-totals" },
-        el("div", {}, el("span", { text: "Ara toplam (KDV hariç)" }), el("strong", { text: AMT(t.excl, cur) })),
-        el("div", {}, el("span", { text: "KDV" }), el("strong", { text: AMT(t.vat, cur) })),
-        el("div", { class: "pr-grand" }, el("span", { text: "Genel toplam" }), el("strong", { text: AMT(t.gross, cur) }))),
-      d.note ? el("p", { class: "pr-note", text: "Not: " + d.note }) : null);
-    box.hidden = false;
-    document.body.classList.add("printing-doc");
-    const done = () => { document.body.classList.remove("printing-doc"); box.hidden = true; window.removeEventListener("afterprint", done); };
-    window.addEventListener("afterprint", done);
-    window.print();
+  // ----- yazdır / PDF -----
+  // Çıktı SUNUCUDA tek şablondan (DocumentPrintTemplate) PDF olarak üretilir; "Yazdır" ve "PDF İndir" AYNI dosyayı kullanır (görünüm birebir aynı, logo ve yazı tipi gömülü,
+  // şirketin kendi bilgileri). Yazdır: PDF gizli çerçevede açılıp tarayıcının yazdırma penceresi / önizlemesi çağrılır; tarayıcı bunu desteklemezse önizleme penceresi açılır.
+  const DOC_PDF_FAIL = "PDF oluşturulamadı. Lütfen tekrar deneyin; sorun sürerse yöneticinize bildirin.";
+  const dcListErr = (list) => { dcMsg(list, "alert-error"); window.scrollTo({ top: 0, behavior: "smooth" }); };
+
+  async function fetchDocPdf(id) {
+    let r;
+    try { r = await fetch(apiUrl("/documents/" + encodeURIComponent(id) + "/pdf"), { credentials: "same-origin", headers: withCompany({}) }); }
+    catch { throw new Error("Sunucuya ulaşılamadı; bağlantınızı kontrol edip tekrar deneyin."); }
+    if (r.status === 401) { location.replace(CFG.login); throw new Error("Oturum kapandı."); }
+    if (r.status === 429) throw new Error("Çok fazla istek; biraz bekleyin.");
+    if (!r.ok || !(r.headers.get("content-type") || "").includes("pdf")) {
+      const j = await r.json().catch(() => ({}));
+      if (r.status === 423 && j.error_code === "MODULE_INACTIVE") noteModuleInactive(j.module);
+      throw new Error((j.errors && j.errors[0]) || (r.status === 404 ? "Teklif / sipariş bulunamadı (silinmiş olabilir). Listeyi yenileyip tekrar deneyin." : DOC_PDF_FAIL));
+    }
+    const m = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(r.headers.get("content-disposition") || "");
+    let name = "belge.pdf";
+    if (m) { try { name = decodeURIComponent(m[1]); } catch { name = m[1]; } }
+    return { blob: new Blob([await r.arrayBuffer()], { type: "application/pdf" }), name };
+  }
+
+  /** PDF'i gizli çerçevede yazdırır (tarayıcının yazdırma penceresi / önizlemesi açılır). Açılamazsa false: çağıran önizleme penceresine düşer. */
+  function printPdfBlob(blob) {
+    return new Promise((resolve) => {
+      const url = URL.createObjectURL(blob);
+      const frame = el("iframe", { class: "print-frame", title: "Yazdırılacak belge", "aria-hidden": "true", tabindex: "-1" });
+      let settled = false;
+      const cleanup = () => { frame.remove(); URL.revokeObjectURL(url); };
+      const giveUp = () => { if (settled) return; settled = true; cleanup(); resolve(false); };
+      const timer = setTimeout(giveUp, 10000);   // çerçeve hiç yüklenmedi
+      frame.addEventListener("load", () => {
+        if (settled) return;
+        setTimeout(() => {   // PDF görüntüleyicisi sayfaları çizsin
+          if (settled) return;
+          try { frame.contentWindow.focus(); frame.contentWindow.print(); } catch { giveUp(); return; }
+          settled = true; clearTimeout(timer); resolve(true);
+          setTimeout(cleanup, 5 * 60 * 1000);
+        }, 400);
+      });
+      document.body.append(frame);
+      frame.src = url;
+    });
+  }
+
+  /** Teklif / sipariş çıktısı. mode: "print" (yazdırma penceresi) | "download" (PDF indir). errFn(list): hatanın gösterileceği yer. Basılan düğme beklerken kilitlenir. */
+  async function docOutput(id, mode, btn, errFn) {
+    const text = btn.querySelector("span"), old = text ? text.textContent : "";
+    btn.disabled = true; btn.classList.add("busy"); if (text) text.textContent = "Hazırlanıyor…";
+    try {
+      const { blob, name } = await fetchDocPdf(id);
+      if (mode === "download") saveBlob(blob, name);
+      else if (!(await printPdfBlob(blob))) showPdfDialog(blob, name, name, true);   // tarayıcı çerçeveden yazdırmayı desteklemedi → önizleme (Yazdır / İndir)
+    } catch (e) { errFn([e.message]); }
+    finally { btn.disabled = false; btn.classList.remove("busy"); if (text) text.textContent = old; }
+  }
+
+  /** Editördeki düğmeler: PDF kayıtlı belgeden üretilir, bekleyen değişiklik önce kaydedilir (Faturaya aktar / Siparişe çevir ile aynı kural). */
+  async function deOutput(mode, btn) {
+    if (dc.busy || !dc.doc) return;
+    if (dc.dirty && dcEditable() && !(await deSave(true))) return;
+    await docOutput(dc.doc.id, mode, btn, (list) => deMsg(list, "alert-error"));
   }
 
   function initDocuments() {
@@ -4115,7 +4449,8 @@
     $("de-status-select").addEventListener("change", deStatus);
     $("de-toorder").addEventListener("click", deToOrder);
     $("de-invoice").addEventListener("click", (e) => deInvoice(e.currentTarget));
-    $("de-print").addEventListener("click", dePrint);
+    $("de-print").addEventListener("click", (e) => deOutput("print", e.currentTarget));
+    $("de-pdf").addEventListener("click", (e) => deOutput("download", e.currentTarget));
   }
   initDocuments();
 
@@ -5330,9 +5665,32 @@
 
   // ---------- görünüm: sihirbaz / Faturalar / Cari ekle / Stok ekle ----------
   const VIEWS = { "#fiyat": "price-view", "#tahsilat": "collection-view", "#banka": "bank-view","#faturalar": "invoices-view", "#gelen-faturalar": "incoming-view", "#periyodik": "recurring-view", "#ayarlar": "settings-view", "#rapor": "report-view", "#cari-ekle": "customer-card-view", "#cari-listesi": "customer-list-view", "#teklifler": "dc-view", "#uretim": "pd-view", "#siparisler": "dc-view", "#stok-listesi": "stock-list-view", "#stok-ekle": "stock-card-view", "#sayim": "count-view", "#sayim-silinenler": "count-deleted-view" };
+  /** Geçerli adresin modül rotası: kayıtlı görünüm adresi ya da (bilinmeyen adreste sihirbaz açıldığından) ana sayfa (""). */
+  const routeKey = () => (VIEWS[location.hash] ? location.hash : "");
+
+  /** Pasif modülün adresi açıldı (menüden kalkmıştır; adres elle yazılsa da): açıklama paneli. Veriler silinmedi, sunucu uçları da kapalı. */
+  function showModuleOff(m) {
+    const admin = !!(state.me && state.me.settings);
+    $("module-off-text").textContent = (m.name || "Bu") + " modülü şu anda pasif: menüden kaldırıldı ve erişilemez. Verileriniz silinmedi; modül açılınca olduğu gibi geri gelir. "
+      + (admin ? "Yöneticinizden Ayarlar → Modül Ayarları sayfasından açmasını isteyin." : "Modül ayarlarını yönetici, Kolay Fatura web sitesindeki Ayarlar sayfasından değiştirir.");
+    const next = firstActiveRoute(), home = $("module-off-home");
+    home.hidden = next === "#ayarlar";
+    home.setAttribute("href", next);
+    const label = document.querySelector('a.nav-btn[href="' + next + '"] span');
+    $("module-off-home-text").textContent = label ? label.textContent + " sayfasına git" : "Başka sayfaya git";
+    $("module-off-settings").hidden = !admin;
+  }
+
   function route() {
-    const view = VIEWS[location.hash] || "wizard-view";
-    for (const id of ["wizard-view", ...Object.values(VIEWS)]) $(id).hidden = id !== view;
+    let view = VIEWS[location.hash] || "wizard-view";
+    const off = moduleOfRoute(routeKey());
+    if (off && off.active === false) {
+      const next = firstActiveRoute();
+      if (!location.hash && next) { location.replace(next); return; }   // ana sayfa (Fatura) pasif: açılışta ilk aktif modüle geç (hashchange yeniden çağırır)
+      view = "module-off-view";
+      showModuleOff(off);
+    }
+    for (const id of ["wizard-view", "module-off-view", ...Object.values(VIEWS)]) $(id).hidden = id !== view;
     $("nav-invoices").classList.toggle("active", view === "invoices-view");
     $("nav-incoming").classList.toggle("active", view === "incoming-view");
     $("nav-report").classList.toggle("active", view === "report-view");
@@ -5368,7 +5726,7 @@
     $("user-link").classList.toggle("active", view === "settings-view");
     if (view !== "settings-view") revertThemePreview();   // kaydedilmemiş tema önizlemesi sayfadan çıkınca geri alınır
     if (view === "settings-view") loadSettings();
-    else $("st-admin-pw").value = "";   // yönetici şifresi başka sayfaya geçince silinir
+    else for (const id of ["st-admin-pw", "st-co-admin-pw", "st-md-admin-pw"]) $(id).value = "";   // yönetici şifreleri başka sayfaya geçince silinir
     if (view === "recurring-view") loadRecurring();   // her gelişte güncel liste ve hatırlatma sayısı
     if (view === "report-view") {
       if (!$("r-from").value || !$("r-to").value) setReportRange("month");
@@ -5475,6 +5833,12 @@
   $("st-mail-form").addEventListener("submit", saveMail);
   for (const b of document.querySelectorAll("#st-tabs button")) b.addEventListener("click", () => setSettingsTab(b.dataset.v));
   $("st-acc-form").addEventListener("submit", saveAccountant);
+  $("st-co-form").addEventListener("submit", saveCompany);
+  $("st-logo-pick").addEventListener("click", () => $("st-logo-file").click());
+  $("st-logo-file").addEventListener("change", (e) => pickLogo(e.target.files && e.target.files[0]));
+  $("st-logo-remove").addEventListener("click", undoLogo);
+  $("st-md-save").addEventListener("click", mdSave);
+  $("st-md-reset").addEventListener("click", mdReset);
   $("st-acc-delete").addEventListener("click", deleteAccountant);
   $("st-mail-test").addEventListener("click", testMail);
   for (const b of document.querySelectorAll("#st-mail-transport button")) b.addEventListener("click", () => setTransport(b.dataset.v));

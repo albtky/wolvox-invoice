@@ -1,11 +1,13 @@
-// Üretim ekranı deneme sunucusu: GERÇEK ProductionEndpoints + ProductionService + DocumentService + SubmissionStore + arayüz dosyaları (wwwroot).
-// Yalnızca WOLVOX (Firebird) sahtedir: cari / stok kartları önceden yüklü, bakiye bellekte (POST /web/api/__test/balance ile değişir). Veri bellekte; kapanınca silinir.
+// Arayüz deneme sunucusu: GERÇEK ProductionEndpoints + ProductionService + DocumentService + DocumentPdfService (PDF şablonu) + CompanyProfileService + ModuleService
+// (ModuleGuard filtresi dahil) + SubmissionStore + arayüz dosyaları (wwwroot). Yalnızca WOLVOX (Firebird) sahtedir: cari / stok kartları önceden yüklü, bakiye ve satır
+// fiyatı bellekte. Ayarlar uçları PHP sitesindeki yönetici akışını taklit eder (şifre "pw-ok"). Veri bellekte; kapanınca silinir.
 // Kullanım: dotnet UiHarness.dll <wwwroot yolu> <port>   (ayrıntı: README.md)
 using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Logging.Abstractions;
 using Wolvox.Invoice.Adapters.Wolvox;
+using Wolvox.Invoice.Api;
 using Wolvox.Invoice.Api.Web;
 using Wolvox.Invoice.Core.Auth;
 using Wolvox.Invoice.Core.Config;
@@ -36,9 +38,16 @@ dir.Prime(
      new WolvoxDirectory.StockEntry(3, "HAM2", "Ham madde 2", null, "ADET", 20)]);
 var balances = new ConcurrentDictionary<string, decimal>(new Dictionary<string, decimal> { ["HAM1"] = 100m, ["HAM2"] = 100m });
 var documents = new DocumentService(store, dir, new IntegrationOptions(), users, NullLogger<DocumentService>.Instance);
+var company = new CompanyInfo("001", "Prodos Bilişim", true);
+var modules = new ModuleService(store, users, NullLogger<ModuleService>.Instance);
+var profiles = new CompanyProfileService(store, new ApiPaths(Path.Combine(Path.GetTempPath(), "kf-harness-" + Guid.NewGuid().ToString("N"))), company, new Dictionary<string, string>(), users,
+    NullLogger<CompanyProfileService>.Instance);
+var pdfs = new DocumentPdfService(store, profiles, dir, new HarnessContacts(), users, NullLogger<DocumentPdfService>.Instance);
+var linePrices = new Dictionary<string, decimal>(StringComparer.Ordinal) { ["MAMUL1"] = 100m, ["HAM1"] = 12.5m };
 var prod = new HarnessProduction(store, dir, documents, users, new Dictionary<string, string> { ["PRODUCTION_ADMINS"] = "admin" }, balances);
 builder.Services.AddSingleton(store);
 builder.Services.AddSingleton(documents);
+builder.Services.AddSingleton(modules);
 builder.Services.AddSingleton<ProductionService>(prod);
 
 var app = builder.Build();
@@ -47,17 +56,31 @@ app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = files });
 app.UseStaticFiles(new StaticFileOptions { FileProvider = files });
 
 static string U(HttpContext c) => c.Request.Headers["X-Test-User"].FirstOrDefault() ?? "admin";
-var api = app.MapGroup("/web/api");
+var api = app.MapGroup("/web/api").AddEndpointFilter(ModuleGuard.Filter);   // gerçek modül koruması (pasif modülün uçları 423)
 api.MapGet("/csrf", () => Results.Json(new { token = "t", totp = false }));
 api.MapGet("/companies", () => Results.Json(new { companies = new[] { new { code = "001", name = "Prodos" } }, multi = false, default_company = "001" }));
 api.MapGet("/me", (HttpContext c) => Results.Json(new { username = U(c), display_name = U(c), target = "test", dry_run = true, write_allowed = false, e_belge = false, ai = false,
-    today = DateTime.Today.ToString("yyyy-MM-dd"), max_backdate_days = 7, vat_rates = new[] { 0, 1, 10, 20 }, company = new { code = "001", name = "Prodos" } }));
+    today = DateTime.Today.ToString("yyyy-MM-dd"), max_backdate_days = 7, vat_rates = new[] { 0, 1, 10, 20 }, company = new { code = "001", name = "Prodos Bilişim" },
+    settings = true, modules = modules.Client() }));
 api.MapGet("/customers", async (string? q) => Results.Json((await dir.SearchCustomersAsync(q, 20)).Select(h =>
     new { h.Entry.Id, h.Entry.Code, h.Entry.Name, tax_number = h.Entry.TaxNumber, tc_number = h.Entry.TcNumber, city = h.Entry.City, suggested = h.Suggested }).ToList()));
 api.MapGet("/stocks", async (string? q) => Results.Json((await dir.SearchStocksAsync(q, 20)).Select(h =>
     new { h.Entry.Id, h.Entry.Code, h.Entry.Name, h.Entry.Barcode, h.Entry.Unit, vat_rate = h.Entry.VatRate, suggested = h.Suggested }).ToList()));
 api.MapGet("/stockcount/depots", () => Results.Json(new { items = new[] { "MERKEZ", "ATÖLYE" }, main = "MERKEZ" }));
 api.MapGet("/documents", (string? type, string? status, string? q) => Results.Json(documents.List(type, status, q)));
+api.MapPost("/documents", async (DocumentInputDto i, HttpContext c, CancellationToken ct) => Results.Json(await documents.SaveAsync(i, U(c), null, ct)));
+api.MapGet("/documents/{id}/pdf", async (string id, HttpContext c, CancellationToken ct) =>
+{
+    var r = await pdfs.BuildAsync(id, U(c), null, ct);
+    return r.Content is { } pdf ? Results.File(pdf, "application/pdf", r.FileName) : Results.Json(new { error_code = r.ErrorCode, errors = new[] { r.Error } }, statusCode: r.Status);
+});
+// Satır fiyatı: gerçek uç stok kartının satış fiyatı 1'ini WOLVOX'tan okur; burada bellekteki sahte fiyat (MAMUL1 100, HAM1 12,5; diğerleri fiyatsız)
+api.MapGet("/documents/price", (string? type, string? code) =>
+{
+    if (!DocumentService.IsKnownType(type)) return Results.Json(DocumentService.BadPriceType(), statusCode: 400);
+    object? item = code is not null && linePrices.TryGetValue(code, out var p) ? new { code, price_excl = p, currency = "TRY" } : null;
+    return Results.Json(new { item });
+});
 api.MapGet("/documents/{id}", (string id) => Results.Json(documents.Get(id)));
 api.MapPost("/documents/{id}/status", (string id, DocumentStatusDto i, HttpContext c) => Results.Json(documents.SetStatus(id, i, U(c), null)));
 api.MapPost("/documents/{id}/to-order", (string id, HttpContext c) => Results.Json(documents.ToOrder(id, U(c), null)));
@@ -87,12 +110,64 @@ api.MapGet("/__test/state", () => Results.Json(new
     work_orders = store.ListProdWorkOrders(null).Count,
     moves = store.ListProdWorkOrders(null).Sum(w => store.ListProdMoves(w.Id).Count),
 }));
+// ---- Ayarlar (PHP sitesindeki yönetici akışının karşılığı; şifre denetimi PHP'de olur → burada "pw-ok") ----
+static async Task<(T? Dto, IResult? Error)> AdminBody<T>(HttpContext c) where T : class
+{
+    var raw = await new StreamReader(c.Request.Body).ReadToEndAsync();
+    var node = System.Text.Json.Nodes.JsonNode.Parse(raw)!.AsObject();
+    var pw = node["current_password"]?.GetValue<string>();
+    node.Remove("current_password");   // PHP şifreyi doğrulayıp geçide iletmez
+    if (pw != "pw-ok") return (null, Results.Json(new { error_code = "BAD_PASSWORD", errors = new[] { "Şifre doğrulanamadı." } }));
+    return (JsonSerializer.Deserialize<T>(node.ToJsonString(), InvoiceJson.Options), null);
+}
+api.MapGet("/settings", (HttpContext c) => Results.Json(new
+{
+    me = new { username = U(c), display_name = U(c), email = "admin@example.com", is_admin = U(c) == "admin", methods = new { totp = false, whatsapp = false, email = true } },
+    mail = new { source = "none", enabled = false, transport = "smtp", from = "", from_name = "", host = "", port = 465, user = "", password_set = false },
+    users = Array.Empty<object>(),
+}));
+api.MapGet("/settings/modules", () => Results.Json(modules.List()));
+api.MapPost("/settings/modules", async (HttpContext c) =>
+{
+    var (dto, err) = await AdminBody<ModuleSaveInput>(c);
+    return err ?? Results.Json(modules.Save(dto!, U(c), null));
+});
+api.MapGet("/settings/company-profile", () => Results.Json(profiles.Get()));
+api.MapPost("/settings/company-profile", async (HttpContext c) =>
+{
+    var (dto, err) = await AdminBody<CompanyProfileInput>(c);
+    return err ?? Results.Json(profiles.Save(dto!, U(c), null));
+});
+api.MapPost("/settings/company-profile/logo", async (HttpContext c) =>
+{
+    var (dto, err) = await AdminBody<CompanyLogoInput>(c);
+    return err ?? Results.Json(profiles.SetLogo(dto!, U(c), null));
+});
+api.MapPost("/settings/company-profile/logo/delete", async (HttpContext c) =>
+{
+    var (dto, err) = await AdminBody<CompanyLogoInput>(c);
+    return err ?? Results.Json(profiles.ClearLogo(U(c), null));
+});
+// deneme kancası: modül durumunu arayüz dışından değiştirir (başka bir yöneticinin başka sekmeden değiştirmesini taklit eder)
+api.MapPost("/__test/module", (ModuleSaveInput i) => Results.Json(modules.Save(i, "baska-yonetici", null)));
+
+// Yazan uçların modül korumasını denemek için: gerçek Banka ucu WOLVOX'sız çalışmaz, burada boş yanıt (ModuleGuard yine de önce çalışır)
+api.MapPost("/bank/import", () => Results.Json(new { ok = true }));
+api.MapGet("/bank", () => Results.Json(new { rows = Array.Empty<object>(), account_map = new { }, counts = new { @new = 0, assigned = 0, posted = 0, skipped = 0 }, truncated = false }));
+api.MapGet("/bank/accounts", () => Results.Json(new { accounts = Array.Empty<object>(), map = new { } }));
 api.MapPost("/preview", () => Results.Json(new { error_code = "VALIDATION_ERROR", errors = new[] { "Önizleme deneme sunucusunda yok." } }));
 api.MapGet("/{**rest}", () => Results.Json(new { items = Array.Empty<object>() }));
 
 app.Run();
 
 sealed record BalanceBody(string Code, decimal Qty);
+
+/// <summary>Cari kartı iletişim bilgisi: WOLVOX yerine sabit değerler (PDF "Sayın" bloğunun dolması için).</summary>
+sealed class HarnessContacts : ICustomerContactReader
+{
+    public Task<CustomerContact?> ReadAsync(long customerId, CancellationToken ct) =>
+        Task.FromResult<CustomerContact?>(new CustomerContact("Sanayi Mah. 12. Sk. No:5 Gebze / Kocaeli", "Gebze", "0262 000 00 00", "muhasebe@acme.example"));
+}
 sealed record InvoiceBody(string OrderId);
 sealed record CollectionBody(decimal Amount);
 

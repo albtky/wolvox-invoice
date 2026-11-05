@@ -33,6 +33,47 @@ public static class TurkishAmountInWords
         return cents > 0 ? $"{s} {Words(cents)} . {sub}" : s;
     }
 
+    /// <summary>
+    /// Belge çıktısındaki yazıyla tutar cümlesi (WOLVOX'un YAZI_ILE notundan FARKLI: sözcükler boşlukla ayrılır, kuruş yuvarlanır):
+    /// 1234,56 TRY → "Yalnız Bin İki Yüz Otuz Dört Türk Lirası Elli Altı Kuruştur." · 100 → "Yalnız Yüz Türk Lirasıdır." · USD 2,5 → "Yalnız İki Amerikan Doları Elli Senttir."
+    /// </summary>
+    public static string Sentence(decimal amount, string currency = "TRY")
+    {
+        if (amount < 0) throw new ArgumentOutOfRangeException(nameof(amount));
+        var (main, sub, subSuffix) = currency switch
+        {
+            "TRY" => ("Türk Lirası", "Kuruş", "tur"),
+            "USD" => ("Amerikan Doları", "Sent", "tir"),
+            _ => throw new NotSupportedException($"Tutar yazıyla: {currency} para birimi desteklenmiyor."),
+        };
+        var rounded = decimal.Round(amount, 2, MidpointRounding.AwayFromZero);
+        var whole = (long)decimal.Truncate(rounded);
+        var cents = (int)decimal.Round((rounded - whole) * 100);
+        return cents == 0
+            ? $"Yalnız {SpacedWords(whole)} {main}dır."
+            : $"Yalnız {SpacedWords(whole)} {main} {SpacedWords(cents)} {sub}{subSuffix}.";
+    }
+
+    /// <summary>"Bin İki Yüz Otuz Dört" (her sözcük büyük harfle, boşlukla ayrılmış; "bin" önünde "bir" yok).</summary>
+    public static string SpacedWords(long n)
+    {
+        if (n == 0) return "Sıfır";
+        var parts = new List<string>();
+        for (var scale = 0; n > 0; scale++, n /= 1000)
+        {
+            var g = (int)(n % 1000);
+            if (g == 0) continue;
+            var tokens = new List<string>();
+            var h = g / 100;
+            if (h > 0) { if (h > 1) tokens.Add(Capitalize(Ones[h])); tokens.Add("Yüz"); }
+            if (g / 10 % 10 > 0) tokens.Add(Capitalize(Tens[g / 10 % 10]));
+            if (g % 10 > 0 && !(scale == 1 && g == 1)) tokens.Add(Capitalize(Ones[g % 10]));
+            if (scale > 0) tokens.Add(Capitalize(Scales[scale]));
+            parts.Insert(0, string.Join(' ', tokens));
+        }
+        return string.Join(' ', parts);
+    }
+
     public static string Words(long n)
     {
         if (n == 0) return "Sıfır";

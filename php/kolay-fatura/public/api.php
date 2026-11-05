@@ -14,6 +14,8 @@ declare(strict_types=1);
  *                     · GET /stockcount/depots · GET|POST /stockcount · GET /stockcount/<id>[/preview] · POST /stockcount/<id>/scan|cancel|import · GET /stockcount/<id>/export (Excel)
  *                       · POST /stockcount/<id>/items/<stokId>[/delete] (stok sayımı: oturum + barkod + önizleme; WOLVOX salt okunur)
  *                     · GET /production/requests|work-orders[/<id>] · POST /production/requests[/<id>/<eylem>] · POST /production/work-orders/<id>/<eylem> (Üretim modülü; WOLVOX'a yazılmaz)
+ *                     · GET /documents/<id>/pdf (teklif / sipariş çıktısı; Yazdır + PDF İndir aynı dosya, ikili içerik) · GET /documents/price?type=&code= (satır fiyatı)
+ *                     · GET|POST /settings/modules · /settings/company-profile[/logo[/delete]] (şirket başına; yalnızca yönetici + şifre; Admin.php)
  *                     · GET /collections · POST /collections[/preview] (cari tahsilat / tediye: önizleme salt okunur, işle .NET'te yazar)
  *                     · POST /cards/customers[/preview] · POST /cards/stocks[/preview] (Cari ekle / Stok ekle: önizleme salt okunur,
  *                       kayıt WOLVOX'a .NET servisinde yazılır; PHP WOLVOX'a bağlanmaz)
@@ -352,6 +354,33 @@ if (preg_match('#^/production/(requests|work-orders)(?:/([0-9a-f]{32})(?:/([a-z]
     }
 }
 
+// Teklif / sipariş çıktısı (PDF): Yazdır önizlemesi ve PDF İndir AYNI dosyayı kullanır. Dosya adı .NET'te güvenli ASCII üretilir (Teklif_<No>_<Müşteri>.pdf); burada yalnızca yeniden temizlenir.
+if ($method === 'GET' && preg_match('#^/documents/([0-9a-f]{32})/pdf$#D', $route, $m)) {
+    limit('ai:' . strtolower($username), 20, 60);
+    try {
+        [$status, $raw, $h] = $gateway->request('GET', '/documents/' . $m[1] . '/pdf', $username, $ip);
+    } catch (GatewayUnavailable $e) {
+        Http::error('BACKEND_UNAVAILABLE', $e->getMessage(), 503);
+    }
+    if ($status === 200 && str_starts_with($raw, '%PDF')) {
+        $name = preg_match('/filename\*?=(?:UTF-8\'\')?"?([^";]+)"?/i', $h['content-disposition'] ?? '', $f) ? rawurldecode($f[1]) : 'belge.pdf';
+        $name = preg_replace('/[^A-Za-z0-9._-]/', '_', $name) ?: 'belge.pdf';
+        header('Content-Type: application/pdf');
+        header('Content-Disposition: attachment; filename="' . $name . '"');
+        header('Content-Length: ' . strlen($raw));
+        echo $raw;
+        exit;
+    }
+    // 423 (modül pasif) ve diğer .NET hataları JSON olarak aktarılır; yalnızca geçit kimlik / IP sorunu (401/403/3xx) yapılandırma hatası sayılır
+    if ($status === 401 || $status === 403 || ($status >= 300 && $status < 400)) {
+        Http::error('BACKEND_CONFIG', 'Fatura servisi bu sunucuyu tanımadı (geçit anahtarı / IP izni). Yöneticinize bildirin.', 502);
+    }
+    if (json_decode($raw) !== null) {
+        Http::rawJson($raw, $status >= 400 ? $status : 502);
+    }
+    Http::error('BACKEND_ERROR', 'PDF alınamadı (' . $status . ').', 502);
+}
+
 // Sipariş / teklif: belge kimliği 32 hex (CSRF yukarıda POST için zorunlu); gövde .NET'te doğrulanır; WOLVOX'a yazılmaz
 if ($method === 'GET' && preg_match('#^/documents/([0-9a-f]{32})$#D', $route, $m)) {
     limit('documents:' . strtolower($username), 3000, 3600);
@@ -610,6 +639,14 @@ switch ("$method $route") {
         // Eşlenmemiş hareket dökümünü temizle (yalnızca Kolay Fatura deposu; WOLVOX'a dokunmaz)
         limit('bank:' . strtolower($username), 2000, 3600);
         forward($gateway, 'POST', $route, $username, $ip, null, '{}');
+
+    case 'GET /documents/price':
+        // Teklif / sipariş satırı: stok kartının satış fiyatı 1 (salt okunur). Hangi modülün ucu olduğu `type` ile belli olur
+        limit('pricelookup:' . strtolower($username), 3000, 3600);
+        forward($gateway, 'GET', $route, $username, $ip, [
+            'type' => mb_substr((string)($_GET['type'] ?? ''), 0, 10),
+            'code' => mb_substr((string)($_GET['code'] ?? ''), 0, 100),
+        ]);
 
     case 'GET /documents':
         limit('documents:' . strtolower($username), 3000, 3600);

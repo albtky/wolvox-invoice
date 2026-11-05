@@ -94,6 +94,8 @@ public sealed partial class SubmissionStore : IDisposable
         InitStockCount();  // stok sayım oturumları (SubmissionStore.StockCount.cs; WOLVOX'a yazmaz)
         InitCollection();  // cari tahsilat/tediye kayıtları (SubmissionStore.Collection.cs)
         InitProduction();  // üretim modülü (SubmissionStore.Production.cs; WOLVOX'a yazmaz)
+        InitModules();     // modül aktif / pasif ayarları (SubmissionStore.Modules.cs; şirket başına)
+        InitCompanyProfile();  // şirket profili + logo (SubmissionStore.CompanyProfile.cs; belge çıktısı)
         InitDocuments();   // sipariş / teklif (SubmissionStore.Documents.cs; WOLVOX'a yazmaz)
         InitBank();        // banka ekstresi hareketleri + karşı taraf → cari eşlemeleri (SubmissionStore.Bank.cs; WOLVOX'a yazmaz)
     }

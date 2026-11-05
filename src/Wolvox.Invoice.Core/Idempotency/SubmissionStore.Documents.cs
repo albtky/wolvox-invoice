@@ -4,8 +4,12 @@ using Microsoft.Data.Sqlite;
 
 namespace Wolvox.Invoice.Core.Idempotency;
 
-/// <summary>Sipariş / teklif satırı (stok kartından). Fiyat KDV hariç ya da dahil (<see cref="PriceIncludesVat"/>), belge para birimindedir.</summary>
-public sealed record DocumentLine(string StockCode, string? Description, string? Barcode, string? Unit, decimal Quantity, decimal Price, bool PriceIncludesVat, decimal VatRate);
+/// <summary>
+/// Sipariş / teklif satırı (stok kartından). Fiyat KDV hariç ya da dahil (<see cref="PriceIncludesVat"/>), belge para birimindedir.
+/// <see cref="DiscountRate"/>: satır iskontosu yüzdesi (0–100; 2026-11-05'te eklendi: eski kayıtlarda alan yoktur → 0).
+/// </summary>
+public sealed record DocumentLine(string StockCode, string? Description, string? Barcode, string? Unit, decimal Quantity, decimal Price, bool PriceIncludesVat, decimal VatRate,
+    decimal DiscountRate = 0m);
 
 public static class DocumentType
 {

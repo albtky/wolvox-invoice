@@ -7,6 +7,16 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="8.0.1" />
+    <!-- Teklif / Sipariş PDF'i (Print/). SÜRÜM SABİT: 6.2.4 MIT; 6.3+ (6.5.0) AGPL-3.0 → yükseltmeyin (docs/document-print.md) -->
+    <PackageReference Include="PDFsharp-MigraDoc" Version="[6.2.4]" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- PDF'e gömülen yazı tipi (Noto Sans, SIL OFL 1.1; Türkçe karakterler + ₺). Lisans metni yanında -->
+    <EmbeddedResource Include="Print\Fonts\NotoSans-Regular.ttf" LogicalName="Print.Fonts.NotoSans-Regular.ttf" />
+    <EmbeddedResource Include="Print\Fonts\NotoSans-Bold.ttf" LogicalName="Print.Fonts.NotoSans-Bold.ttf" />
+    <!-- OFL metni uygulamayla birlikte dağıtılır (publish çıktısında licenses\NotoSans-OFL.txt) -->
+    <Content Include="Print\Fonts\NotoSans-OFL.txt" Link="licenses\NotoSans-OFL.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

@@ -41,6 +41,10 @@ public static class WebSetup
         s.AddScoped<StockCountService>();  // stok sayımı: oturum + barkod + önizleme (WOLVOX salt okunur; yazma yok)
         s.AddScoped<PriceLookupService>();  // fiyat gör: barkodla stok satış fiyatı 1 (salt okunur)
         s.AddScoped<StockLookupService>();  // Sayım → Stok ara: depo bazında adet + sayımlar (salt okunur)
+        s.AddScoped<CompanyProfileService>();  // şirket profili + logo (belge çıktısı; şirket başına; hem WebSetup hem CompanyRuntime'a kayıtlı olmalı)
+        s.AddSingleton<ICustomerContactReader, WolvoxCustomerContactReader>();   // cari kartından adres / iletişim (salt okunur)
+        s.AddScoped<DocumentPdfService>();     // teklif / sipariş PDF'i (Yazdır + PDF İndir aynı dosya)
+        s.AddScoped<ModuleService>();  // modül aktif / pasif ayarları + sunucu erişim koruması (şirket başına; hem WebSetup hem CompanyRuntime'a kayıtlı olmalı)
         s.AddScoped<ProductionService>();  // üretim modülü (iş emri, malzeme, kalite, sevkiyat; WOLVOX'a yazmaz) — hem WebSetup hem CompanyRuntime'a kayıtlı olmalı
         s.AddScoped<DocumentService>();  // sipariş / teklif + faturaya aktarma (WOLVOX'a yazmaz; WebInvoiceService buna bağlı: her iki kayıtta olmalı)
         s.AddScoped<BankService>();  // banka modülü Faz 1: ekstre içeri alma + cariye eşleme (WOLVOX'a yazmaz)
@@ -222,7 +226,7 @@ public static class WebSetup
     }
 
     /// <summary>Arayüzün ihtiyaç duyduğu çalışma ayarları (web /me ve geçit /config ortak).</summary>
-    public static object ClientConfig(IntegrationOptions o, IReadOnlyDictionary<string, string> env, WebInvoiceService svc, WebCardService cards) => new
+    public static object ClientConfig(IntegrationOptions o, IReadOnlyDictionary<string, string> env, WebInvoiceService svc, WebCardService cards, ModuleService modules) => new
     {
         target = env.GetValueOrDefault("WOLVOX_API_TARGET", "test"),
         company = new { code = env.GetValueOrDefault("COMPANY_CODE", ""), name = env.GetValueOrDefault("COMPANY_NAME", "") },
@@ -232,6 +236,7 @@ public static class WebSetup
         stock_update = cards.StockUpdateEnabled, stock_update_flag = cards.StockUpdateFlagOn,   // Stok sayımından mevcut stok kartını düzenleme
         vat_rates = o.AllowedVatRates, max_backdate_days = WebInvoiceService.MaxBackdateDays,
         today = DateOnly.FromDateTime(DateTime.Now),
+        modules = modules.Client(),   // modül durumları (menü / rota koruması; açılışta bir kez yüklenir)
     };
 
     /// <summary>Kesilen e-belge EDM'ye taslak olarak yüklenir mi (WOLVOX_EBELGE ve EDM_SEND_ENABLED açık): arayüzdeki aç/kapa anahtarı.</summary>
@@ -268,7 +273,7 @@ public static class WebSetup
             return Results.Json(new { username = user.Username, display_name = user.DisplayName });
         }).RequireRateLimiting("login").AddEndpointFilter(Csrf);
 
-        var auth = g.MapGroup("").RequireAuthorization();
+        var auth = g.MapGroup("").RequireAuthorization().AddEndpointFilter(ModuleGuard.Filter);   // pasif modülün uçları 423 MODULE_INACTIVE
 
         auth.MapPost("/logout", async (HttpContext ctx, WebUserStore users) =>
         {
@@ -278,7 +283,7 @@ public static class WebSetup
         }).AddEndpointFilter(Csrf);
 
         auth.MapGet("/me", (HttpContext ctx, WebUserStore users, WebInvoiceService svc, WebCardService cards, IntegrationOptions o,
-            IReadOnlyDictionary<string, string> env, WebTls tls) =>
+            IReadOnlyDictionary<string, string> env, WebTls tls, ModuleService modules) =>
         {
             var user = users.Find(ctx.User.Identity!.Name!);
             var days = tls.Certificate?.DaysLeft(DateTime.Now);
@@ -292,6 +297,7 @@ public static class WebSetup
                 card_write = cards.WriteEnabled, card_write_flag = cards.CardWriteFlagOn,
                 vat_rates = o.AllowedVatRates, max_backdate_days = WebInvoiceService.MaxBackdateDays,
                 today = DateOnly.FromDateTime(DateTime.Now),
+                modules = modules.Client(),   // modül durumları (menü / rota koruması; açılışta bir kez yüklenir)
                 cert_days_left = days is < WebCertificate.WarnDaysBeforeExpiry ? days : null,   // yalnızca yenileme yaklaşınca
             });
         });
@@ -429,6 +435,12 @@ public static class WebSetup
         // Sipariş / teklif: kendi deposunda (WOLVOX'a yazmaz); faturaya aktarma mevcut fatura sihirbazı + onaylı akıştan (WebInvoiceDraft.SourceDocumentId)
         auth.MapGet("/documents", (string? type, string? status, string? q, DocumentService svc) => Results.Json(svc.List(type, status, q)));
         auth.MapGet("/documents/{id}", (string id, DocumentService svc) => Results.Json(svc.Get(id)));
+        // Teklif / sipariş çıktısı: tek PDF (Yazdır önizlemesi ve PDF İndir aynı dosyayı kullanır); şirketin profili + logosu
+        auth.MapGet("/documents/{id}/pdf", async (string id, HttpContext ctx, DocumentPdfService svc, CancellationToken ct) =>
+            PdfResponse(await svc.BuildAsync(id, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai");
+        // Satır fiyatı otomatik gelsin: stok kartının satış fiyatı 1 (salt okunur). "Fiyat Gör" (/prices) ucundan ayrı: o modül pasifken de çalışır; hangi modülün ucu olduğu `type` ile bellidir
+        auth.MapGet("/documents/price", async (string? type, string? code, PriceLookupService svc, CancellationToken ct) =>
+            DocumentService.IsKnownType(type) ? Results.Json(await svc.LookupAsync(code, ct)) : Results.Json(DocumentService.BadPriceType(), statusCode: 400));
         auth.MapPost("/documents", async (DocumentInputDto i, HttpContext ctx, DocumentService svc, CancellationToken ct) =>
             Results.Json(await svc.SaveAsync(i, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
         auth.MapPost("/documents/{id}/status", (string id, DocumentStatusDto i, HttpContext ctx, DocumentService svc) =>

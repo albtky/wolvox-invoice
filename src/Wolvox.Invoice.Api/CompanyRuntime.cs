@@ -123,6 +123,10 @@ public sealed class CompanyRuntime : IDisposable
         s.AddScoped<BankService>();
         s.AddScoped<DocumentService>();
         s.AddScoped<ProductionService>();
+        s.AddScoped<ModuleService>();
+        s.AddScoped<CompanyProfileService>();
+        s.AddSingleton<ICustomerContactReader, WolvoxCustomerContactReader>();
+        s.AddScoped<DocumentPdfService>();
         s.AddScoped<StockLookupService>();
         s.AddScoped<PriceLookupService>();
         s.AddScoped<AccountantService>();

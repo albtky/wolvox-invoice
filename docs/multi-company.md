@@ -24,6 +24,7 @@ tarayıcı ──X-Company: 007──▶ PHP (api.php) ──X-Company──▶ 
 - Arayüz: varsayılan dışı şirkette üst çubuğun altında turuncu bant + turuncu seçici; 4. adım özetinde "Şirket" satırı; salt okunur şirkette
   mevcut "Prova modu · WOLVOX'a yazılmaz" rozeti. Şirket değişince sayfa yenilenir (durum sıfırlanır).
 - İşlem kaydı (`web_audit`) şirket kodunu da yazar (`company` sütunu; eski kayıtlar boş = varsayılan şirket).
+- **Şirket başına tutulan ayarlar (2026-11-05):** modül durumu (`module_settings`), şirket bilgileri + logo (`company_profile`), mali müşavir (`accountant_settings`) ve teklif / sipariş belgeleri şirketin **kendi** `submissions*.db` dosyasındadır; Ayarlar'daki ilgili sekmeler üstteki şirket seçicideki şirketi değiştirir. PDF çıktısı da kaydın ait olduğu şirketin deposundan ve profilinden üretilir (başka şirketin belge kimliği 404). Servisler `WebSetup` **ve** `CompanyRuntime`'a kayıtlıdır. Gerçek yığında iki şirketle deneme: `tests/real-stack/`.
 
 ## .env
 
