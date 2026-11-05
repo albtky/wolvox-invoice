@@ -1,0 +1,105 @@
+// Üretim ekranı deneme sunucusu: GERÇEK ProductionEndpoints + ProductionService + DocumentService + SubmissionStore + arayüz dosyaları (wwwroot).
+// Yalnızca WOLVOX (Firebird) sahtedir: cari / stok kartları önceden yüklü, bakiye bellekte (POST /web/api/__test/balance ile değişir). Veri bellekte; kapanınca silinir.
+// Kullanım: dotnet UiHarness.dll <wwwroot yolu> <port>   (ayrıntı: README.md)
+using System.Collections.Concurrent;
+using System.Text.Json;
+using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Logging.Abstractions;
+using Wolvox.Invoice.Adapters.Wolvox;
+using Wolvox.Invoice.Api.Web;
+using Wolvox.Invoice.Core.Auth;
+using Wolvox.Invoice.Core.Config;
+using Wolvox.Invoice.Core.Idempotency;
+using Wolvox.Invoice.Core.Invoice;
+
+var wwwroot = args[0];
+var port = int.Parse(args[1]);
+var builder = WebApplication.CreateBuilder();
+builder.WebHost.UseUrls($"http://127.0.0.1:{port}");
+builder.Logging.SetMinimumLevel(LogLevel.Warning);
+builder.Services.ConfigureHttpJsonOptions(o =>
+{
+    o.SerializerOptions.PropertyNamingPolicy = InvoiceJson.Options.PropertyNamingPolicy;
+    o.SerializerOptions.DictionaryKeyPolicy = InvoiceJson.Options.DictionaryKeyPolicy;
+    o.SerializerOptions.Encoder = InvoiceJson.Options.Encoder;
+    foreach (var c in InvoiceJson.Options.Converters) o.SerializerOptions.Converters.Add(c);
+});
+
+var store = SubmissionStore.OpenInMemory();
+var users = WebUserStore.OpenInMemory();
+var dir = new WolvoxDirectory(null!, TimeSpan.FromDays(1));
+dir.Prime(
+    [new WolvoxDirectory.CustomerEntry(1, "PBE1", "ACME LTD", "1234567890", null, "KOCAELİ", 1, false),
+     new WolvoxDirectory.CustomerEntry(2, "TED1", "TEDARİKÇİ A.Ş.", "9876543210", null, "İSTANBUL", 1, false)],
+    [new WolvoxDirectory.StockEntry(1, "MAMUL1", "Mamul Kutu", "8690000000011", "ADET", 20),
+     new WolvoxDirectory.StockEntry(2, "HAM1", "Ham madde 1", null, "KG", 20),
+     new WolvoxDirectory.StockEntry(3, "HAM2", "Ham madde 2", null, "ADET", 20)]);
+var balances = new ConcurrentDictionary<string, decimal>(new Dictionary<string, decimal> { ["HAM1"] = 100m, ["HAM2"] = 100m });
+var documents = new DocumentService(store, dir, new IntegrationOptions(), users, NullLogger<DocumentService>.Instance);
+var prod = new HarnessProduction(store, dir, documents, users, new Dictionary<string, string> { ["PRODUCTION_ADMINS"] = "admin" }, balances);
+builder.Services.AddSingleton(store);
+builder.Services.AddSingleton(documents);
+builder.Services.AddSingleton<ProductionService>(prod);
+
+var app = builder.Build();
+var files = new PhysicalFileProvider(wwwroot);
+app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = files });
+app.UseStaticFiles(new StaticFileOptions { FileProvider = files });
+
+static string U(HttpContext c) => c.Request.Headers["X-Test-User"].FirstOrDefault() ?? "admin";
+var api = app.MapGroup("/web/api");
+api.MapGet("/csrf", () => Results.Json(new { token = "t", totp = false }));
+api.MapGet("/companies", () => Results.Json(new { companies = new[] { new { code = "001", name = "Prodos" } }, multi = false, default_company = "001" }));
+api.MapGet("/me", (HttpContext c) => Results.Json(new { username = U(c), display_name = U(c), target = "test", dry_run = true, write_allowed = false, e_belge = false, ai = false,
+    today = DateTime.Today.ToString("yyyy-MM-dd"), max_backdate_days = 7, vat_rates = new[] { 0, 1, 10, 20 }, company = new { code = "001", name = "Prodos" } }));
+api.MapGet("/customers", async (string? q) => Results.Json((await dir.SearchCustomersAsync(q, 20)).Select(h =>
+    new { h.Entry.Id, h.Entry.Code, h.Entry.Name, tax_number = h.Entry.TaxNumber, tc_number = h.Entry.TcNumber, city = h.Entry.City, suggested = h.Suggested }).ToList()));
+api.MapGet("/stocks", async (string? q) => Results.Json((await dir.SearchStocksAsync(q, 20)).Select(h =>
+    new { h.Entry.Id, h.Entry.Code, h.Entry.Name, h.Entry.Barcode, h.Entry.Unit, vat_rate = h.Entry.VatRate, suggested = h.Suggested }).ToList()));
+api.MapGet("/stockcount/depots", () => Results.Json(new { items = new[] { "MERKEZ", "ATÖLYE" }, main = "MERKEZ" }));
+api.MapGet("/documents", (string? type, string? status, string? q) => Results.Json(documents.List(type, status, q)));
+api.MapGet("/documents/{id}", (string id) => Results.Json(documents.Get(id)));
+api.MapPost("/documents/{id}/status", (string id, DocumentStatusDto i, HttpContext c) => Results.Json(documents.SetStatus(id, i, U(c), null)));
+api.MapPost("/documents/{id}/to-order", (string id, HttpContext c) => Results.Json(documents.ToOrder(id, U(c), null)));
+
+ProductionEndpoints.Map(api, U, _ => "127.0.0.1", rb => rb);
+
+// ---- deneme kancaları (gerçek uygulamada yok) ----
+api.MapPost("/__test/balance", (BalanceBody b) => { balances[b.Code] = b.Qty; return Results.Json(new { ok = true }); });
+// Fatura sihirbazının gerçek etkisi: kapı denetimi + belge FATURALANDI
+api.MapPost("/__test/invoice", (InvoiceBody b) =>
+{
+    var err = documents.CheckForInvoice(b.OrderId);
+    if (err is not null) return Results.Json(new { error_code = "NOT_ALLOWED", errors = new[] { err } });
+    return Results.Json(new { ok = documents.RecordInvoiced(b.OrderId, "EXT-" + b.OrderId[..6], "PBE2026000000" + Random.Shared.Next(100, 999), "admin") });
+});
+api.MapPost("/__test/collection", (CollectionBody b) =>
+{
+    var id = "col-" + Guid.NewGuid().ToString("N")[..8];
+    store.TryBeginCollection(new CollectionEntry(id, "collection", 1, "PBE1", "ACME LTD", b.Amount, null, null, null, "KASA", "Havale", DateTimeOffset.Now, CollectionStatus.Posting, null, null, "tester", DateTimeOffset.Now, null));
+    store.FinishCollection(id, 1000 + Random.Shared.Next(1, 999), "CH" + Random.Shared.Next(1000, 9999), null);
+    return Results.Json(new { id });
+});
+api.MapGet("/__test/state", () => Results.Json(new
+{
+    orders = store.ListDocuments(DocumentType.Order, null, null).Count,
+    quotes = store.ListDocuments(DocumentType.Quote, null, null).Count,
+    work_orders = store.ListProdWorkOrders(null).Count,
+    moves = store.ListProdWorkOrders(null).Sum(w => store.ListProdMoves(w.Id).Count),
+}));
+api.MapPost("/preview", () => Results.Json(new { error_code = "VALIDATION_ERROR", errors = new[] { "Önizleme deneme sunucusunda yok." } }));
+api.MapGet("/{**rest}", () => Results.Json(new { items = Array.Empty<object>() }));
+
+app.Run();
+
+sealed record BalanceBody(string Code, decimal Qty);
+sealed record InvoiceBody(string OrderId);
+sealed record CollectionBody(decimal Amount);
+
+sealed class HarnessProduction(SubmissionStore store, WolvoxDirectory dir, DocumentService documents, WebUserStore users, IReadOnlyDictionary<string, string> env, ConcurrentDictionary<string, decimal> balances)
+    : ProductionService(store, null!, dir, documents, users, env)
+{
+    protected override Task<IReadOnlyList<string>> DepotNamesAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<string>>(["MERKEZ", "ATÖLYE"]);
+    protected override Task<Dictionary<string, decimal>> BalancesAsync(IEnumerable<string> stockCodes, string? depo, CancellationToken ct) =>
+        Task.FromResult(stockCodes.Distinct().ToDictionary(c => c, c => balances.GetValueOrDefault(c), StringComparer.Ordinal));
+}

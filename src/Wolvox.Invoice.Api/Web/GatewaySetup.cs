@@ -194,6 +194,9 @@ public static class GatewaySetup
         g.MapPost("/documents/{id}/to-order", (string id, HttpContext ctx, DocumentService svc) =>
             Results.Json(svc.ToOrder(id, AuditUser(ctx), ClientIp(ctx))));
 
+        // Üretim modülü (web arayüzüyle aynı servis; WOLVOX'a yazmaz)
+        ProductionEndpoints.Map(g, AuditUser, ClientIp, rb => rb);
+
         // Banka modülü (Faz 1; web arayüzüyle aynı servis; WOLVOX'a yazmaz)
         g.MapGet("/bank", (BankService svc) => Results.Json(svc.Info()));
         g.MapPost("/bank/import", (BankImportDto i, HttpContext ctx, BankService svc) =>

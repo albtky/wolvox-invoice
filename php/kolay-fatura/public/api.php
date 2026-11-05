@@ -13,6 +13,7 @@ declare(strict_types=1);
  *                     · GET /recurring · GET /recurring/summary · POST /recurring · POST /recurring/<id>[/delete|/skip] (periyodik faturalar)
  *                     · GET /stockcount/depots · GET|POST /stockcount · GET /stockcount/<id>[/preview] · POST /stockcount/<id>/scan|cancel|import · GET /stockcount/<id>/export (Excel)
  *                       · POST /stockcount/<id>/items/<stokId>[/delete] (stok sayımı: oturum + barkod + önizleme; WOLVOX salt okunur)
+ *                     · GET /production/requests|work-orders[/<id>] · POST /production/requests[/<id>/<eylem>] · POST /production/work-orders/<id>/<eylem> (Üretim modülü; WOLVOX'a yazılmaz)
  *                     · GET /collections · POST /collections[/preview] (cari tahsilat / tediye: önizleme salt okunur, işle .NET'te yazar)
  *                     · POST /cards/customers[/preview] · POST /cards/stocks[/preview] (Cari ekle / Stok ekle: önizleme salt okunur,
  *                       kayıt WOLVOX'a .NET servisinde yazılır; PHP WOLVOX'a bağlanmaz)
@@ -333,6 +334,22 @@ if ($method === 'POST' && preg_match('#^/collections/([0-9A-Za-z-]{16,64})/delet
     limit('collectdelete:' . strtolower($username), 30, 3600);
     [, $raw] = body();
     forward($gateway, 'POST', '/collections/' . $m[1] . '/delete', $username, $ip, null, $raw);
+}
+
+// Üretim modülü (talep, iş emri, malzeme, kalite, sevkiyat…): kimlikler 32 hex, eylem adı küçük harf/tire (CSRF yukarıda POST için zorunlu); gövde .NET'te doğrulanır; WOLVOX'a yazılmaz
+if (preg_match('#^/production/(requests|work-orders)(?:/([0-9a-f]{32})(?:/([a-z]+(?:-[a-z]+)*))?)?$#D', $route, $m)) {
+    limit('production:' . strtolower($username), 3000, 3600);
+    $path = '/production/' . $m[1] . (!empty($m[2]) ? '/' . $m[2] : '') . (!empty($m[3]) ? '/' . $m[3] : '');
+    if ($method === 'GET' && empty($m[3])) {
+        forward($gateway, 'GET', $path, $username, $ip, empty($m[2]) ? [
+            'status' => mb_substr((string)($_GET['status'] ?? ''), 0, 20),
+            'q' => mb_substr((string)($_GET['q'] ?? ''), 0, 100),
+        ] : null);
+    }
+    if ($method === 'POST' && (!empty($m[3]) || empty($m[2]))) {
+        [, $raw] = body();
+        forward($gateway, 'POST', $path, $username, $ip, null, $raw);
+    }
 }
 
 // Sipariş / teklif: belge kimliği 32 hex (CSRF yukarıda POST için zorunlu); gövde .NET'te doğrulanır; WOLVOX'a yazılmaz

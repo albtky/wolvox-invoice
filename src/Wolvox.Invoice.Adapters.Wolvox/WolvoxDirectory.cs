@@ -123,6 +123,13 @@ public sealed class WolvoxDirectory(WolvoxReadOnlyDb db, TimeSpan? ttl = null)
         return Slice(hits, page, size);
     }
 
+    /// <summary>Önbelleği verilen kartlarla doldurur: yalnızca testler (Firebird olmadan servis testi; <c>ttl</c> uzun verilmelidir). Üretimde çağrılmaz.</summary>
+    public void Prime(IEnumerable<CustomerEntry> customers, IEnumerable<StockEntry> stocks)
+    {
+        _customers = (DateTime.UtcNow, customers.Select(c => c with { Key = TurkishSearch.Normalize(c.Name) }).ToList());
+        _stocks = (DateTime.UtcNow, stocks.Select(s => s with { Key = TurkishSearch.Normalize(s.Name) }).ToList());
+    }
+
     /// <summary>Önbelleği boşaltır (Kolay Fatura'dan yeni kart açılınca arama hemen görsün).</summary>
     public void Invalidate()
     {

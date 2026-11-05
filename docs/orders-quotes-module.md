@@ -17,5 +17,8 @@ Kolay Fatura → **Teklifler** ve **Siparişler** (sol menü, "Stok listesi"nin 
 - Uçlar `GET /documents?type=&status=&q=`, `GET /documents/{id}`, `POST /documents` (oluştur/güncelle, 32 hex istemci kimliği), `POST /documents/{id}/status`, `POST /documents/{id}/to-order` (web + PHP geçidi + `api.php`).
 - Arayüz: `index.html` `dc-view` / `#dc-print`, `app.js` "Teklifler / Siparişler" bölümü. Test: `tests/Wolvox.Invoice.Tests/DocumentTests.cs`.
 
+## Üretim modülüyle ilişki (`docs/production-module.md`)
+Üretim talebinin teklifi bu modülün teklif belgesidir (belge kimliği = talep kimliği); kabul edilince mevcut `ToOrder` ile sipariş açılır. İş emrine bağlı sipariş için: **sevkiyat kaydı girilmeden faturalanamaz** (`CheckForInvoice`), **iş emri iptal edilmeden iptal edilemez** (`SetStatus`); Üretim'den açılmış teklifte ürün / miktar değiştirilirse iş emri açılmaz (`QUOTE_CHANGED`). İş emriyle ilgisi olmayan belgeler eskisi gibi çalışır (testli).
+
 ## Doğrulama durumu
-Arayüz sahte API ile uçtan uca denendi (oluştur, cari/ürün seç, otomatik fiyat, toplamlar, kaydet, durum, yazdır, faturaya aktar → sihirbaz dolar + banner, siparişe çevir). **.NET kodu bulut oturumunda derlenmedi**; `publish.ps1` derler ve testleri çalıştırır. Gerçek ortamda ilk "Faturaya aktar → Faturayı kes" döngüsünde belgenin Faturalandı olduğu birlikte kontrol edilmeli.
+Arayüz sahte API ile uçtan uca denendi (oluştur, cari/ürün seç, otomatik fiyat, toplamlar, kaydet, durum, yazdır, faturaya aktar → sihirbaz dolar + banner, siparişe çevir). .NET kodu 2026-11-05'te bulutta derlendi, testleri geçti. Gerçek ortamda ilk "Faturaya aktar → Faturayı kes" döngüsünde belgenin Faturalandı olduğu birlikte kontrol edilmeli.

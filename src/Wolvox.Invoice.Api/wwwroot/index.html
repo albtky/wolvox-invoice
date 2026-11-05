@@ -48,6 +48,7 @@
     <symbol id="i-quote" viewBox="0 0 24 24"><path d="M9 4h6a1 1 0 0 1 1 1v1H8V5a1 1 0 0 1 1-1Z"/><path d="M16 6h2a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/></symbol>
     <symbol id="i-cart" viewBox="0 0 24 24"><circle cx="9" cy="20" r="1.4"/><circle cx="18" cy="20" r="1.4"/><path d="M2 3h3l2.4 11.2a1 1 0 0 0 1 .8h9.2a1 1 0 0 0 1-.8L20 7H6"/></symbol>
     <symbol id="i-print" viewBox="0 0 24 24"><path d="M7 9V3h10v6"/><path d="M7 17H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-2"/><path d="M7 14h10v7H7z"/></symbol>
+    <symbol id="i-factory" viewBox="0 0 24 24"><path d="M2 21V9l6 4V9l6 4V5h4a2 2 0 0 1 2 2v14Z"/><path d="M6 17h2M11 17h2M16 17h2"/></symbol>
     <symbol id="i-box-plus" viewBox="0 0 24 24"><path d="M21 10V8l-9-5-9 5v8l9 5 2-1.1"/><path d="m3 8 9 5 9-5M12 13v8"/><path d="M19 15v6M16 18h6"/></symbol>
     <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 4v14M18 12l-6 6-6-6"/><path d="M5 21h14"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6"/></symbol>
@@ -72,6 +73,7 @@
         <a id="nav-stock-list" class="nav-btn" href="#stok-listesi" title="Stok listesi: ara, listele, düzenle"><svg class="i"><use href="#i-boxes"/></svg><span>Stok listesi</span></a>
         <a id="nav-quotes" class="nav-btn" href="#teklifler" title="Teklifler: cari ve stok kartlarıyla teklif hazırla, siparişe / faturaya aktar"><svg class="i"><use href="#i-quote"/></svg><span>Teklifler</span></a>
         <a id="nav-orders" class="nav-btn" href="#siparisler" title="Siparişler: cari ve stok kartlarıyla sipariş gir, faturaya aktar"><svg class="i"><use href="#i-cart"/></svg><span>Siparişler</span></a>
+        <a id="nav-production" class="nav-btn" href="#uretim" title="Üretim: talep, teknik inceleme, maliyet, teklif, iş emri, malzeme, kalite, sevkiyat, fatura ve tahsilat"><svg class="i"><use href="#i-factory"/></svg><span>Üretim</span></a>
         <a id="nav-invoices" class="nav-btn" href="#faturalar" title="Kesilen faturalar"><svg class="i"><use href="#i-list"/></svg><span>Faturalar</span></a>
         <a id="nav-incoming" class="nav-btn" href="#gelen-faturalar" title="EDM'ye gelen e-faturalar"><svg class="i"><use href="#i-arrow-down"/></svg><span>Gelen Faturalar</span></a>
         <a id="nav-recurring" class="nav-btn" href="#periyodik" title="Periyodik faturalar: aylık bakım, yıllık hosting, VDS kirası ve hatırlatmalar"><svg class="i"><use href="#i-calendar"/></svg><span>Periyodik</span><b id="nav-recurring-count" class="nav-count" hidden></b></a>
@@ -1034,6 +1036,34 @@
         <button id="sl-next" class="btn btn-ghost btn-sm" type="button">Sonraki</button>
       </div>
     </section>
+   </div>
+
+   <!-- Üretim: müşteri talebinden sevkiyat, fatura, tahsilat ve kapanışa kadar iş akışı. Veriler Kolay Fatura deposunda; WOLVOX'a yazılmaz (stok yalnızca okunur). -->
+   <div id="pd-view" hidden>
+    <div id="pd-list-wrap">
+      <div class="page-head">
+        <div>
+          <h1>Üretim</h1>
+          <p>Müşteri talebi → teknik inceleme → maliyet ve teklif → sipariş + iş emri → malzeme / satın alma → üretim → kalite → sevkiyat → fatura ve tahsilat → kapanış.</p>
+        </div>
+        <button id="pd-new" class="btn btn-primary btn-lg" type="button"><svg class="i"><use href="#i-plus"/></svg><span>Yeni talep</span></button>
+      </div>
+      <div id="pd-msg"></div>
+      <section class="card filter-card">
+        <div class="seg" id="pd-tabs" role="group" aria-label="Liste"><button type="button" data-v="requests" class="active">Talepler</button><button type="button" data-v="orders">İş emirleri</button></div>
+        <input id="pd-q" type="search" placeholder="Numara, müşteri ya da ürün ile arayın" aria-label="Ara" autocomplete="off">
+        <div class="seg seg-sm" id="pd-status" role="group" aria-label="Durum"></div>
+      </section>
+      <section class="card"><div id="pd-list"></div></section>
+    </div>
+    <div id="pd-detail-wrap" hidden>
+      <div class="page-head">
+        <div><h1 id="pd-d-title"></h1><p id="pd-d-sub" class="muted"></p></div>
+        <button id="pd-back" class="btn btn-ghost" type="button">Listeye dön</button>
+      </div>
+      <div id="pd-d-msg"></div>
+      <div id="pd-d-body"></div>
+    </div>
    </div>
 
    <!-- Teklifler / Siparişler: cari + stok kartlarıyla belge hazırla, siparişe çevir, faturaya aktar. Belgeler Kolay Fatura'nın deposunda durur; WOLVOX'a yazılmaz. -->

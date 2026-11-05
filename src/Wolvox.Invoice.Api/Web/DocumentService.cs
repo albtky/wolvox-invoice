@@ -178,6 +178,9 @@ public sealed partial class DocumentService(SubmissionStore store, WolvoxDirecto
         var target = i.Status?.Trim().ToUpperInvariant();
         var allowed = d.Type == DocumentType.Quote ? QuoteSettable : OrderSettable;
         if (target is null || !allowed.Contains(target)) return Fail("VALIDATION_ERROR", "Bu belge türü için geçersiz durum.");
+        // Etkin üretim iş emrine bağlı sipariş iptal edilemez (önce iş emri iptal edilir; üretimdeki iş emri iptal edilemediğinden sipariş de iptal edilemez)
+        if (d.Type == DocumentType.Order && target == DocumentStatus.Cancelled && store.GetProdWorkOrderByOrder(d.Id) is { } wo && wo.Status != ProdWoStatus.Cancelled)
+            return Fail("NOT_EDITABLE", $"{d.No} üretim iş emrine bağlı ({wo.No}): önce iş emrini iptal edin.");
         if (!store.SetDocumentStatus(id!, target, allowed)) return Fail("NOT_EDITABLE", "Bu belgenin durumu artık değiştirilemez (faturalanmış ya da siparişe çevrilmiş).");
         users.Audit(user, "document_status", "OK", d.No, ip, $"{d.Status} → {target}");
         return new { Item = store.GetDocument(id!) };
@@ -209,6 +212,9 @@ public sealed partial class DocumentService(SubmissionStore store, WolvoxDirecto
         if (d is null) return "Sipariş / teklif bulunamadı.";
         if (d.Status == DocumentStatus.Invoiced) return $"{d.No} zaten faturalanmış" + (d.InvoiceNo is null ? "." : $" (fatura {d.InvoiceNo}).");
         if (!InvoiceableStatuses(d.Type).Contains(d.Status)) return $"{d.No} bu durumda faturalanamaz.";
+        // Üretim iş emrine bağlı sipariş: sevkiyat kaydı girilmeden faturalanamaz (sevkiyat sonrası faturalama)
+        if (store.GetProdWorkOrderByOrder(d.Id) is { } wo && store.ProdTotalsOf(wo.Id).Shipped <= 0)
+            return $"{d.No} üretim iş emrine bağlı ({wo.No}): sevkiyat kaydı girilmeden faturalanamaz.";
         return null;
     }
 

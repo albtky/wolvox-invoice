@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!-- Üretim ekranı deneme sunucusu (WolvoxInvoice.sln'de DEĞİL: publish.ps1 / dotnet test etkilenmez). Ayrıntı: README.md -->
+  <ItemGroup>
+    <ProjectReference Include="../../src/Wolvox.Invoice.Api/Wolvox.Invoice.Api.csproj" />
+  </ItemGroup>
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>UiHarness</AssemblyName>
+  </PropertyGroup>
+</Project>
