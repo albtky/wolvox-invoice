@@ -45,6 +45,7 @@ public static class WebSetup
         s.AddSingleton<ICustomerContactReader, WolvoxCustomerContactReader>();   // cari kartından adres / iletişim (salt okunur)
         s.AddScoped<DocumentPdfService>();     // teklif / sipariş PDF'i (Yazdır + PDF İndir aynı dosya)
         s.AddScoped<ModuleService>();  // modül aktif / pasif ayarları + sunucu erişim koruması (şirket başına; hem WebSetup hem CompanyRuntime'a kayıtlı olmalı)
+        s.AddScoped<ShopFloorService>();  // atölye (iş emri / operasyon / barkod) — hem WebSetup hem CompanyRuntime'a kayıtlı olmalı
         s.AddScoped<ProductionService>();  // üretim modülü (iş emri, malzeme, kalite, sevkiyat; WOLVOX'a yazmaz) — hem WebSetup hem CompanyRuntime'a kayıtlı olmalı
         s.AddScoped<DocumentService>();  // sipariş / teklif + faturaya aktarma (WOLVOX'a yazmaz; WebInvoiceService buna bağlı: her iki kayıtta olmalı)
         s.AddScoped<BankService>();  // banka modülü Faz 1: ekstre içeri alma + cariye eşleme (WOLVOX'a yazmaz)
@@ -449,6 +450,7 @@ public static class WebSetup
             Results.Json(svc.ToOrder(id, ctx.User.Identity!.Name!, Ip(ctx)))).AddEndpointFilter(Csrf);
 
         // Üretim modülü: talep, teknik inceleme, maliyet, teklif, iş emri, malzeme, kalite, sevkiyat, fatura/tahsilat bağlantısı, kapanış
+        ShopFloorEndpoints.Map(auth, ctx => ctx.User.Identity!.Name!, Ip, rb => rb.AddEndpointFilter(Csrf));
         ProductionEndpoints.Map(auth, ctx => ctx.User.Identity!.Name!, Ip, rb => rb.AddEndpointFilter(Csrf));
 
         // Banka modülü (Faz 1): ekstre satırlarını içeri al, cariye eşle / atla / geri al (WOLVOX'a yazmaz; yalnızca cari varlığı salt okunur doğrulanır)

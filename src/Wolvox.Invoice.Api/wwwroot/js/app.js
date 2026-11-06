@@ -4472,8 +4472,10 @@
   const pdWho = (u) => (u ? ctWho(u) : "");
 
   function pdSetTab(tab) {
-    pd.tab = tab === "orders" ? "orders" : "requests";
+    pd.tab = tab === "orders" ? "orders" : tab === "shop" ? "shop" : "requests";
     segSet("pd-tabs", pd.tab);
+    $("pd-new").hidden = pd.tab === "shop";
+    if (pd.tab === "shop") { shopSegs(); return; }
     const map = pd.tab === "orders" ? PD_WO : PD_REQ;
     const seg = clear($("pd-status"));
     if (!(pd.status in map)) pd.status = "";
@@ -4481,6 +4483,7 @@
   }
 
   async function pdLoadList() {
+    if (pd.tab === "shop") return shopLoad();
     const seq = ++pd.seq, list = clear($("pd-list"));
     list.append(el("div", { class: "row muted" }, el("span", { class: "spinner" }), "Okunuyor…"));
     let r;
@@ -4497,6 +4500,203 @@
           el("small", { class: "muted", text: [x.product_name, pdQ(x.quantity) + (x.unit ? " " + x.unit : ""), isWo ? "üretilen " + pdQ(x.produced) + " · sevk " + pdQ(x.shipped) : x.quote_no ? "teklif " + x.quote_no : null, ctWhen(x.updated_at)].filter(Boolean).join(" · ") })),
         el("div", { class: "ct-sess-end" }, badge(st, cls), el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Aç", onclick: () => (isWo ? pdOpenOrder(x.id) : pdOpenRequest(x.id)) })));
     })));
+  }
+
+  // ===== Atölye (Üretim → "Atölye" sekmesi): iş emri · operasyon rotası · barkodlu saha girişi · barkodlu PDF · Excel içe aktarma (WOLVOX'a yazmaz) =====
+  const SHOP_ST = { draft: ["Taslak", "badge-muted"], approved: ["Onaylı", "badge-info"], in_progress: ["Üretimde", "badge-warn"], completed: ["Tamamlandı", "badge-ok"], on_hold: ["Beklemede", "badge-warn"], cancelled: ["İptal", "badge-muted"] };
+  const SHOP_OP = { pending: ["Bekliyor", "badge-muted"], in_progress: ["Devam ediyor", "badge-warn"], paused: ["Duraklatıldı", "badge-info"], completed: ["Tamamlandı", "badge-ok"] };
+  const shop = { state: "", seq: 0, setup: null, order: null, cid: {} };
+  const shopCid = (k) => (shop.cid[k] ||= newClientId());
+  const shopMsg = (list, cls) => (!$("pd-detail-wrap").hidden ? pdDMsg(list, cls) : pdMsg(list, cls));
+  const shopQ = (n) => (n === null || n === undefined ? "—" : num.format(n));
+
+  async function shopPost(path, body, cidKey) {
+    let r;
+    try { r = await api("/production/shop/" + path, { method: "POST", body: body || {} }); } catch (e) { shopMsg([e.message], "alert-error"); return null; }
+    if (r.error_code) { shopMsg(r.errors, r.error_code === "NOT_AUTHORIZED" ? "alert-warn" : "alert-error"); return null; }
+    if (cidKey) delete shop.cid[cidKey];
+    return r;
+  }
+
+  async function shopLoad() {
+    const seq = ++shop.seq, list = clear($("pd-list")); clear($("pd-msg"));
+    list.append(el("div", { class: "row muted" }, el("span", { class: "spinner" }), "Okunuyor…"));
+    let r;
+    try { [r, shop.setup] = await Promise.all([api("/production/shop/orders?state=" + encodeURIComponent(shop.state) + "&q=" + encodeURIComponent(pd.q)), api("/production/shop/setup")]); }
+    catch (e) { if (seq === shop.seq) { clear(list); pdMsg([e.message], "alert-error"); } return; }
+    if (seq !== shop.seq) return;
+    clear(list);
+    if (r.error_code) { pdMsg(r.errors, "alert-error"); return; }
+    const bar = el("div", { class: "row", style: "gap:.5rem;flex-wrap:wrap;margin-bottom:.75rem" },
+      el("button", { class: "btn btn-primary btn-sm", type: "button", text: "Yeni atölye iş emri", onclick: () => shopForm() }),
+      el("button", { class: "btn btn-soft btn-sm", type: "button", text: "Excel'den içe aktar", onclick: shopImport }),
+      el("button", { class: "btn btn-soft btn-sm", type: "button", text: "Tanımlar (iş merkezi / operasyon)", onclick: shopDefs }));
+    const scan = el("input", { placeholder: "Barkod okutun ya da yazın (UE-2026-0001 / UE-2026-0001/20) ve Enter", "aria-label": "Barkod", autocomplete: "off" });
+    scan.addEventListener("keydown", async (e) => {
+      if (e.key !== "Enter" || !scan.value.trim()) return;
+      let x; try { x = await api("/production/shop/resolve?code=" + encodeURIComponent(scan.value.trim())); } catch (er) { pdMsg([er.message], "alert-error"); return; }
+      scan.value = "";
+      if (x.error_code) { pdMsg(x.errors, "alert-error"); return; }
+      shopOpen(x.order_id, x.op_id);
+    });
+    list.append(bar, el("label", {}, el("span", { class: "lbl", text: "Barkod terminali" }), scan));
+    if (r.late) list.append(el("div", { class: "alert alert-warn" }, el("div", {}, r.late + " iş emrinin termini geçti.")));
+    if (!r.items.length) { list.append(el("div", { class: "list-empty", text: pd.q || shop.state ? "Eşleşen iş emri yok." : "Henüz atölye iş emri yok. 'Yeni atölye iş emri' ya da Excel içe aktarma ile başlayın." })); return; }
+    list.append(el("div", { class: "ct-sessions" }, r.items.map((x) => {
+      const [st, cls] = SHOP_ST[x.state] || [x.state, ""], t = x.totals;
+      return el("div", { class: "ct-sess" + (["completed", "cancelled"].includes(x.state) ? " closed" : "") },
+        el("div", { class: "ct-sess-main" }, el("strong", { text: x.no + " · " + (x.customer_name || "—") }),
+          el("small", { class: "muted", text: [x.product_name, x.drawing, "hedef " + shopQ(t.target) + (x.unit ? " " + x.unit : ""), "kabul " + shopQ(t.accepted), "kalan " + shopQ(t.remaining),
+            x.due_date ? "termin " + x.due_date.split("-").reverse().join(".") : null].filter(Boolean).join(" · ") })),
+        el("div", { class: "ct-sess-end" }, x.late ? badge("Gecikti", "badge-error") : null, x.imported ? badge("Excel", "badge-muted") : null, badge(st, cls),
+          el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Aç", onclick: () => shopOpen(x.id) })));
+    })));
+  }
+
+  function shopSegs() {
+    const seg = clear($("pd-status"));
+    for (const [v, t] of [["", "Tümü"], ...Object.entries(SHOP_ST).map(([k, x]) => [k, x[0]])]) seg.append(el("button", { type: "button", "data-v": v, class: v === shop.state ? "active" : "", text: t }));
+  }
+
+  function shopSelect(options, value, placeholder) {
+    const s = el("select", {}, el("option", { value: "", text: placeholder }), options.map(([v, t]) => el("option", { value: v, text: t })));
+    s.value = value || ""; return s;
+  }
+
+  /** Yeni iş emri formu (taslak + rota). Aynı form tekrar gönderilirse aynı istemci kimliği: sunucu çoğaltmaz. */
+  async function shopForm() {
+    if (!shop.setup) shop.setup = await api("/production/shop/setup");
+    pdShow(true); clear($("pd-d-body")); $("pd-d-title").textContent = "Yeni atölye iş emri"; $("pd-d-sub").textContent = "Taslak oluşur; rota onaylandıktan sonra saha işlemleri başlar.";
+    const f = {
+      customer: el("input", { maxlength: 150, autocomplete: "off" }), product: el("input", { maxlength: 200 }), code: el("input", { maxlength: 40 }), drawing: el("input", { maxlength: 80 }), rev: el("input", { maxlength: 20 }),
+      so: el("input", { maxlength: 40 }), qty: el("input", { inputmode: "decimal" }), unit: el("input", { value: "ADET", maxlength: 10 }), od: el("input", { type: "date" }), dd: el("input", { type: "date" }),
+      parent: el("input", { maxlength: 40 }), note: el("textarea", { rows: 2, maxlength: 1000 }),
+    };
+    const ops = [], opsBox = el("div", {});
+    const types = (shop.setup.op_types || []).map((t) => [t, t]), wcs = (shop.setup.work_centers || []).filter((w) => w.active).map((w) => [w.id, w.code + " · " + w.name]);
+    const addOp = () => {
+      const o = { type: shopSelect(types, "", "Operasyon seçin"), wc: shopSelect(wcs, "", "İş merkezi (isteğe bağlı)"), min: el("input", { inputmode: "numeric", placeholder: "Plan süre (dk)" }) };
+      ops.push(o);
+      opsBox.append(el("div", { class: "row", style: "gap:.5rem;flex-wrap:wrap;margin:.25rem 0" }, el("strong", { text: String(ops.length * 10) }), o.type, o.wc, o.min));
+    };
+    if (!types.length) opsBox.append(el("div", { class: "alert alert-warn" }, el("div", {}, "Operasyon tipi tanımlı değil. 'Tanımlar' bölümünden (yetkili) varsayılan operasyonları yükleyin.")));
+    else { addOp(); addOp(); }
+    const save = el("button", { class: "btn btn-primary", type: "button", text: "Taslağı kaydet" });
+    save.addEventListener("click", async () => {
+      const body = { client_id: shopCid("new"), customer_name: f.customer.value, product_name: f.product.value, product_code: f.code.value, drawing: f.drawing.value, drawing_rev: f.rev.value, sales_order_no: f.so.value,
+        target_qty: Number(String(f.qty.value).replace(",", ".")) || 0, unit: f.unit.value, order_date: f.od.value, due_date: f.dd.value, parent_no: f.parent.value, note: f.note.value,
+        ops: ops.filter((o) => o.type.value).map((o) => ({ op_type: o.type.value, work_center_id: o.wc.value, planned_minutes: o.min.value ? Number(o.min.value) : null })) };
+      save.disabled = true; const r = await shopPost("orders", body, "new"); save.disabled = false;
+      if (r) shopOpen(r.id);
+    });
+    $("pd-d-body").append(el("section", { class: "card pd-card" }, el("div", { class: "form-grid" },
+      pdIn("Müşteri (serbest metin; cariye otomatik bağlanmaz)", f.customer).wrap, pdIn("Ürün / iş tanımı *", f.product).wrap, pdIn("Ürün kodu", f.code).wrap, pdIn("Teknik resim no", f.drawing).wrap,
+      pdIn("Revizyon", f.rev).wrap, pdIn("Müşteri sipariş no", f.so).wrap, pdIn("Hedef miktar *", f.qty).wrap, pdIn("Birim", f.unit).wrap, pdIn("Sipariş tarihi", f.od).wrap, pdIn("Termin", f.dd).wrap,
+      pdIn("Üst iş emri / proje no", f.parent).wrap, pdIn("Açıklama", f.note).wrap), el("h3", { text: "Operasyon rotası" }), opsBox,
+      el("div", { class: "row", style: "gap:.5rem;margin-top:.5rem" }, el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Operasyon ekle", onclick: addOp }), save)));
+  }
+
+  async function shopOpen(id, highlightOp) {
+    pdShow(true); const body = clear($("pd-d-body")); body.append(el("div", { class: "row muted" }, el("span", { class: "spinner" }), "Okunuyor…"));
+    let r; try { r = await api("/production/shop/orders/" + encodeURIComponent(id)); } catch (e) { clear(body); pdDMsg([e.message], "alert-error"); return; }
+    clear(body); if (r.error_code) { pdDMsg(r.errors, "alert-error"); return; }
+    const o = r.order, t = o.totals, [st, cls] = SHOP_ST[o.state] || [o.state, ""];
+    $("pd-d-title").textContent = o.no + " · " + (o.customer_name || "—"); $("pd-d-sub").textContent = o.product_name;
+    const act = (label, action, opts = {}) => el("button", { class: "btn btn-sm " + (opts.cls || "btn-soft"), type: "button", text: label, onclick: async () => {
+      const reason = opts.ask ? window.prompt(opts.ask) : undefined; if (opts.ask && !reason) return;
+      const x = await pdPost("shop/orders", o.id, action, { reason, version: o.version }); if (x) shopOpen(o.id); } });
+    const pdfBtn = el("button", { class: "btn btn-soft btn-sm", type: "button", text: "Barkodlu PDF", onclick: async () => {
+      try { const rr = await fetch(apiUrl("/production/shop/orders/" + encodeURIComponent(o.id) + "/pdf"), { credentials: "same-origin", headers: withCompany({}) });
+        if (!rr.ok || !(rr.headers.get("content-type") || "").includes("pdf")) throw new Error("PDF oluşturulamadı.");
+        const blob = new Blob([await rr.arrayBuffer()], { type: "application/pdf" }), a = el("a", { href: URL.createObjectURL(blob), download: "is-emri-" + o.no + ".pdf" }); document.body.append(a); a.click(); a.remove();
+      } catch (e) { pdDMsg([e.message], "alert-error"); } } });
+    const head = pdCard("Genel bilgiler", null);
+    pdAdd(head.body, badge(st, cls), pdKv([["Müşteri sipariş no", o.sales_order_no], ["Teknik resim", [o.drawing, o.drawing_rev].filter(Boolean).join(" rev. ")], ["Üst iş emri", o.parent_no], ["Termin", o.due_date], ["Hedef", shopQ(t.target) + " " + (o.unit || "")],
+      ["Kabul edilmiş sağlam mamul", shopQ(t.accepted)], ["Kalan", shopQ(t.remaining)], ["Fazla üretim", t.over > 0 ? shopQ(t.over) : null], ["Fire (toplam)", shopQ(t.scrap_total)], ["Yeniden işleme", t.rework_total > 0 ? shopQ(t.rework_total) : null],
+      ["Fire oranı (fire / işlenen)", t.scrap_rate === null ? null : (t.scrap_rate * 100).toFixed(1) + " %"], ["Açıklama", o.note]]),
+      el("div", { class: "row", style: "gap:.5rem;flex-wrap:wrap;margin-top:.5rem" }, pdfBtn,
+        r.can_manage && o.state === "draft" ? act("Onayla", "approve", { cls: "btn-primary" }) : null,
+        r.can_manage && ["approved", "in_progress"].includes(o.state) ? act("Beklet", "hold", { ask: "Bekletme gerekçesi:" }) : null,
+        r.can_manage && o.state === "on_hold" ? act("Devam ettir", "resume") : null,
+        r.can_manage && ["draft", "approved", "on_hold"].includes(o.state) ? act("İptal", "cancel", { ask: "İptal gerekçesi:", cls: "btn-danger-solid" }) : null,
+        r.can_manage && ["approved", "in_progress"].includes(o.state) ? act("Tamamla", "complete", { ask: t.accepted < t.target ? "Hedefin altında tamamlama gerekçesi:" : "Not (isteğe bağlı):" }) : null),
+      !r.can_manage ? el("small", { class: "muted", text: "Onay, bekletme, iptal, tamamlama ve mamul kabulü PRODUCTION_ADMINS listesindeki yetkililere aittir." }) : null);
+    const opsCard = pdCard("Operasyonlar", "Barkod: emir numarası + / + sıra. Her olay sunucuda kimlik + zaman damgasıyla kaydedilir; tekrar gönderim çoğaltmaz.");
+    const active = ["approved", "in_progress"].includes(o.state);
+    pdAdd(opsCard.body, el("div", { class: "ct-sessions" }, r.ops.map((p) => {
+      const [pst, pcls] = SHOP_OP[p.state] || [p.state, ""];
+      const ev = async (kind, extra = {}) => { const x = await pdPost("shop/orders", o.id, "event", { client_id: shopCid("ev" + p.id + kind + (extra.k || "")), op_id: p.id, kind, ...extra }, null); if (x) { shop.cid = {}; shopOpen(o.id, p.id); } };
+      const good = el("input", { inputmode: "decimal", placeholder: "Sağlam", size: 6 }), scrap = el("input", { inputmode: "decimal", placeholder: "Fire", size: 5 }), rw = el("input", { inputmode: "decimal", placeholder: "Y.işl.", size: 5 });
+      const n = (i) => Number(String(i.value).replace(",", ".")) || 0;
+      return el("div", { class: "ct-sess" + (p.id === highlightOp ? " active" : "") },
+        el("div", { class: "ct-sess-main" }, el("strong", { text: p.seq + " · " + p.op_type + (p.work_center_name ? " · " + p.work_center_name : "") }),
+          el("small", { class: "muted", text: ["plan " + (p.planned_minutes ?? "—") + " dk", "sağlam " + shopQ(p.good), "fire " + shopQ(p.scrap), p.rework ? "yeniden işleme " + shopQ(p.rework) : null, p.barcode].filter(Boolean).join(" · ") })),
+        el("div", { class: "ct-sess-end", style: "flex-wrap:wrap;gap:.35rem" }, badge(pst, pcls),
+          active && p.state === "pending" ? el("button", { class: "btn btn-soft btn-sm", type: "button", text: "Başlat", onclick: () => ev("START") }) : null,
+          active && p.state === "in_progress" ? [good, scrap, rw, el("button", { class: "btn btn-soft btn-sm", type: "button", text: "Miktar gir", onclick: () => {
+            const reason = n(scrap) > 0 ? window.prompt("Fire nedeni:") : null; if (n(scrap) > 0 && !reason) return; ev("REPORT", { good: n(good), scrap: n(scrap), rework: n(rw), reason, k: Date.now() }); } }),
+            el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Duraklat", onclick: () => { const re = window.prompt("Duruş nedeni:"); if (re) ev("PAUSE", { reason: re, k: Date.now() }); } }),
+            el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Tamamla", onclick: () => ev("COMPLETE") })] : null,
+          active && p.state === "paused" ? el("button", { class: "btn btn-soft btn-sm", type: "button", text: "Devam", onclick: () => ev("RESUME", { k: Date.now() }) }) : null));
+    })), !r.ops.length ? el("div", { class: "list-empty", text: "Operasyon rotası yok." }) : null);
+    const accept = r.can_manage && active ? pdCard("Mamul kabulü", "Mamul miktarı operasyon toplamlarından değil, buradaki kabulden gelir; toplam kabul son operasyonun sağlam çıkışını aşamaz.") : null;
+    if (accept) {
+      const q = el("input", { inputmode: "decimal", placeholder: "Kabul edilen sağlam mamul" });
+      accept.body.append(el("div", { class: "row", style: "gap:.5rem" }, q, el("button", { class: "btn btn-primary btn-sm", type: "button", text: "Kabul et", onclick: async () => {
+        const x = await pdPost("shop/orders", o.id, "accept", { client_id: shopCid("acc" + q.value), qty: Number(String(q.value).replace(",", ".")) || 0 }); if (x) { shop.cid = {}; shopOpen(o.id); } } })));
+    }
+    const hist = pdCard("Hareketler ve geçmiş", null);
+    hist.body.append(pdHistory(r.history.map((h) => ({ action: h.action, from: h.from, to: h.to, by: h.by, at: h.at, reason: h.reason }))),
+      el("div", { class: "ct-sessions" }, r.events.slice(0, 30).map((e) => el("div", { class: "ct-sess" }, el("div", { class: "ct-sess-main" },
+        el("strong", { text: e.kind + " · op " + e.seq }), el("small", { class: "muted", text: [ctWhen(e.at), pdWho(e.by), e.good ? "sağlam " + shopQ(e.good) : null, e.scrap ? "fire " + shopQ(e.scrap) : null, e.reason].filter(Boolean).join(" · ") }))))));
+    pdAdd(body, head.card, opsCard.card, accept ? accept.card : null, hist.card);
+  }
+
+  /** Excel içe aktarma: önizleme (yazma yok) → onay. Dosya tarayıcıda okunur; sunucu satırları yeniden çözümler. */
+  function shopImport() {
+    pdShow(true); const body = clear($("pd-d-body")); $("pd-d-title").textContent = "Excel'den içe aktar"; $("pd-d-sub").textContent = "Önce önizleme: hiçbir kayıt yazılmaz. Belirsiz miktar / cari uydurulmaz; mükerrer iş emri atlanır.";
+    const file = el("input", { type: "file", accept: ".xlsx,.xls" }), sheetSel = el("select", {}), out = el("div", {});
+    let wb = null;
+    const rowsOf = () => wb.sheets[sheetSel.value].rows.map((r) => r.slice(0, 80).map((c) => (c instanceof Date ? Math.round(c.getTime() / 86400000 + 25569) : c)));
+    const payload = () => ({ sheet: wb.sheets[sheetSel.value].name, file_name: file.files[0] && file.files[0].name, rows: rowsOf() });
+    const preview = async () => {
+      clear(out); out.append(el("div", { class: "row muted" }, el("span", { class: "spinner" }), "Çözümleniyor…"));
+      let r; try { r = await api("/production/shop/imports/preview", { method: "POST", body: payload() }); } catch (e) { clear(out); alerts(out, [e.message], "alert-error"); return; }
+      clear(out); if (r.error_code) { alerts(out, r.errors, "alert-error"); return; }
+      if (r.header_row < 0) { alerts(out, r.unmapped_headers, "alert-error"); return; }
+      out.append(pdKv([["Başlık satırı", r.header_row], ["Toplam", r.total], ["Geçerli", r.ok], ["Uyarılı (içe alınır)", r.warning], ["İnceleme gerekli (içe alınmaz)", r.review], ["Mükerrer (atlanır)", r.duplicate], ["Hatalı", r.error],
+        ["Operasyon sütunları (yalnızca işaret)", (r.unmapped_headers || []).join(", ")]]));
+      const ST = { ok: "Geçerli", warning: "Uyarılı", review: "İnceleme", duplicate: "Mükerrer", error: "Hatalı" };
+      out.append(el("div", { class: "ct-sessions" }, r.rows.slice(0, 60).map((x) => el("div", { class: "ct-sess" }, el("div", { class: "ct-sess-main" },
+        el("strong", { text: x.order_no + " · " + (x.customer || "—") }),
+        el("small", { class: "muted", text: [x.description, x.quantity ? shopQ(x.quantity) + " " + (x.unit || "") : "miktar yok", x.parent_suggestion ? "üst iş emri önerisi: " + x.parent_suggestion + " (doğrulayın)" : null, ...x.warnings, ...x.errors].filter(Boolean).join(" · ") })),
+        el("div", { class: "ct-sess-end" }, badge(ST[x.status] || x.status, x.status === "ok" ? "badge-ok" : x.status === "warning" ? "badge-warn" : x.status === "error" ? "badge-error" : "badge-muted"))))));
+      if (r.ok + r.warning > 0) out.append(el("button", { class: "btn btn-primary", type: "button", text: (r.ok + r.warning) + " satırı taslak iş emri olarak içe aktar", onclick: async () => {
+        const x = await pdPost("shop/imports", "", "commit", { ...payload(), include_warnings: true }); if (!x) return;
+        clear(out); alerts(out, [x.created + " iş emri oluşturuldu, " + x.skipped + " mükerrer atlandı, " + x.not_imported + " satır içe alınmadı (inceleme / hatalı / mükerrer)."], "alert-ok"); } }));
+    };
+    file.addEventListener("change", async () => {
+      clear(out); if (!file.files[0]) return;
+      if (file.files[0].size > 8 * 1024 * 1024) { alerts(out, ["Dosya çok büyük (en çok 8 MB)."], "alert-error"); return; }
+      try { wb = window.KfXls.read(await file.files[0].arrayBuffer()); } catch (e) { alerts(out, [e.message || "Dosya okunamadı."], "alert-error"); return; }
+      clear(sheetSel); wb.sheets.forEach((s, i) => sheetSel.append(el("option", { value: i, text: s.name + " (" + s.rows.length + " satır)" })));
+      sheetSel.value = Math.min(1, wb.sheets.length - 1); preview();
+    });
+    sheetSel.addEventListener("change", () => wb && preview());
+    body.append(el("section", { class: "card pd-card" }, pdIn("Excel dosyası (.xlsx / .xls)", file).wrap, pdIn("Sayfa", sheetSel).wrap, out));
+  }
+
+  async function shopDefs() {
+    const s = shop.setup = await api("/production/shop/setup");
+    pdShow(true); const body = clear($("pd-d-body")); $("pd-d-title").textContent = "Atölye tanımları"; $("pd-d-sub").textContent = "İş merkezleri ve operasyon tipleri (değiştirmek yetkili kullanıcıya aittir).";
+    const code = el("input", { placeholder: "Kod (ör. CNC-1)", maxlength: 20 }), name = el("input", { placeholder: "Ad", maxlength: 80 });
+    const c1 = pdCard("İş merkezleri", null);
+    pdAdd(c1.body, el("div", { class: "ct-sessions" }, (s.work_centers || []).map((w) => el("div", { class: "ct-sess" }, el("div", { class: "ct-sess-main" }, el("strong", { text: w.code + " · " + w.name }))))),
+      s.can_manage ? el("div", { class: "row", style: "gap:.5rem;margin-top:.5rem" }, code, name, el("button", { class: "btn btn-primary btn-sm", type: "button", text: "Ekle", onclick: async () => { const x = await pdPost("shop", "", "work-centers", { code: code.value, name: name.value }); if (x) shopDefs(); } })) : null);
+    body.append(c1.card);
+    const c2 = pdCard("Operasyon tipleri", (s.op_types || []).join(", ") || "Tanımlı değil.");
+    c2.body.append(s.can_manage ? el("button", { class: "btn btn-soft btn-sm", type: "button", text: "Varsayılan operasyonları yükle (" + (s.default_op_types || []).length + ")", onclick: async () => { const x = await pdPost("shop", "", "op-types/defaults", {}); if (x) shopDefs(); } }) : el("small", { class: "muted", text: "Yetkili kullanıcı ekler." }));
+    body.append(c2.card);
   }
 
   // ----- ortak parçalar -----
@@ -4893,7 +5093,7 @@
     $("pd-back").addEventListener("click", () => { pdShow(false); pdLoadList(); });
     $("pd-q").addEventListener("input", debounce((e) => { pd.q = e.target.value.trim(); pdLoadList(); }, 300));
     $("pd-tabs").addEventListener("click", (e) => { const b = e.target.closest("button[data-v]"); if (!b) return; pdSetTab(b.dataset.v); pdLoadList(); });
-    $("pd-status").addEventListener("click", (e) => { const b = e.target.closest("button[data-v]"); if (!b) return; pd.status = b.dataset.v; for (const x of $("pd-status").children) x.classList.toggle("active", x === b); pdLoadList(); });
+    $("pd-status").addEventListener("click", (e) => { const b = e.target.closest("button[data-v]"); if (!b) return; if (pd.tab === "shop") shop.state = b.dataset.v; else pd.status = b.dataset.v; for (const x of $("pd-status").children) x.classList.toggle("active", x === b); pdLoadList(); });
   }
   initProduction();
 

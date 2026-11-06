@@ -199,6 +199,7 @@ public static class GatewaySetup
             Results.Json(svc.ToOrder(id, AuditUser(ctx), ClientIp(ctx))));
 
         // Üretim modülü (web arayüzüyle aynı servis; WOLVOX'a yazmaz)
+        ShopFloorEndpoints.Map(g, AuditUser, ClientIp, rb => rb);
         ProductionEndpoints.Map(g, AuditUser, ClientIp, rb => rb);
 
         // Banka modülü (Faz 1; web arayüzüyle aynı servis; WOLVOX'a yazmaz)

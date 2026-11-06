@@ -93,6 +93,7 @@ public sealed partial class SubmissionStore : IDisposable
         InitAccountant();  // mali müşavir (GİB) bilgileri (SubmissionStore.Accountant.cs)
         InitStockCount();  // stok sayım oturumları (SubmissionStore.StockCount.cs; WOLVOX'a yazmaz)
         InitCollection();  // cari tahsilat/tediye kayıtları (SubmissionStore.Collection.cs)
+        InitShopFloor();   // atölye (iş emri / operasyon / barkod; SubmissionStore.ShopFloor.cs)
         InitProduction();  // üretim modülü (SubmissionStore.Production.cs; WOLVOX'a yazmaz)
         InitModules();     // modül aktif / pasif ayarları (SubmissionStore.Modules.cs; şirket başına)
         InitCompanyProfile();  // şirket profili + logo (SubmissionStore.CompanyProfile.cs; belge çıktısı)

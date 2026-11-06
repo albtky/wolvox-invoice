@@ -354,6 +354,51 @@ if (preg_match('#^/production/(requests|work-orders)(?:/([0-9a-f]{32})(?:/([a-z]
     }
 }
 
+// Atölye (iş emri, operasyon, barkodlu saha girişi, Excel içe aktarma): emir kimliği 32 hex ya da numara (UE-2026-0001); eylem adı küçük harf/tire; gövde .NET'te doğrulanır; WOLVOX'a yazılmaz
+if (preg_match('#^/production/shop/(setup|orders|resolve|work-centers|op-types|op-types/defaults|imports/preview|imports/commit)(?:/([0-9a-f]{32}|UE-[0-9]{4}-[0-9]{4})(?:/([a-z]+(?:-[a-z]+)*))?)?$#D', $route, $m)) {
+    limit('production:' . strtolower($username), 3000, 3600);
+    $path = '/production/shop/' . $m[1] . (!empty($m[2]) ? '/' . $m[2] : '') . (!empty($m[3]) ? '/' . $m[3] : '');
+    if ($method === 'GET' && ($m[3] ?? '') === 'pdf') {
+        limit('ai:' . strtolower($username), 20, 60);
+        try {
+            [$status, $raw, $h] = $gateway->request('GET', $path, $username, $ip);
+        } catch (GatewayUnavailable $e) {
+            Http::error('BACKEND_UNAVAILABLE', $e->getMessage(), 503);
+        }
+        if ($status === 200 && str_starts_with($raw, '%PDF')) {
+            $name = preg_match('/filename\*?=(?:UTF-8\'\')?"?([^";]+)"?/i', $h['content-disposition'] ?? '', $f) ? rawurldecode($f[1]) : 'is-emri.pdf';
+            $name = preg_replace('/[^A-Za-z0-9._-]/', '_', $name) ?: 'is-emri.pdf';
+            header('Content-Type: application/pdf');
+            header('X-Content-Type-Options: nosniff');
+            header('Content-Disposition: attachment; filename="' . $name . '"');
+            header('Content-Length: ' . strlen($raw));
+            echo $raw;
+            exit;
+        }
+        if ($status === 401 || $status === 403 || ($status >= 300 && $status < 400)) {
+            Http::error('BACKEND_CONFIG', 'Fatura servisi bu sunucuyu tanımadı (geçit anahtarı / IP izni). Yöneticinize bildirin.', 502);
+        }
+        if (json_decode($raw) !== null) {
+            Http::rawJson($raw, $status >= 400 ? $status : 502);
+        }
+        Http::error('BACKEND_ERROR', 'PDF alınamadı (' . $status . ').', 502);
+    }
+    if ($method === 'GET' && empty($m[3])) {
+        $query = null;
+        if ($m[1] === 'orders' && empty($m[2])) {
+            $query = ['state' => mb_substr((string)($_GET['state'] ?? ''), 0, 20), 'q' => mb_substr((string)($_GET['q'] ?? ''), 0, 100),
+                'limit' => (string)(int)($_GET['limit'] ?? 200), 'offset' => (string)(int)($_GET['offset'] ?? 0)];
+        } elseif ($m[1] === 'resolve') {
+            $query = ['code' => mb_substr((string)($_GET['code'] ?? ''), 0, 60)];
+        }
+        forward($gateway, 'GET', $path, $username, $ip, $query);
+    }
+    if ($method === 'POST' && (!empty($m[3]) || empty($m[2]))) {
+        [, $raw] = body(2 * 1024 * 1024);   // Excel sayfası (en çok ~5000 satır) için büyütülmüş sınır; yalnızca içe aktarma uçları
+        forward($gateway, 'POST', $path, $username, $ip, null, $raw);
+    }
+}
+
 // Teklif / sipariş çıktısı (PDF): Yazdır önizlemesi ve PDF İndir AYNI dosyayı kullanır. Dosya adı .NET'te güvenli ASCII üretilir (Teklif_<No>_<Müşteri>.pdf); burada yalnızca yeniden temizlenir.
 if ($method === 'GET' && preg_match('#^/documents/([0-9a-f]{32})/pdf$#D', $route, $m)) {
     limit('ai:' . strtolower($username), 20, 60);

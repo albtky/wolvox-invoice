@@ -223,6 +223,43 @@ async function loginPhp(browser, user, company) {
     await ctx.close();
   }
 
+  // ---- Atölye (Üretim → Atölye sekmesi): gerçek PHP + gerçek geçit + şirket deposu; yönetici (PRODUCTION_ADMINS=admin1) ----
+  {
+    const adm = await loginPhp(browser, "admin1", "001");
+    const pg = adm.page, errs = []; pg.on("pageerror", (e) => errs.push(String(e)));
+    await goHash(pg, "#uretim"); await pg.waitForSelector("#pd-view:not([hidden])");
+    await pg.click("#pd-tabs button[data-v='shop']");
+    ok("Atölye: sekme açılır, boş liste dürüstçe boş (demo veri yok)", await waitText(pg, "#pd-list", "Henüz atölye iş emri yok"));
+    await pg.locator("#pd-list button", { hasText: "Tanımlar" }).click(); await waitText(pg, "#pd-d-body", "Operasyon tipleri");
+    await pg.locator("#pd-d-body button", { hasText: "Varsayılan operasyonları yükle" }).click(); await waitText(pg, "#pd-d-body", "Testere");
+    ok("Atölye: varsayılan operasyon tipleri yetkili tarafından yüklendi", /Testere/.test(await pg.locator("#pd-d-body").innerText()));
+    await pg.click("#pd-back"); await pg.waitForSelector("#pd-list-wrap:not([hidden])");
+    await pg.click("#pd-tabs button[data-v='shop']");
+    await pg.locator("#pd-list button", { hasText: "Yeni atölye iş emri" }).click(); await pg.waitForSelector("#pd-d-body select");
+    await pg.locator("label", { hasText: "Ürün / iş tanımı" }).locator("input").fill("M16 SOMUN");
+    await pg.locator("label", { hasText: "Müşteri (serbest" }).locator("input").fill("ÇOLAKOĞLU METALURJİ");
+    await pg.locator("label", { hasText: "Hedef miktar" }).locator("input").fill("150");
+    await pg.locator("#pd-d-body select").nth(0).selectOption({ label: "Testere" });
+    await pg.locator("#pd-d-body select").nth(2).selectOption({ label: "CNC Torna" });
+    await pg.locator("#pd-d-body button", { hasText: "Taslağı kaydet" }).click();
+    ok("Atölye: taslak iş emri oluştu (numara otomatik)", await waitText(pg, "#pd-d-title", "UE-"), await pg.locator("#pd-d-msg").innerText());
+    const no = (await pg.locator("#pd-d-title").innerText()).split(" ")[0];
+    await pg.locator("#pd-d-body button", { hasText: "Onayla" }).click(); await waitText(pg, "#pd-d-body", "Onaylı");
+    await pg.locator("#pd-d-body button", { hasText: "Başlat" }).first().click(); await waitText(pg, "#pd-d-body", "Devam ediyor");
+    await pg.locator("#pd-d-body input[placeholder='Sağlam']").fill("60"); await pg.locator("#pd-d-body input[placeholder='Fire']").fill("0");
+    await pg.locator("#pd-d-body button", { hasText: "Miktar gir" }).click(); await waitText(pg, "#pd-d-body", "sağlam 60");
+    ok("Atölye: operasyon başlatıldı, sağlam miktar girildi; kalan = hedef − kabul (operasyondan değil): 150", /Kalan\s*150/.test((await pg.locator("#pd-d-body").innerText()).replace(/\n/g, " ")));
+    const dlr = await download(pg, () => pg.locator("#pd-d-body button", { hasText: "Barkodlu PDF" }).click()), dl = dlr.file;
+    const txt = pdfText(dl);
+    ok("Atölye: barkodlu A4 PDF indirildi (Türkçe karakter + emir no + 3 barkod görseli)", fs.readFileSync(dl).subarray(0, 5).toString() === "%PDF-" && txt.includes("ÜRETİM İŞ EMRİ") && txt.includes("ÇOLAKOĞLU") && txt.includes(no) && pdfImages(dl) >= 3, `${pdfImages(dl)} görsel`);
+    const dup = await pg.evaluate(async (n) => (await (await fetch("/api.php?r=" + encodeURIComponent("/production/shop/resolve") + "&code=" + encodeURIComponent(n + "/10"), { credentials: "same-origin" })).json()), no);
+    ok("Atölye: barkod çözümleme (PHP → geçit → servis)", !!dup.order_id && !!dup.op_id, JSON.stringify(dup));
+    const other = await getPhp(pg, "/production/shop/orders", "007");
+    ok("Atölye: 007'de Üretim pasif → atölye uçları da 423 MODULE_INACTIVE (modül koruması /production/shop'u kapsar; veri yalıtımı birim testte)", other.status === 423 && other.json.error_code === "MODULE_INACTIVE", JSON.stringify(other));
+    ok("Atölye: sayfa hatası yok", errs.length === 0, errs.join(" | "));
+    await adm.ctx.close();
+  }
+
   await browser.close();
   console.log(results.join("\n"));
   console.log(`\n${results.length - failures}/${results.length} denetim başarılı` + (failures ? ` — ${failures} BAŞARISIZ` : ""));
