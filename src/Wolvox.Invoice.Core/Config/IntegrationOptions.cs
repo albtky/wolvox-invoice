@@ -30,8 +30,17 @@ public sealed class IntegrationOptions
     /// </summary>
     public bool AllowPurchaseWrite { get; init; }
 
+    /// <summary>
+    /// Geriye tarihli faturada EDM'den istenen yan seri (EDM_EARSIV_BACKDATE_SERIES / EDM_EFATURA_BACKDATE_SERIES; şirket başına). Burada YALNIZCA önizleme uyarısının
+    /// metni içindir (hoşgörülü okunur: boş / geçersiz → null); asıl uygulama ve doğrulama <c>EdmOptions</c>'ta (geçersiz değer orada açık hata verir).
+    /// </summary>
+    public string? EdmBackdateSeriesEArchive { get; init; }
+    public string? EdmBackdateSeriesEInvoice { get; init; }
+
     public static IntegrationOptions FromEnv(IReadOnlyDictionary<string, string> env) => new()
     {
+        EdmBackdateSeriesEArchive = LenientSeries(env, "EDM_EARSIV_BACKDATE_SERIES"),
+        EdmBackdateSeriesEInvoice = LenientSeries(env, "EDM_EFATURA_BACKDATE_SERIES"),
         EBelge = ParseBool(env, "WOLVOX_EBELGE", false),
         AllowPurchaseWrite = ParseBool(env, "WOLVOX_ALLOW_PURCHASE_WRITE", false),
         AppMode = env.GetValueOrDefault("APP_MODE", "discovery"),
@@ -40,6 +49,9 @@ public sealed class IntegrationOptions
         DryRun = ParseBool(env, "DRY_RUN", true),
         SubmissionDbPath = env.GetValueOrDefault("SUBMISSION_DB_PATH", "data/submissions.db"),
     };
+
+    private static string? LenientSeries(IReadOnlyDictionary<string, string> env, string key) =>
+        env.TryGetValue(key, out var v) && v.Trim().ToUpperInvariant() is { Length: 3 } s && s.All(char.IsAsciiLetterOrDigit) ? s : null;
 
     private static bool ParseBool(IReadOnlyDictionary<string, string> env, string key, bool fallback) =>
         env.TryGetValue(key, out var v) && bool.TryParse(v, out var b) ? b : fallback;

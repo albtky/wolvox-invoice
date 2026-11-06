@@ -31,6 +31,8 @@ public sealed class CompanyCatalog
     {
         "EDM_API_USER", "EDM_API_PASSWORD", "EDM_SEND_ENABLED", "EDM_DRAFT_ONLY",
         "ALLOW_DIRECT_DB_WRITE", "DRY_RUN", "AUTO_INVOICE", "SUBMISSION_DB_PATH",
+        // EDM seri kodları şirkete özeldir (007: YZA/YZC …): 001'in PBA'sı 007'ye sızıp 007 faturasını yanlış seriden istemesin
+        "EDM_EARSIV_BACKDATE_SERIES", "EDM_EFATURA_BACKDATE_SERIES",
     };
 
     public IReadOnlyList<CompanyDefinition> Companies { get; }

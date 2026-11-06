@@ -31,14 +31,23 @@ public sealed class EInvoiceService(WolvoxReadOnlyDb db, string root)
         var xmlPath = Path.Combine(outDir, $"draft-{invoiceId}-{uuid:N}.xml");
         doc.Save(xmlPath);
 
+        // Geriye tarihli fatura: EDM'nin ana serisinde daha ileri tarihli fatura varsa numara üretilemez; bu belge türü için tanımlı YAN SERİ (ör. 007 e-Arşiv: YZC) istenir.
+        var eArchive = ubl.Profile == UblProfile.EArsivFatura;
+        var invoiceDate = (DateTime)f["TARIHI"]!;
+        var series = generateId ? edm.RequestedSeries(eArchive, invoiceDate, DateTime.Today) : null;
+        if (series is not null)
+            warnings.Add($"EDM yan seri: fatura {invoiceDate:dd.MM.yyyy} tarihli (geriye tarihli); EDM'den {series} serisi istendi.");
+
         await using var client = await EdmReadClient.LoginAsync(edm);
         using var ms = new MemoryStream();
         doc.Save(ms);
         var resp = await client.LoadDraftAsync(edm, ms.ToArray(), ubl.Supplier.Id, ubl.Customer.Id,
-            ubl.Profile == UblProfile.EArsivFatura, generateId, internetSale);
+            eArchive, generateId, internetSale, series);
         var rc = resp?.REQUEST_RETURN?.RETURN_CODE;
         if (rc != 0) throw new InvalidOperationException($"EDM taslak yükleme başarısız: RETURN_CODE={rc} {resp?.REQUEST_RETURN?.WARNINGS}");
         var edmNo = resp?.INVOICE?.FirstOrDefault()?.ID is { Length: > 0 } no ? no : null;
+        if (series is not null && edmNo is not null && !edmNo.StartsWith(series, StringComparison.OrdinalIgnoreCase))
+            warnings.Add($"EDM istenen {series} serisini kullanmadı (verilen numara {edmNo}); tarih sırasını EDM portalında kontrol edin.");
 
         var written = false;
         if (writeBack && edmNo is not null)

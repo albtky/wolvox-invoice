@@ -176,7 +176,8 @@ public sealed class InvoiceProcessor(
         // Alış faturası e-faturanın kendi tarihini taşır; EDM serisi uyarısı satışa özgü, kur istekte açık verilir
         if (request.Invoice.InvoiceDate is { } invoiceDate && invoiceDate < _today() && request.Invoice.Type != "PURCHASE")
             result.Warnings.Add($"Geriye tarihli fatura ({invoiceDate:dd.MM.yyyy}); kur bu tarihe göre alınır. " +
-                $"EDM'de gönderirken son fatura tarihi en geç {invoiceDate:dd.MM.yyyy} olan bir seri seçilmeli.");
+                $"EDM'de gönderirken son fatura tarihi en geç {invoiceDate:dd.MM.yyyy} olan bir seri seçilmeli." +
+                BackdateSeriesNote());
 
         SetStatus(result, InvoiceStatus.Ready);
 
@@ -200,6 +201,19 @@ public sealed class InvoiceProcessor(
 
         TryAudit(result, "complete", result.Status.ToString().ToUpperInvariant(), null, sw, $"grand_total={calc.GrandTotal}");
         return result;
+    }
+
+    /// <summary>
+    /// Geriye tarihli uyarısına eklenen cümle: şirkette EDM yan serisi tanımlıysa (EDM_EARSIV_BACKDATE_SERIES / EDM_EFATURA_BACKDATE_SERIES) seçimin kendiliğinden yapıldığı söylenir.
+    /// Yalnızca e-belge (EDM) akışında anlamlıdır; belge türü (e-Arşiv / e-Fatura) cari kartına göre belli olur, o yüzden tanımlı olanlar birlikte yazılır.
+    /// </summary>
+    private string BackdateSeriesNote()
+    {
+        if (!options.EBelge) return "";
+        var parts = new List<string>();
+        if (options.EdmBackdateSeriesEArchive is { } a) parts.Add($"e-Arşiv: {a}");
+        if (options.EdmBackdateSeriesEInvoice is { } e) parts.Add($"e-Fatura: {e}");
+        return parts.Count == 0 ? "" : $" Bu şirkette EDM'ye yüklenirken yan seri kendiliğinden istenir ({string.Join(", ", parts)}).";
     }
 
     private void SetStatus(ProcessingResult result, InvoiceStatus status)

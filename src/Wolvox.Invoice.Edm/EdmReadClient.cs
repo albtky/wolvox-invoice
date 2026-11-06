@@ -82,11 +82,37 @@ public sealed class EdmReadClient : IAsyncDisposable
     /// Koşul: EDM_SEND_ENABLED=true ve EDM_DRAFT_ONLY=true; aksi halde istisna.
     /// </summary>
     public async Task<LoadInvoiceResponse> LoadDraftAsync(EdmOptions o, byte[] ubl, string senderId, string receiverId,
-        bool eArchive, bool generateId, Ubl.UblInternetSale? internetSale = null)
+        bool eArchive, bool generateId, Ubl.UblInternetSale? internetSale = null, string? requestedSeries = null)
     {
         if (!o.SendEnabled) throw new InvalidOperationException("EDM_SEND_ENABLED=false: EDM'ye yükleme kapalı.");
         if (!o.DraftOnly) throw new InvalidOperationException("Yalnızca taslak yükleme destekleniyor (EDM_DRAFT_ONLY=true olmalı).");
+        var header = BuildHeader(eArchive, internetSale, requestedSeries);
+        var resp = await _client.LoadInvoiceAsync(new LoadInvoiceRequest
+        {
+            REQUEST_HEADER = Header(_session!),
+            SENDER = new LoadInvoiceRequestSENDER { vkn = senderId },
+            RECEIVER = new LoadInvoiceRequestRECEIVER { vkn = receiverId },
+            INVOICE = new[]
+            {
+                new INVOICE
+                {
+                    HEADER = header,
+                    CONTENT = new base64Binary { Value = ubl },
+                },
+            },
+            GENERATEINVOICEIDONLOAD = generateId,
+        });
+        return resp.LoadInvoiceResponse;
+    }
+
+    /// <summary>
+    /// LoadInvoice başlığı: e-Arşiv bayrağı, internet satışı ayrıntısı ve (varsa) İSTENEN SERİ (<c>INVOICESERIAL_REQUESTED</c>: EDM "Tanımlar → Fatura Seri No"daki seri kodu, ör. YZC).
+    /// Seri yalnızca numarayı EDM ürettiğinde (GENERATEINVOICEIDONLOAD) anlamlıdır; boşsa gönderilmez (EDM ana seriyi seçer).
+    /// </summary>
+    public static INVOICEHEADER BuildHeader(bool eArchive, Ubl.UblInternetSale? internetSale, string? requestedSeries)
+    {
         var header = new INVOICEHEADER { EARCHIVE = eArchive, INTERNETSALES = internetSale is not null };
+        if (!string.IsNullOrWhiteSpace(requestedSeries)) header.INVOICESERIAL_REQUESTED = requestedSeries.Trim().ToUpperInvariant();
         if (internetSale is { } s)
             header.INTERNETSALESDETAILS = new INVOICEHEADERINTERNETSALESDETAILS
             {
@@ -104,22 +130,7 @@ public sealed class EdmReadClient : IAsyncDisposable
                     },
                 },
             };
-        var resp = await _client.LoadInvoiceAsync(new LoadInvoiceRequest
-        {
-            REQUEST_HEADER = Header(_session!),
-            SENDER = new LoadInvoiceRequestSENDER { vkn = senderId },
-            RECEIVER = new LoadInvoiceRequestRECEIVER { vkn = receiverId },
-            INVOICE = new[]
-            {
-                new INVOICE
-                {
-                    HEADER = header,
-                    CONTENT = new base64Binary { Value = ubl },
-                },
-            },
-            GENERATEINVOICEIDONLOAD = generateId,
-        });
-        return resp.LoadInvoiceResponse;
+        return header;
     }
 
     /// <summary>Tarih aralığındaki giden faturaların yalnızca başlıkları (içerik yok).</summary>
