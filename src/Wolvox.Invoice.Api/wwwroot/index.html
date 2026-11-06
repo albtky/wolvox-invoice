@@ -73,7 +73,7 @@
         <a id="nav-stock-list" class="nav-btn" data-module="stok" href="#stok-listesi" title="Stok listesi: ara, listele, düzenle"><svg class="i"><use href="#i-boxes"/></svg><span>Stok listesi</span></a>
         <a id="nav-quotes" class="nav-btn" data-module="teklifler" href="#teklifler" title="Teklifler: cari ve stok kartlarıyla teklif hazırla, siparişe / faturaya aktar"><svg class="i"><use href="#i-quote"/></svg><span>Teklifler</span></a>
         <a id="nav-orders" class="nav-btn" data-module="siparisler" href="#siparisler" title="Siparişler: cari ve stok kartlarıyla sipariş gir, faturaya aktar"><svg class="i"><use href="#i-cart"/></svg><span>Siparişler</span></a>
-        <a id="nav-production" class="nav-btn" data-module="uretim" href="#uretim" title="Üretim: talep, teknik inceleme, maliyet, teklif, iş emri, malzeme, kalite, sevkiyat, fatura ve tahsilat"><svg class="i"><use href="#i-factory"/></svg><span>Üretim</span></a>
+        <a id="nav-production" class="nav-btn" data-module="uretim" href="#uretim" title="Üretim emirleri: operasyon, barkodlu saha girişi, sağlam / fire, PDF, Excel içe aktarma"><svg class="i"><use href="#i-factory"/></svg><span>Üretim</span></a>
         <a id="nav-invoices" class="nav-btn" data-module="fatura" href="#faturalar" title="Kesilen faturalar"><svg class="i"><use href="#i-list"/></svg><span>Faturalar</span></a>
         <a id="nav-incoming" class="nav-btn" data-module="gelen-faturalar" href="#gelen-faturalar" title="EDM'ye gelen e-faturalar"><svg class="i"><use href="#i-arrow-down"/></svg><span>Gelen Faturalar</span></a>
         <a id="nav-recurring" class="nav-btn" data-module="periyodik" href="#periyodik" title="Periyodik faturalar: aylık bakım, yıllık hosting, VDS kirası ve hatırlatmalar"><svg class="i"><use href="#i-calendar"/></svg><span>Periyodik</span><b id="nav-recurring-count" class="nav-count" hidden></b></a>
@@ -1158,15 +1158,14 @@
     <div id="pd-list-wrap">
       <div class="page-head">
         <div>
-          <h1>Üretim</h1>
-          <p>Müşteri talebi → teknik inceleme → maliyet ve teklif → sipariş + iş emri → malzeme / satın alma → üretim → kalite → sevkiyat → fatura ve tahsilat → kapanış.</p>
+          <h1>Üretim emirleri</h1>
+          <p>Üretim emirleri: operasyon rotası, barkodlu saha girişi, sağlam / fire takibi, barkodlu iş emri PDF'i ve Excel'den içe aktarma.</p>
         </div>
         <button id="pd-new" class="btn btn-primary btn-lg" type="button"><svg class="i"><use href="#i-plus"/></svg><span>Yeni talep</span></button>
       </div>
       <div id="pd-msg"></div>
       <section class="card filter-card">
-        <div class="seg" id="pd-tabs" role="group" aria-label="Liste"><button type="button" data-v="shop" class="active">Üretim emirleri</button><button type="button" data-v="requests">Talepler</button><button type="button" data-v="orders">Satış iş emirleri</button></div>
-        <input id="pd-q" type="search" placeholder="Numara, müşteri ya da ürün ile arayın" aria-label="Ara" autocomplete="off">
+        <input id="pd-q" type="search" placeholder="Emir no, müşteri, ürün ya da resim no ile arayın" aria-label="Ara" autocomplete="off">
         <div class="seg seg-sm" id="pd-status" role="group" aria-label="Durum"></div>
       </section>
       <section class="card"><div id="pd-list"></div></section>

@@ -228,13 +228,11 @@ async function loginPhp(browser, user, company) {
     const adm = await loginPhp(browser, "admin1", "001");
     const pg = adm.page, errs = []; pg.on("pageerror", (e) => errs.push(String(e)));
     await goHash(pg, "#uretim"); await pg.waitForSelector("#pd-view:not([hidden])");
-    await pg.click("#pd-tabs button[data-v='shop']");
     ok("Atölye: sekme açılır, boş liste dürüstçe boş (demo veri yok)", await waitText(pg, "#pd-list", "Henüz atölye iş emri yok"));
     await pg.locator("#pd-list button", { hasText: "Tanımlar" }).click(); await waitText(pg, "#pd-d-body", "Operasyon tipleri");
     await pg.locator("#pd-d-body button", { hasText: "Varsayılan operasyonları yükle" }).click(); await waitText(pg, "#pd-d-body", "Testere");
     ok("Atölye: varsayılan operasyon tipleri yetkili tarafından yüklendi", /Testere/.test(await pg.locator("#pd-d-body").innerText()));
     await pg.click("#pd-back"); await pg.waitForSelector("#pd-list-wrap:not([hidden])");
-    await pg.click("#pd-tabs button[data-v='shop']");
     await pg.locator("#pd-list button", { hasText: /^Yeni$/ }).click(); await pg.waitForSelector("#pd-d-body select");
     await pg.locator("label", { hasText: "Ürün / iş tanımı" }).locator("input").fill("M16 SOMUN");
     await pg.locator("label", { hasText: "Müşteri (serbest" }).locator("input").fill("ÇOLAKOĞLU METALURJİ");

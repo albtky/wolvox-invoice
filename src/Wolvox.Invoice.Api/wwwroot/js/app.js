@@ -4472,7 +4472,7 @@
   const pdWho = (u) => (u ? ctWho(u) : "");
 
   function pdSetTab(tab) {
-    pd.tab = tab === "orders" ? "orders" : tab === "shop" ? "shop" : "requests";
+    pd.tab = "shop";   // Üretim doğrudan Atölye (eski talep / satış iş emri sekmeleri kaldırıldı; veriler silinmez)
     segSet("pd-tabs", pd.tab);
     $("pd-new").hidden = pd.tab === "shop";
     if (pd.tab === "shop") { shopSegs(); return; }
@@ -5096,7 +5096,6 @@
     $("pd-new").addEventListener("click", pdNewRequest);
     $("pd-back").addEventListener("click", () => { pdShow(false); pdLoadList(); });
     $("pd-q").addEventListener("input", debounce((e) => { pd.q = e.target.value.trim(); pdLoadList(); }, 300));
-    $("pd-tabs").addEventListener("click", (e) => { const b = e.target.closest("button[data-v]"); if (!b) return; pdSetTab(b.dataset.v); pdLoadList(); });
     $("pd-status").addEventListener("click", (e) => { const b = e.target.closest("button[data-v]"); if (!b) return; if (pd.tab === "shop") shop.state = b.dataset.v; else pd.status = b.dataset.v; for (const x of $("pd-status").children) x.classList.toggle("active", x === b); pdLoadList(); });
   }
   initProduction();
