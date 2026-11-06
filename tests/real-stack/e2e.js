@@ -235,7 +235,7 @@ async function loginPhp(browser, user, company) {
     ok("Atölye: varsayılan operasyon tipleri yetkili tarafından yüklendi", /Testere/.test(await pg.locator("#pd-d-body").innerText()));
     await pg.click("#pd-back"); await pg.waitForSelector("#pd-list-wrap:not([hidden])");
     await pg.click("#pd-tabs button[data-v='shop']");
-    await pg.locator("#pd-list button", { hasText: "Yeni atölye iş emri" }).click(); await pg.waitForSelector("#pd-d-body select");
+    await pg.locator("#pd-list button", { hasText: /^Yeni$/ }).click(); await pg.waitForSelector("#pd-d-body select");
     await pg.locator("label", { hasText: "Ürün / iş tanımı" }).locator("input").fill("M16 SOMUN");
     await pg.locator("label", { hasText: "Müşteri (serbest" }).locator("input").fill("ÇOLAKOĞLU METALURJİ");
     await pg.locator("label", { hasText: "Hedef miktar" }).locator("input").fill("150");

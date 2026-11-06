@@ -1273,3 +1273,13 @@ ul.pd-list { margin: .4rem 0 0; padding-left: 1.2rem; display: flex; flex-direct
 .mp-sum .mp-status { margin-left: .2rem; }
 .mp-fold > .mp-row, .mp-list .mp-fold > .mp-row.mp-row-manual { border: 0; background: transparent; padding-top: .1rem; }
 .mp-sum .mp-ico { width: 30px; height: 30px; border-radius: 9px; font-size: .85rem; }
+
+/* Atölye */
+.shop-bar { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.shop-bar:not(.shop-top):not(.shop-op) { margin-bottom: .75rem; }
+.shop-top { margin-top: .5rem; }
+.shop-op { margin: .25rem 0; }
+.shop-end { flex-wrap: wrap; gap: .35rem; }
+.linklike { background: none; border: 0; padding: 0; color: var(--accent, #166534); font-weight: 600; cursor: pointer; text-decoration: underline; }
+.row-late td { background: rgba(220, 38, 38, .05); }
+.text-danger { color: #b91c1c; }

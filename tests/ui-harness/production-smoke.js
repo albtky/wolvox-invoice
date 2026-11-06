@@ -25,6 +25,7 @@ async function boot(browser, user = "admin", width = 1280, height = 900) {
   await page.goto(BASE + "/#uretim");
   await page.waitForSelector("#app:not([hidden])", { timeout: 15000 });
   await page.waitForSelector("#pd-view:not([hidden])");
+  await page.click('#pd-tabs button[data-v="requests"]');
   return { ctx, page, errors };
 }
 
@@ -215,6 +216,7 @@ async function newRequestThroughQuote(page, label) {
   catch { ok("B: fatura sihirbazı sevk edilen miktarla doldu (9 adet → 1.080,00 ₺)", false, (await page.locator("#wizard-view").innerText()).replace(/\s+/g, " ").slice(0, 300)); }
   await page.evaluate(() => { location.hash = "#uretim"; });
   await page.waitForSelector("#pd-view:not([hidden])");
+  await page.click('#pd-tabs button[data-v="requests"]');
   await page.click('#pd-tabs button[data-v="orders"]');
   await page.locator("#pd-list button", { hasText: "Aç" }).first().click();
   await page.waitForSelector("#pd-detail-wrap:not([hidden])");

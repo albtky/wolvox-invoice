@@ -339,7 +339,7 @@ if ($method === 'POST' && preg_match('#^/collections/([0-9A-Za-z-]{16,64})/delet
 }
 
 // Üretim modülü (talep, iş emri, malzeme, kalite, sevkiyat…): kimlikler 32 hex, eylem adı küçük harf/tire (CSRF yukarıda POST için zorunlu); gövde .NET'te doğrulanır; WOLVOX'a yazılmaz
-if (preg_match('#^/production/(requests|work-orders)(?:/([0-9a-f]{32})(?:/([a-z]+(?:-[a-z]+)*))?)?$#D', $route, $m)) {
+if (preg_match('#^/production/(requests|work-orders)(?:/([0-9a-f]{32})(?:/([a-z]+(?:-[a-z]+)*))?)?/?$#D', $route, $m)) {
     limit('production:' . strtolower($username), 3000, 3600);
     $path = '/production/' . $m[1] . (!empty($m[2]) ? '/' . $m[2] : '') . (!empty($m[3]) ? '/' . $m[3] : '');
     if ($method === 'GET' && empty($m[3])) {
