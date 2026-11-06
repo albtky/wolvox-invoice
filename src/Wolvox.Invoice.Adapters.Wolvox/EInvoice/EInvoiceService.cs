@@ -14,6 +14,12 @@ public sealed class EInvoiceService(WolvoxReadOnlyDb db, string root)
 {
     public sealed record Outcome(Guid Uuid, string? EdmInvoiceNo, bool WrittenBack, UblProfile Profile, List<string> Warnings, string XmlPath);
 
+    /// <summary>
+    /// EDM yüklemeyi reddettiğinde (FaultException) istisnanın <c>Data</c> sözlüğüne konan <c>string[]</c>: istenen seri + EDM seri listesi + öneri
+    /// (<see cref="EdmSeriesAdvisor.NotesAsync"/>). Çağıran (API) bunları uyarı olarak gösterir.
+    /// </summary>
+    public const string NotesKey = "edm_series_notes";
+
     public async Task<Outcome> LoadDraftAsync(long invoiceId, EdmOptions edm, Guid uuid, UblInternetSale? internetSale,
         bool generateId, bool writeBack, CancellationToken ct = default)
     {
@@ -41,8 +47,19 @@ public sealed class EInvoiceService(WolvoxReadOnlyDb db, string root)
         await using var client = await EdmReadClient.LoginAsync(edm);
         using var ms = new MemoryStream();
         doc.Save(ms);
-        var resp = await client.LoadDraftAsync(edm, ms.ToArray(), ubl.Supplier.Id, ubl.Customer.Id,
-            eArchive, generateId, internetSale, series);
+        global::Wolvox.Invoice.Edm.Generated.LoadInvoiceResponse? resp;
+        try
+        {
+            resp = await client.LoadDraftAsync(edm, ms.ToArray(), ubl.Supplier.Id, ubl.Customer.Id,
+                eArchive, generateId, internetSale, series);
+        }
+        catch (Exception ex) when (ex is System.ServiceModel.FaultException && generateId)
+        {
+            // EDM yanıt verdi ama numara üretemedi / reddetti: hangi serinin istendiği ve EDM'nin seri listesi (son fatura tarihi, son sıra) iletiye eklenir.
+            // Salt okunur tanı; kendi hatası asıl hatayı değiştirmez.
+            ex.Data[NotesKey] = await EdmSeriesAdvisor.NotesAsync(client.GetInvoiceSerialsAsync, eArchive, invoiceDate, DateTime.Today, series);
+            throw;
+        }
         var rc = resp?.REQUEST_RETURN?.RETURN_CODE;
         if (rc != 0) throw new InvalidOperationException($"EDM taslak yükleme başarısız: RETURN_CODE={rc} {resp?.REQUEST_RETURN?.WARNINGS}");
         var edmNo = resp?.INVOICE?.FirstOrDefault()?.ID is { Length: > 0 } no ? no : null;

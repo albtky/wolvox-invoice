@@ -256,7 +256,10 @@ public sealed class InvoiceApiService(
                 // EDM'nin kendi hata metni (ör. "üretilen fatura numarası daha önce kullanılmış, … yeni seri tanımlamalısınız") kullanıcıya gösterilir; portal akışıyla aynı biçim
                 var detail = ex.Message.Split('\n')[0].Trim();
                 if (detail.Length > 300) detail = detail[..300];
-                return Fail("EDM_ERROR", $"EDM'ye taslak yüklenemedi ya da WOLVOX'a yazılamadı ({ex.GetType().Name}: {detail}). EDM'de bu ETTN ile kayıt oluşmuş olabilir; tekrar denerseniz önce EDM'de aranır (çift belge oluşmaz).", uuid);
+                // Seri tanısı (istenen seri + EDM'nin seri listesi + öneri) ve sürüm damgası aynı iletide
+                var series = ex.Data[Wolvox.Invoice.Adapters.Wolvox.EInvoice.EInvoiceService.NotesKey] is string[] notes ? " " + string.Join(" ", notes) : "";
+                if (series.Length > 900) series = series[..900] + "…";
+                return Fail("EDM_ERROR", $"EDM'ye taslak yüklenemedi ya da WOLVOX'a yazılamadı ({ex.GetType().Name}: {detail}).{series} EDM'de bu ETTN ile kayıt oluşmuş olabilir; tekrar denerseniz önce EDM'de aranır (çift belge oluşmaz). Sunucu sürümü: {AppVersion.Current}.", uuid);
             }
         }
         finally
@@ -489,6 +492,9 @@ public sealed class InvoiceApiService(
             store.Audit(requestId, externalId, "edm", "FAILED", "EDM_ERROR", null, ex.GetType().Name);
             log.LogError("e-belge EDM adımı başarısız: {ExternalId} {Uuid} {Chain}", externalId, uuid, ErrorText.Chain(ex));
             warnings.Add($"e-belge EDM adımı başarısız ({ex.GetType().Name}: {ex.Message.Split('\n')[0]}). Fatura WOLVOX'ta yazılı; UUID {uuid} ile EDM'de kontrol edilmeli.");
+            // Seri tanısı (EDM numara üretemediyse): istenen seri, EDM'nin seri listesi, öneri; ve hangi sürümün çalıştığı
+            if (ex.Data[Wolvox.Invoice.Adapters.Wolvox.EInvoice.EInvoiceService.NotesKey] is string[] notes) warnings.AddRange(notes);
+            warnings.Add($"Sunucu sürümü: {AppVersion.Current}.");
             return (InvoiceStatus.EInvoicePending, new { Uuid = uuid, InvoiceNo = (string?)null, Draft = true, WrittenBack = false }, warnings);
         }
     }

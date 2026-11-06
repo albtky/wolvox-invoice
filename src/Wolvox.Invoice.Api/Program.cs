@@ -64,6 +64,7 @@ builder.Services.AddSingleton<InvoiceApiService>();
 if (web.Enabled || gateway.Enabled) builder.AddWolvoxWeb(web, gateway, env, root);
 
 var app = builder.Build();
+app.Logger.LogInformation("Sürüm {Version}", AppVersion.Current);
 app.Logger.LogInformation("WOLVOX API: hedef={Target} ({Db}), DRY_RUN={DryRun}, yazma izni={Write}, AUTO_INVOICE={Auto}, web={Web}, PHP geçidi={Gateway}",
     target, db.Options, options.DryRun, options.AllowDirectDbWrite, options.AutoInvoice, web, gateway);
 if (WriteGuard.IsProduction(env, db.Options))

@@ -59,6 +59,16 @@ public sealed class EdmReadClient : IAsyncDisposable
             && (string.IsNullOrWhiteSpace(u.DOCUMENTTYPE) || u.DOCUMENTTYPE.Contains("Invoice", StringComparison.OrdinalIgnoreCase))
             && !(DateTime.TryParse(u.ALIAS_REMOVAL_TIME, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var removed) && removed <= now));
 
+    /// <summary>
+    /// EDM'de tanımlı fatura serileri (<c>GetInvoiceSerial</c>, salt okunur): kod, yıl, son kullanılan fatura tarihi ve sıra no. Yalnızca tanı içindir
+    /// (<see cref="EdmSeriesAdvisor"/>): numara üretilemeyen yüklemenin hata iletisine eklenir.
+    /// </summary>
+    public async Task<INVOICESERIALLIST[]> GetInvoiceSerialsAsync(int year)
+    {
+        var resp = await _client.GetInvoiceSerialAsync(new GetInvoiceSerialRequest { REQUEST_HEADER = Header(_session!), YEAR = year });
+        return resp.GetInvoiceSerialResponse?.Items ?? Array.Empty<INVOICESERIALLIST>();
+    }
+
     /// <summary>Giden faturayı ID (GİB no) veya UUID ile okur.</summary>
     public async Task<INVOICE[]> GetOutgoingInvoiceAsync(string? id, string? uuid, INVOICE_CONTENT_TYPE content, bool headerOnly = false)
     {

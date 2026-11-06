@@ -19,6 +19,8 @@ $keep = '.env', 'data', 'logs', '_backup'
 function Health($envFile) {
     $line = Get-Content -LiteralPath $envFile | Where-Object { $_ -cmatch '^API_URLS=' } | Select-Object -First 1
     $url = if ($line) { (($line -split '=', 2)[1] -split ';')[0].Trim().TrimEnd('/') } else { 'http://localhost:5080' }
+    # 0.0.0.0 / + / * / [::] dinleme adresidir, baglanilacak adres degil: saglik denetimi localhost'a gider (yanlis "yanit vermedi" ve eski surume donusu onler)
+    $url = $url -replace '//(0\.0\.0\.0|\+|\*|\[::\])(?=[:/]|$)', '//localhost'
     for ($i = 0; $i -lt 30; $i++) {
         try { $r = Invoke-WebRequest "$url/api/health" -UseBasicParsing -TimeoutSec 3; return "HTTP $($r.StatusCode) $($r.Content)" }
         catch { if ($_.Exception.Response) { return "HTTP $([int]$_.Exception.Response.StatusCode)" } }
@@ -81,7 +83,13 @@ if ($copied) {
     try { Start-Service -Name $ServiceName -ErrorAction Stop; $h = Health (Join-Path $InstallDir '.env') }
     catch { Write-Warning "Start-Service: $($_.Exception.Message)"; $h = $null }
 }
-if ($h) { Write-Host "health: $h"; Write-Host "Guncelleme tamam. Yedek: $backup"; exit 0 }
+if ($h) {
+    Write-Host "health: $h"
+    $ver = Join-Path $InstallDir 'VERSION.txt'
+    if (Test-Path -LiteralPath $ver) { Write-Host ("Kurulu surum: " + (Get-Content -LiteralPath $ver -TotalCount 1)) }
+    Write-Host "Guncelleme tamam. Yedek: $backup"
+    exit 0
+}
 
 Write-Warning "Servis yanit vermedi -> ESKI SURUME DONULUYOR"
 Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue

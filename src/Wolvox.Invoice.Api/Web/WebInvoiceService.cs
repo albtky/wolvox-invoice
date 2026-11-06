@@ -773,8 +773,23 @@ public sealed class WebInvoiceService(
             log.LogWarning("EDM yeniden deneme başarısız: {ExternalId} zincir: {Chain}", externalId, ErrorText.Chain(ex));
             r = new InvoiceResponse { ExternalId = externalId, ErrorCode = "EDM_ERROR", Errors = { "EDM'ye ulaşılamadı; biraz sonra yeniden deneyin." } };
         }
+        PromoteEdmFailure(r);
         users.Audit(user, "edm_retry", r.ErrorCode ?? (r.Status?.ToString() ?? "?"), externalId, ip);
         return r;
+    }
+
+    /// <summary>
+    /// EDM yanıt verip yüklemeyi reddettiyse (hata kodu yok, durum E_INVOICE_PENDING) ret gerekçesi HATA olarak döner. Arayüz hata listesi boşken
+    /// "EDM'ye ulaşılamıyor olabilir" der; oysa EDM'ye ulaşıldı ve gerekçe (seri tanısı dahil) uyarılarda duruyor.
+    /// </summary>
+    public static void PromoteEdmFailure(InvoiceResponse r)
+    {
+        if (r.ErrorCode is null && r.Status == InvoiceStatus.EInvoicePending && r.Errors.Count == 0
+            && r.Warnings.FirstOrDefault(w => w.StartsWith("e-belge EDM adımı başarısız", StringComparison.Ordinal)) is { } failure)
+        {
+            r.Warnings.Remove(failure);
+            r.Errors.Add(failure);
+        }
     }
 
     /// <summary>
