@@ -190,11 +190,11 @@ public static class WebSetup
                 {
                     var h = ctx.Response.Headers;
                     h["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
-                                                   "connect-src 'self'; font-src 'self'; frame-src blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+                                                   "connect-src 'self' https: wss:; font-src 'self'; frame-src blob: https://portal.edmbilisim.com.tr https://*.edmbilisim.com.tr; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
                     h["X-Content-Type-Options"] = "nosniff";
                     h["X-Frame-Options"] = "DENY";
                     h["Referrer-Policy"] = "no-referrer";
-                    h["Permissions-Policy"] = "camera=(self), microphone=(), geolocation=(), payment=()";
+                    h["Permissions-Policy"] = "camera=(self), microphone=(self), geolocation=(), payment=()";
                     h["Cross-Origin-Opener-Policy"] = "same-origin";
                     if (ctx.Request.IsHttps) h["Strict-Transport-Security"] = "max-age=31536000";
                     if (ctx.Request.Path.StartsWithSegments("/web/api")) h["Cache-Control"] = "no-store";

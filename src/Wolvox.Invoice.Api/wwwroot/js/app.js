@@ -940,6 +940,7 @@
   }
 
   function reset() {
+    stopDictation();
     Object.assign(state, { step: 1, clientId: newClientId(), customer: null, customerCandidates: [], lines: [], note: "", closed: false, preview: null, submitted: false, date: state.me.today,
       priceCurrency: "TRY", docCurrency: null, rate: null, rateInfo: null,   // yeni faturada TCMB kuru yeniden okunur
       sendToEdm: true, lastInvoice: null, recurring: null, sourceDoc: null });
@@ -953,8 +954,169 @@
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
+  // ---------- sesli dikte (Web Speech API) ----------
+  let speechRecognition = null;
+  let isDictating = false;
+  let dictateBaseText = "";
+
+  function stopDictation() {
+    if (speechRecognition && isDictating) {
+      try { speechRecognition.stop(); } catch { /* hata yok sayılır */ }
+    }
+  }
+
+  async function toggleDictation() {
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const btn = $("ai-dictate-btn");
+    const status = $("ai-status");
+    const textarea = $("ai-message");
+
+    console.log("[Kolay Fatura - Dikte] Butona tıklandı. SpeechRec:", !!SpeechRec, "isSecureContext:", window.isSecureContext);
+
+    if (window.isSecureContext === false && location.hostname !== "localhost" && location.hostname !== "127.0.0.1") {
+      const msg = "Sesli dikte güvenli bağlantı (HTTPS) gerektirir. Lütfen siteyi https:// ile açın.";
+      status.className = "ai-status";
+      status.textContent = msg;
+      alert(msg);
+      return;
+    }
+
+    if (!SpeechRec) {
+      const msg = "Tarayıcınız sesli dikte (Web Speech API) özelliğini desteklemiyor. Lütfen Google Chrome veya Microsoft Edge kullanın.";
+      status.className = "ai-status";
+      status.textContent = msg;
+      alert(msg);
+      return;
+    }
+
+    if (isDictating) {
+      stopDictation();
+      return;
+    }
+
+    // 1. Mikrofon donanımı ve erişim iznini tarayıcıdan kesin olarak iste
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      status.className = "ai-status";
+      status.textContent = "Mikrofon izni bekleniyor…";
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        // İzin verildi; ses akışını serbest bırakıyoruz ki SpeechRecognition mikrofonu kullanabilsin
+        stream.getTracks().forEach((track) => track.stop());
+      } catch (err) {
+        console.warn("[Kolay Fatura - Dikte] Mikrofon izni hatası:", err);
+        let msg = "Mikrofon erişimi sağlanamadı (" + (err.name || err.message) + ").";
+        if (err.name === "NotAllowedError" || err.name === "PermissionDeniedError") {
+          msg = "Mikrofon izni engellenmiş. Lütfen adres çubuğunun solundaki kilit / site ayarları simgesine tıklayıp mikrofona İZİN VERİN.";
+        } else if (err.name === "NotFoundError" || err.name === "DevicesNotFoundError") {
+          msg = "Cihazınızda takılı bir mikrofon bulunamadı.";
+        }
+        status.className = "ai-status";
+        status.textContent = msg;
+        alert(msg);
+        return;
+      }
+    }
+
+    // 2. SpeechRecognition başlat
+    try {
+      if (speechRecognition) {
+        try { speechRecognition.abort(); } catch {}
+      }
+      speechRecognition = new SpeechRec();
+    } catch (e) {
+      const msg = "Ses tanıma nesnesi oluşturulamadı: " + e.message;
+      status.className = "ai-status";
+      status.textContent = msg;
+      alert(msg);
+      return;
+    }
+
+    speechRecognition.lang = "tr-TR";
+    speechRecognition.continuous = true;
+    speechRecognition.interimResults = true;
+
+    dictateBaseText = textarea.value.trim();
+
+    speechRecognition.onstart = () => {
+      console.log("[Kolay Fatura - Dikte] Dinleme başladı.");
+      isDictating = true;
+      btn.classList.add("listening");
+      btn.setAttribute("aria-pressed", "true");
+      const span = btn.querySelector("span");
+      if (span) span.textContent = "Dinleniyor…";
+      status.className = "ai-status";
+      status.textContent = "Dinleniyor… Konuşabilirsiniz (Bitirmek için tekrar tıklayın).";
+    };
+
+    speechRecognition.onresult = (event) => {
+      let finalTranscript = "";
+      let interimTranscript = "";
+
+      for (let i = 0; i < event.results.length; ++i) {
+        const item = event.results[i];
+        if (item.isFinal) {
+          finalTranscript += item[0].transcript + " ";
+        } else {
+          interimTranscript += item[0].transcript;
+        }
+      }
+
+      const speechText = (finalTranscript + interimTranscript).trim();
+      let combined = dictateBaseText;
+      if (combined && speechText) {
+        combined += " " + speechText;
+      } else if (speechText) {
+        combined = speechText;
+      }
+
+      textarea.value = combined;
+      textarea.scrollTop = textarea.scrollHeight;
+    };
+
+    speechRecognition.onerror = (event) => {
+      console.warn("[Kolay Fatura - Dikte] recognition.onerror:", event.error);
+      let msg = "Ses tanıma hatası: " + event.error;
+      if (event.error === "not-allowed") {
+        msg = "Mikrofon izni verilmedi. Adres çubuğundaki kilit simgesinden izin verin.";
+      } else if (event.error === "no-speech") {
+        msg = "Ses algılanamadı.";
+      } else if (event.error === "network") {
+        msg = "Ses tanıma sunucusuna bağlanılamadı. İnternet bağlantınızı kontrol edin.";
+      } else if (event.error === "audio-capture") {
+        msg = "Mikrofon ses yakalayamadı.";
+      }
+      status.className = "ai-status";
+      status.textContent = msg;
+    };
+
+    speechRecognition.onend = () => {
+      console.log("[Kolay Fatura - Dikte] Dinleme bitti.");
+      isDictating = false;
+      btn.classList.remove("listening");
+      btn.setAttribute("aria-pressed", "false");
+      const span = btn.querySelector("span");
+      if (span) span.textContent = "Sesle yaz";
+      if (status.textContent.startsWith("Dinleniyor") || status.textContent.startsWith("Mikrofon izni")) {
+        status.textContent = "Dikte tamamlandı.";
+      }
+    };
+
+    try {
+      speechRecognition.start();
+    } catch (e) {
+      console.error("[Kolay Fatura - Dikte] start() hatası:", e);
+      isDictating = false;
+      btn.classList.remove("listening");
+      const msg = "Ses tanıma başlatılamadı: " + e.message;
+      status.className = "ai-status";
+      status.textContent = msg;
+      alert(msg);
+    }
+  }
+
   // ---------- mesajdan doldur ----------
   async function fillFromMessage() {
+    stopDictation();
     const msg = $("ai-message").value.trim();
     if (!msg) return;
     const btn = $("ai-btn");
@@ -2607,13 +2769,18 @@
 
   // ---------- tema (Ayarlar → Görünüm): seçim anında önizlenir, "Kaydet" ile bu tarayıcıda kalıcı olur (localStorage "kf-theme") ----------
   const THEME_KEY = "kf-theme";
-  const THEME_NAMES = { classic: "Klasik", soft: "Soft" };
-  const savedTheme = () => { try { return localStorage.getItem(THEME_KEY) === "classic" ? "classic" : "soft"; } catch { return "soft"; } };   // varsayılan Soft (2026-10-25)
+  const THEME_NAMES = { mila: "Mila", soft: "Soft", classic: "Klasik" };
+  const savedTheme = () => {
+    try {
+      const v = localStorage.getItem(THEME_KEY);
+      return v === "classic" || v === "soft" ? v : "mila";
+    } catch { return "mila"; }
+  };
   let themeShown = savedTheme();   // ekranda uygulanan (kaydedilmemiş olabilir)
   function applyTheme(t) {
-    themeShown = t === "soft" ? "soft" : "classic";
-    if (themeShown === "soft") document.documentElement.setAttribute("data-theme", "soft");
-    else document.documentElement.removeAttribute("data-theme");
+    themeShown = t === "classic" || t === "soft" ? t : "mila";
+    if (themeShown === "classic") document.documentElement.removeAttribute("data-theme");
+    else document.documentElement.setAttribute("data-theme", themeShown);
   }
   function renderThemeChoices() {
     for (const b of document.querySelectorAll("#theme-choices .theme-choice")) b.setAttribute("aria-checked", b.dataset.themeId === themeShown ? "true" : "false");
@@ -5994,6 +6161,38 @@
   $("next-btn").addEventListener("click", () => goto(Math.min(4, state.step + 1)));
   $("submit-btn").addEventListener("click", submit);
   $("ai-btn").addEventListener("click", fillFromMessage);
+  $("ai-dictate-btn").addEventListener("click", toggleDictation);
+
+  // ---------- mobil açılır menü (hamburger) ----------
+  const navToggle = $("nav-toggle");
+  const topNav = $("top-nav");
+  function setMobileNavOpen(open) {
+    if (!topNav || !navToggle) return;
+    topNav.classList.toggle("open", open);
+    navToggle.setAttribute("aria-expanded", open ? "true" : "false");
+    const use = navToggle.querySelector("use");
+    if (use) use.setAttribute("href", open ? "#i-x" : "#i-menu");
+  }
+  if (navToggle && topNav) {
+    navToggle.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setMobileNavOpen(!topNav.classList.contains("open"));
+    });
+    topNav.addEventListener("click", (e) => {
+      if (e.target.closest("a.nav-btn")) setMobileNavOpen(false);
+    });
+    document.addEventListener("click", (e) => {
+      if (topNav.classList.contains("open") && !e.target.closest(".topbar-inner")) {
+        setMobileNavOpen(false);
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && topNav.classList.contains("open")) {
+        setMobileNavOpen(false);
+      }
+    });
+    window.addEventListener("hashchange", () => setMobileNavOpen(false));
+  }
   $("recent-btn").addEventListener("click", loadRecent);
   // "Son kesilenler" açılır panel: ok düğmesi (ya da başlığa tıklama) açar/kapatır; seçim tarayıcıda hatırlanır, varsayılan kapalı
   const RECENT_KEY = "kf-recent-open";

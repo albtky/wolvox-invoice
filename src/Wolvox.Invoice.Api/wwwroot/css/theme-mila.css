@@ -1,0 +1,258 @@
+/* Kolay Fatura — "Mila" teması (mila.ERP kurumsal tasarım dili: antrasit sol menü, #F50924 Mila kırmızısı vurgu, #F3F4F7 zemin, #FFFFFF beyaz kartlar).
+   Yalnızca <html data-theme="mila"> iken geçerlidir; Klasik ve Soft temalar bu dosyadan etkilenmez. */
+html[data-theme="mila"] {
+  --bg: #F3F4F7;
+  --surface: #FFFFFF;
+  --surface-2: #F8F9FB;
+  --text: #24262B;
+  --text-2: #3F434C;
+  --muted: #64748B;
+  --border: #E5E7EB;
+  --border-strong: #CBD5E1;
+  --primary: #F50924;
+  --primary-2: #FF243D;
+  --primary-hover: #D4071F;
+  --primary-50: #FFF1F2;
+  --primary-100: #FFE4E6;
+  --success: #16A34A; --success-2: #15803D; --success-50: #F0FDF4; --success-100: #DCFCE7;
+  --warn: #B45309;    --warn-50: #FFF8EB;    --warn-100: #FDE7C2;
+  --danger: #DC2626;  --danger-50: #FEF2F2;  --danger-100: #FEE2E2;
+  --info: #24262B;    --info-50: #F1F5F9;
+  --radius: 18px;
+  --radius-md: 13px;
+  --radius-sm: 10px;
+  --shadow-sm: 0 2px 6px rgba(36, 38, 43, .06);
+  --shadow: 0 12px 26px 0 rgba(36, 38, 43, .06);
+  --shadow-btn: 0 6px 14px -2px rgba(245, 9, 36, .35);
+  --focus: 0 0 0 3px rgba(245, 9, 36, .2);
+  --grad: linear-gradient(310deg, #D4071F, #F50924);
+  --grad-charcoal: linear-gradient(310deg, #1A1C20, #24262B);
+}
+
+/* Zemin: düz #F3F4F7 */
+html[data-theme="mila"] body { background: var(--bg); color: var(--text); }
+html[data-theme="mila"] body::before, html[data-theme="mila"] body::after { display: none; }
+
+/* İkonlar: Tek tip, ince çizgili Lucide ikonları */
+html[data-theme="mila"] svg.i { stroke-width: 1.75; }
+
+html[data-theme="mila"] h1, html[data-theme="mila"] h2, html[data-theme="mila"] h3 { color: var(--text); }
+html[data-theme="mila"] input::placeholder, html[data-theme="mila"] textarea::placeholder { color: #94A3B8; }
+
+/* Kartlar */
+html[data-theme="mila"] .card { background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow); }
+
+/* Simge karoları: Mila kırmızısı kare, beyaz simge */
+html[data-theme="mila"] .icon-tile { background: var(--grad); color: #FFFFFF; border: 0; border-radius: 13px; box-shadow: var(--shadow-btn); }
+html[data-theme="mila"] .icon-tile-grad { background: var(--grad); color: #FFFFFF; }
+
+/* Butonlar */
+html[data-theme="mila"] .btn { font-weight: 650; letter-spacing: .01em; }
+html[data-theme="mila"] .btn-primary { background: var(--grad); color: #FFFFFF; }
+html[data-theme="mila"] .btn-primary:hover:not(:disabled) { background: linear-gradient(310deg, #B8061B, #D4071F); }
+html[data-theme="mila"] .btn-success { background: linear-gradient(310deg, #15803D, #16A34A); box-shadow: 0 6px 14px -2px rgba(22, 163, 74, .35); }
+html[data-theme="mila"] .btn-soft { background: var(--primary-50); border-color: transparent; color: var(--primary-hover); }
+html[data-theme="mila"] .btn-ghost { border-color: var(--border-strong); color: var(--text); }
+html[data-theme="mila"] .btn-danger-solid { background: linear-gradient(310deg, #B91C1C, #DC2626); border-color: transparent; }
+
+/* Adım göstergeleri: Aktif adım kırmızı, diğerleri gri */
+html[data-theme="mila"] .stepper button.done:not(:last-child)::after { background: var(--border-strong); }
+html[data-theme="mila"] .stepper .num { background: #F3F4F7; border-color: #CBD5E1; color: #64748B; }
+html[data-theme="mila"] .stepper button.done .num { background: #E2E8F0; border-color: #CBD5E1; color: #64748B; }
+html[data-theme="mila"] .stepper button.done .done-mark { background: #64748B; color: #FFFFFF; }
+html[data-theme="mila"] .stepper button.active .num { background: var(--grad); border-color: #F50924; color: #FFFFFF; box-shadow: var(--shadow-btn); }
+html[data-theme="mila"] .stepper button.active .txt strong,
+html[data-theme="mila"] .stepper button.active .txt small { color: #F50924; }
+
+/* Üst çubuk (mobil/tablet): Antrasit zemin (#24262B), aktif menü kırmızı (#F50924) */
+html[data-theme="mila"] .topbar-inner { background: #24262B; border: 0; box-shadow: var(--shadow); color: #E2E8F0; }
+html[data-theme="mila"] .user-link { color: #FFFFFF; }
+html[data-theme="mila"] .user-name { color: #E2E8F0; }
+html[data-theme="mila"] .avatar { background: var(--grad); color: #FFFFFF; border: 0; }
+html[data-theme="mila"] .user-menu .btn-ghost,
+html[data-theme="mila"] .nav-toggle { background: rgba(255, 255, 255, .1); border-color: rgba(255, 255, 255, .18); color: #FFFFFF; }
+html[data-theme="mila"] .user-menu .btn-ghost:hover,
+html[data-theme="mila"] .nav-toggle:hover { background: rgba(255, 255, 255, .18); }
+html[data-theme="mila"] .nav-toggle[aria-expanded="true"] { background: #F50924; border-color: #F50924; color: #FFFFFF; }
+html[data-theme="mila"] .company-select { background-color: #1B1D21; border-color: rgba(255, 255, 255, .18); color: #FFFFFF; }
+
+html[data-theme="mila"] .nav-btn,
+html[data-theme="mila"] body.multi-company .nav-btn:not(.active) { background: transparent; border-color: transparent; color: #CBD5E1; }
+html[data-theme="mila"] .nav-btn svg.i { color: #94A3B8; }
+html[data-theme="mila"] .nav-btn:hover { background: rgba(255, 255, 255, .08); color: #FFFFFF; }
+html[data-theme="mila"] .nav-btn:hover svg.i { color: #FFFFFF; }
+html[data-theme="mila"] .nav-btn.active { background: #F50924; color: #FFFFFF; box-shadow: var(--shadow-btn); }
+html[data-theme="mila"] .nav-btn.active svg.i { color: #FFFFFF; }
+
+@media (max-width: 820px) {
+  html[data-theme="mila"] .top-nav.open { border-top-color: rgba(255, 255, 255, .12); }
+}
+
+/* Alanlar */
+html[data-theme="mila"] input, html[data-theme="mila"] select, html[data-theme="mila"] textarea { border-color: var(--border-strong); background: #FFFFFF; }
+html[data-theme="mila"] input:focus, html[data-theme="mila"] select:focus, html[data-theme="mila"] textarea:focus { border-color: #F50924; }
+html[data-theme="mila"] label { color: var(--text-2); }
+
+/* Segment düğmeleri */
+html[data-theme="mila"] .seg { background: var(--surface-2); border-color: var(--border); border-radius: 12px; }
+html[data-theme="mila"] .seg button.active { color: #F50924; box-shadow: var(--shadow-sm); }
+
+/* Rozetler ve uyarılar (Başarılı bildirimler Yeşil) */
+html[data-theme="mila"] .badge { border-color: transparent; background: #E5E7EB; font-weight: 700; color: var(--text); }
+html[data-theme="mila"] .badge-ok { background: var(--success-50); color: var(--success-2); }
+html[data-theme="mila"] .badge-warn { background: var(--warn-50); color: var(--warn); }
+html[data-theme="mila"] .badge-danger { background: var(--danger-50); color: var(--danger); }
+html[data-theme="mila"] .badge-info { background: var(--primary-50); color: var(--primary-hover); }
+html[data-theme="mila"] .alert { border-radius: var(--radius-md); border-color: transparent; }
+html[data-theme="mila"] .alert-info { background: #F1F5F9; color: #24262B; }
+html[data-theme="mila"] .alert-ok { background: var(--success-50); color: var(--success-2); }
+
+/* Tablolar */
+html[data-theme="mila"] .table th, html[data-theme="mila"] .ct-p-table th { background: transparent; color: #64748B; }
+html[data-theme="mila"] .table td, html[data-theme="mila"] .ct-p-table td { border-bottom-color: var(--border); }
+
+/* Sayım ekranı ve listeler */
+html[data-theme="mila"] .ct-sess, html[data-theme="mila"] .ct-item, html[data-theme="mila"] .rc-item { border-color: var(--border); background: var(--surface-2); }
+html[data-theme="mila"] .ct-item.hot { border: 1px solid var(--success); }
+html[data-theme="mila"] .ct-last { border-color: var(--border); }
+html[data-theme="mila"] .r-card { border-color: var(--border); background: var(--surface-2); }
+html[data-theme="mila"] .recent-list li { border-bottom-color: var(--border); }
+html[data-theme="mila"] .list-empty { border-color: var(--border-strong); }
+
+/* Fatura özeti: Beyaz kart, antrasit (#24262B) toplam alanı */
+html[data-theme="mila"] .summary-card { background: #FFFFFF; }
+html[data-theme="mila"] .summary-total { background: var(--grad-charcoal); border: 0; color: #FFFFFF; box-shadow: 0 10px 20px rgba(36, 38, 43, .22); }
+html[data-theme="mila"] .summary-total .total-text span, html[data-theme="mila"] .summary-total strong { color: #FFFFFF; }
+html[data-theme="mila"] .summary-total .total-text small { color: #94A3B8; }
+html[data-theme="mila"] .summary-total .total-icon { background: rgba(255, 255, 255, .12); color: #FFFFFF; border: 0; }
+
+/* ===== Sol Menü (≥ 1081 px): Antrasit zemin (#24262B), aktif menü kırmızı (#F50924) ===== */
+@media (min-width: 1081px) {
+  html[data-theme="mila"] body { padding-left: 292px; }
+  html[data-theme="mila"] .topbar { position: fixed; z-index: 30; left: 0; top: 0; bottom: 0; width: 292px; padding: 1rem 0 1rem 1rem; }
+  html[data-theme="mila"] .topbar-inner {
+    height: 100%; max-width: none; margin: 0; flex-direction: column; align-items: stretch; flex-wrap: nowrap; gap: .45rem; padding: 1.15rem .9rem;
+    overflow-y: auto; background: #24262B; border-radius: 20px; box-shadow: 0 16px 32px rgba(36, 38, 43, .18);
+    backdrop-filter: none; -webkit-backdrop-filter: none;
+  }
+  html[data-theme="mila"] .brand-logo { padding: .15rem .35rem .95rem; border-bottom: 1px solid rgba(255, 255, 255, .1); margin-bottom: .5rem; }
+  html[data-theme="mila"] .brand-logo img { height: 56px; }
+  html[data-theme="mila"] .badges, html[data-theme="mila"] body.multi-company .badges { display: none; }
+
+  html[data-theme="mila"] .top-nav { flex: 1 1 auto; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: .22rem; }
+  html[data-theme="mila"] .nav-btn, html[data-theme="mila"] body.multi-company .nav-btn:not(.active) {
+    display: flex; align-items: center; gap: .78rem; width: 100%; padding: .48rem .65rem; border-radius: 12px; background: transparent; border: 0;
+    color: #CBD5E1; font-size: .9rem; font-weight: 550; box-shadow: none;
+  }
+  html[data-theme="mila"] .nav-btn span, html[data-theme="mila"] body.multi-company .nav-btn span, html[data-theme="mila"] body.multi-company .nav-btn:not(.active) span { display: inline; }
+  html[data-theme="mila"] .nav-btn svg.i {
+    width: 32px; height: 32px; padding: 7px; border-radius: 10px; background: rgba(255, 255, 255, .08); color: #CBD5E1; flex: none;
+  }
+  html[data-theme="mila"] .nav-btn:hover { background: rgba(255, 255, 255, .07); color: #FFFFFF; }
+  html[data-theme="mila"] .nav-btn:hover svg.i { background: rgba(255, 255, 255, .14); color: #FFFFFF; }
+  /* Aktif menü: Mila kırmızısı (#F50924) */
+  html[data-theme="mila"] .nav-btn.active { background: #F50924; color: #FFFFFF; font-weight: 700; box-shadow: 0 6px 16px rgba(245, 9, 36, .36); }
+  html[data-theme="mila"] .nav-btn.active svg.i { background: rgba(255, 255, 255, .2); color: #FFFFFF; box-shadow: none; }
+  html[data-theme="mila"] .nav-count { top: 50%; right: .7rem; transform: translateY(-50%); }
+
+  html[data-theme="mila"] .top-nav + .user-menu { margin-left: 0; }
+  html[data-theme="mila"] .user-menu { flex-direction: column; align-items: stretch; gap: .55rem; padding-top: .8rem; border-top: 1px solid rgba(255, 255, 255, .1); margin-top: .4rem; }
+  html[data-theme="mila"] .company-box {
+    position: fixed; z-index: 25; top: .7rem; right: 1.1rem; display: flex; padding: .15rem; border-radius: 14px;
+    background: #FFFFFF; box-shadow: var(--shadow-sm); right: -16px; width: 56px; height: 42px; padding: 0; overflow: hidden;
+    transition: right .2s ease, width .2s ease, box-shadow .15s;
+  }
+  html[data-theme="mila"] .company-box[hidden] { display: none; }
+  html[data-theme="mila"] .company-select {
+    -webkit-appearance: none; appearance: none; background-image: none; background-color: transparent; color: transparent;
+    width: 100%; height: 100%; padding: 0 2.4rem 0 .9rem; border: 0; font-weight: 650; cursor: pointer;
+  }
+  html[data-theme="mila"] .company-select option { color: var(--text); background: #FFFFFF; }
+  html[data-theme="mila"] .company-box::after {
+    content: ""; position: absolute; left: 14px; top: 50%; width: 8px; height: 8px; pointer-events: none;
+    border-right: 2.5px solid #F50924; border-bottom: 2.5px solid #F50924; transform: translateY(-70%) rotate(45deg);
+    transition: left .2s ease;
+  }
+  html[data-theme="mila"] .company-box:hover, html[data-theme="mila"] .company-box:focus-within { right: 1.1rem; width: clamp(236px, 23vw, 336px); box-shadow: var(--shadow); }
+  html[data-theme="mila"] .company-box:hover::after, html[data-theme="mila"] .company-box:focus-within::after { left: calc(100% - 26px); }
+  html[data-theme="mila"] .company-box:hover .company-select, html[data-theme="mila"] .company-box:focus-within .company-select { color: var(--text); }
+  html[data-theme="mila"] body.multi-company .page { padding-top: 1.8rem; }
+
+  html[data-theme="mila"] .user-link { padding: .35rem; border-radius: 12px; }
+  html[data-theme="mila"] .user-link[href]:hover, html[data-theme="mila"] .user-link.active { background: rgba(255, 255, 255, .08); box-shadow: none; }
+  html[data-theme="mila"] .user-name { display: inline; font-weight: 700; color: #FFFFFF; }
+  html[data-theme="mila"] .user-menu .btn { width: 100%; justify-content: flex-start; }
+  html[data-theme="mila"] .user-menu .btn span { display: inline; }
+  html[data-theme="mila"] .side-col { top: 1.5rem; }
+  html[data-theme="mila"] .page { padding-top: 1.8rem; }
+}
+
+/* ===== Logo ve çizimler: mila.ERP paletine (kırmızı + antrasit) uyarlama ===== */
+html[data-theme="mila"] .brand-logo .logo-classic,
+html[data-theme="mila"] .brand-logo .logo-soft { display: none; }
+html[data-theme="mila"] .brand-logo .logo-mila { display: block; }
+@media (max-width: 1080px) {
+  html[data-theme="mila"] .brand-logo .logo-mila { height: 42px; }
+}
+
+/* "Mila AI" çizimi: mavi tonlar Mila kırmızısına */
+html[data-theme="mila"] .quick-art stop[stop-color="#93c5fd"] { stop-color: #fda4af; }
+html[data-theme="mila"] .quick-art stop[stop-color="#dbeafe"] { stop-color: #fff1f2; }
+html[data-theme="mila"] .quick-art stop[stop-color="#dbe7ff"] { stop-color: #ffe4e6; }
+html[data-theme="mila"] .quick-art stop[stop-color="#60a5fa"] { stop-color: #ff4757; }
+html[data-theme="mila"] .quick-art stop[stop-color="#1d4ed8"] { stop-color: #f50924; }
+html[data-theme="mila"] .quick-art stop[stop-color="#bfdbfe"] { stop-color: #fecdd3; }
+html[data-theme="mila"] .quick-art [fill="#c7dbff"] { fill: #ffe4e6; }
+html[data-theme="mila"] .quick-art [stroke="#bfd4fb"] { stroke: #fecdd3; }
+html[data-theme="mila"] .quick-art [fill="#60a5fa"] { fill: #ff4757; }
+html[data-theme="mila"] .quick-art [fill="#93c5fd"] { fill: #fda4af; }
+html[data-theme="mila"] .quick-art [fill="#bfdbfe"] { fill: #fecdd3; }
+html[data-theme="mila"] .quick-art [fill="#3b82f6"] { fill: #f50924; }
+
+/* "Henüz fatura yok" boş durum çizimi */
+html[data-theme="mila"] .recent-empty svg [fill="#eaf2ff"] { fill: #fff1f2; }
+html[data-theme="mila"] .recent-empty svg [stroke="#c7dbff"] { stroke: #fecdd3; }
+html[data-theme="mila"] .recent-empty svg [fill="#93c5fd"] { fill: #fda4af; }
+html[data-theme="mila"] .recent-empty svg [fill="#bfdbfe"] { fill: #fecdd3; }
+html[data-theme="mila"] .recent-empty svg [fill="#60a5fa"] { fill: #ff4757; }
+html[data-theme="mila"] .recent-empty svg [fill="#3b82f6"] { fill: #f50924; }
+html[data-theme="mila"] .recent-empty svg [stroke="#fff"], html[data-theme="mila"] .recent-empty svg [stroke="#ffffff"] { stroke: #fff; }
+
+html[data-theme="mila"] .chip-ai { background: var(--primary-50); color: var(--primary-hover); border-color: var(--primary-100); }
+html[data-theme="mila"] .ai-title-default { display: none; }
+html[data-theme="mila"] .ai-title-mila { display: inline; }
+
+/* Giriş ekranı: Antrasit sol panel ve beyaz mila.ERP logosu */
+html[data-theme="mila"] body:has(.login-page) { padding-left: 0; }
+html[data-theme="mila"] .login-aside { background: linear-gradient(150deg, #181A1E 0%, #24262B 60%, #32353C 100%); color: #E2E8F0; }
+html[data-theme="mila"] .login-aside .logo-default-login { display: none; }
+html[data-theme="mila"] .login-aside .logo-mila-login { display: block; height: 60px; width: auto; }
+html[data-theme="mila"] .login-aside h2 { color: #FFFFFF; }
+html[data-theme="mila"] .login-aside p { color: #CBD5E1; }
+html[data-theme="mila"] .login-points li::before { background: rgba(245, 9, 36, .22); border: 1px solid rgba(245, 9, 36, .5); color: #FFFFFF; }
+html[data-theme="mila"] .login-aside footer { color: #94A3B8; }
+html[data-theme="mila"] .login-main { background: var(--bg); }
+html[data-theme="mila"] .login-card { border: 1px solid var(--border); box-shadow: var(--shadow); }
+
+/* Kısa ekran uyumu */
+@media (min-width: 1081px) and (max-height: 900px) {
+  html[data-theme="mila"] .topbar-inner { padding: .8rem .75rem; gap: .35rem; }
+  html[data-theme="mila"] .brand-logo { padding-bottom: .6rem; margin-bottom: .35rem; }
+  html[data-theme="mila"] .brand-logo img { height: 46px; }
+  html[data-theme="mila"] .top-nav { gap: .12rem; }
+  html[data-theme="mila"] .nav-btn, html[data-theme="mila"] body.multi-company .nav-btn:not(.active) { padding: .34rem .55rem; gap: .68rem; font-size: .88rem; }
+  html[data-theme="mila"] .nav-btn svg.i { width: 28px; height: 28px; padding: 6px; border-radius: 9px; }
+  html[data-theme="mila"] .user-menu { gap: .4rem; padding-top: .55rem; margin-top: .2rem; }
+}
+@media (min-width: 1081px) and (max-height: 740px) {
+  html[data-theme="mila"] .topbar { padding-top: .6rem; padding-bottom: .6rem; }
+  html[data-theme="mila"] .topbar-inner { padding: .55rem .65rem; gap: .2rem; }
+  html[data-theme="mila"] .brand-logo { padding-bottom: .4rem; margin-bottom: .2rem; }
+  html[data-theme="mila"] .brand-logo img { height: 40px; }
+  html[data-theme="mila"] .top-nav { gap: .05rem; }
+  html[data-theme="mila"] .nav-btn, html[data-theme="mila"] body.multi-company .nav-btn:not(.active) { padding: .24rem .45rem; gap: .6rem; font-size: .85rem; }
+  html[data-theme="mila"] .nav-btn svg.i { width: 26px; height: 26px; padding: 5px; border-radius: 8px; }
+  html[data-theme="mila"] .user-menu { gap: .3rem; padding-top: .4rem; margin-top: .1rem; }
+  html[data-theme="mila"] .user-menu .btn { min-height: 34px; padding-top: .2rem; padding-bottom: .2rem; }
+  html[data-theme="mila"] .user-link { padding: .15rem; }
+}

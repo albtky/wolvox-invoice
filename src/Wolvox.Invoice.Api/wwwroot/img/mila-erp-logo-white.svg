@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 210 54" width="210" height="54" role="img" aria-label="MilaERP – business solutions">
+  <defs>
+    <style>
+      .m-word { font-family: 'Plus Jakarta Sans', 'Poppins', 'Segoe UI', system-ui, -apple-system, sans-serif; font-weight: 800; font-size: 35px; letter-spacing: -1px; }
+      .m-erp  { font-weight: 800; font-size: 29px; letter-spacing: -0.4px; }
+      .m-sub  { font-family: 'Plus Jakarta Sans', 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif; font-weight: 500; font-size: 10px; letter-spacing: 3.6px; }
+    </style>
+  </defs>
+  <text x="4" y="34" class="m-word" fill="#FFFFFF">Mila<tspan class="m-erp" fill="#FFFFFF">ERP</tspan></text>
+  <text x="6" y="49" class="m-sub" fill="rgba(255,255,255,0.88)">business solutions</text>
+</svg>

@@ -8,10 +8,12 @@
   <!-- Sunucu adresleri: .NET arayüzünde bu değerler; PHP sürümü sayfayı verirken değiştirir (php/kolay-fatura) -->
   <meta name="kf-api" content="web/api">
   <meta name="kf-login" content="login.html">
-  <title>Kolay Fatura · PRODOS</title>
-  <script src="js/theme.js"></script>
-  <link rel="stylesheet" href="css/app.css">
+  <title>MilaERP - Prodos</title>
+  <link rel="icon" type="image/svg+xml" href="img/mila-favicon.svg">
+  <script src="js/theme.js?v=2"></script>
+  <link rel="stylesheet" href="css/app.css?v=6">
   <link rel="stylesheet" href="css/theme-soft.css">
+  <link rel="stylesheet" href="css/theme-mila.css?v=3">
 </head>
 <body>
   <!-- Simge seti (satır içi stil yok; CSP uyumlu) -->
@@ -48,6 +50,10 @@
     <symbol id="i-quote" viewBox="0 0 24 24"><path d="M9 4h6a1 1 0 0 1 1 1v1H8V5a1 1 0 0 1 1-1Z"/><path d="M16 6h2a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/></symbol>
     <symbol id="i-cart" viewBox="0 0 24 24"><circle cx="9" cy="20" r="1.4"/><circle cx="18" cy="20" r="1.4"/><path d="M2 3h3l2.4 11.2a1 1 0 0 0 1 .8h9.2a1 1 0 0 0 1-.8L20 7H6"/></symbol>
     <symbol id="i-print" viewBox="0 0 24 24"><path d="M7 9V3h10v6"/><path d="M7 17H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-2"/><path d="M7 14h10v7H7z"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/><line x1="8" x2="16" y1="22" y2="22"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="18" y2="18"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a14 14 0 0 0 0 18M12 3a14 14 0 0 1 0 18"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6M10 14 21 3"/></symbol>
     <symbol id="i-factory" viewBox="0 0 24 24"><path d="M2 21V9l6 4V9l6 4V5h4a2 2 0 0 1 2 2v14Z"/><path d="M6 17h2M11 17h2M16 17h2"/></symbol>
     <symbol id="i-box-plus" viewBox="0 0 24 24"><path d="M21 10V8l-9-5-9 5v8l9 5 2-1.1"/><path d="m3 8 9 5 9-5M12 13v8"/><path d="M19 15v6M16 18h6"/></symbol>
     <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 4v14M18 12l-6 6-6-6"/><path d="M5 21h14"/></symbol>
@@ -63,9 +69,10 @@
         <img class="logo-classic" src="img/kolay-fatura-logo.png" alt="Kolay Fatura" width="169" height="40">
         <!-- Soft tema: yeşil sürüm (Klasik logodan mavi tonlar yeşile kaydırılarak üretildi); temaya göre biri gösterilir -->
         <img class="logo-soft" src="img/kolay-fatura-logo-soft.png" alt="Kolay Fatura" width="169" height="40">
+        <img class="logo-mila" src="img/mila-erp-logo-dark.svg?v=2" alt="MilaERP – business solutions" width="218" height="56">
       </a>
       <div id="env-badges" class="badges"></div>
-      <nav class="top-nav" aria-label="Sayfalar">
+      <nav id="top-nav" class="top-nav" aria-label="Sayfalar">
         <a id="nav-price" class="nav-btn" data-module="fiyat" href="#fiyat" title="Fiyat gör: barkod okut, satış fiyatı 1 (KDV hariç / dahil; dövizliyse TL karşılığı)"><svg class="i"><use href="#i-tag"/></svg><span>Fiyat gör</span></a>
         <a id="nav-customer" class="nav-btn" data-module="cari" href="#cari-ekle" title="WOLVOX'a yeni cari kartı"><svg class="i"><use href="#i-user-plus"/></svg><span>Cari ekle</span></a>
         <a id="nav-customer-list" class="nav-btn" data-module="cari" href="#cari-listesi" title="Cari listesi: ara, listele"><svg class="i"><use href="#i-users"/></svg><span>Cari listesi</span></a>
@@ -76,6 +83,7 @@
         <a id="nav-production" class="nav-btn" data-module="uretim" href="#uretim" title="Üretim emirleri: operasyon, barkodlu saha girişi, sağlam / fire, PDF, Excel içe aktarma"><svg class="i"><use href="#i-factory"/></svg><span>Üretim</span></a>
         <a id="nav-invoices" class="nav-btn" data-module="fatura" href="#faturalar" title="Kesilen faturalar"><svg class="i"><use href="#i-list"/></svg><span>Faturalar</span></a>
         <a id="nav-incoming" class="nav-btn" data-module="gelen-faturalar" href="#gelen-faturalar" title="EDM'ye gelen e-faturalar"><svg class="i"><use href="#i-arrow-down"/></svg><span>Gelen Faturalar</span></a>
+        <a id="nav-portal" class="nav-btn" href="https://portal2.edmbilisim.com.tr/EFaturaUI/Login.aspx" target="_blank" rel="noopener noreferrer" title="EDM e-Fatura Portalı (Yeni sekmede aç)"><svg class="i"><use href="#i-globe"/></svg><span>Portal</span></a>
         <a id="nav-recurring" class="nav-btn" data-module="periyodik" href="#periyodik" title="Periyodik faturalar: aylık bakım, yıllık hosting, VDS kirası ve hatırlatmalar"><svg class="i"><use href="#i-calendar"/></svg><span>Periyodik</span><b id="nav-recurring-count" class="nav-count" hidden></b></a>
         <a id="nav-collection" class="nav-btn" data-module="tahsilat" href="#tahsilat" title="Cari tahsilat ve tediye: kasa üzerinden, TL ve döviz"><svg class="i"><use href="#i-coins"/></svg><span>Tahsilat</span></a>
         <a id="nav-bank" class="nav-btn" data-module="banka" href="#banka" title="Banka: hesap hareketleri Excel'ini içeri al, cariye eşle"><svg class="i"><use href="#i-bank"/></svg><span>Banka</span></a>
@@ -93,6 +101,7 @@
           <span id="user-name" class="user-name"></span>
         </a>
         <button id="logout-btn" class="btn btn-ghost btn-sm" type="button"><svg class="i"><use href="#i-logout"/></svg><span>Çıkış</span></button>
+        <button id="nav-toggle" class="btn btn-ghost btn-sm nav-toggle" type="button" aria-label="Menü" aria-expanded="false" aria-controls="top-nav"><svg class="i"><use href="#i-menu"/></svg></button>
       </div>
     </div>
   </header>
@@ -144,7 +153,7 @@
             <div class="card-head">
               <span class="icon-tile icon-tile-grad" aria-hidden="true"><svg class="i"><use href="#i-sparkles"/></svg></span>
               <div>
-                <h2>Mesajla doldur <span class="chip-ai">AI</span></h2>
+                <h2><span class="ai-title-default">Mesajla doldur</span><span class="ai-title-mila">Mila AI</span> <span class="chip-ai">AI</span></h2>
                 <p>Faturayı tarif edin; cari, ürün, adet, fiyat ve tarih adımlara yerleşir. Kesmeden önce siz kontrol edersiniz.</p>
               </div>
             </div>
@@ -152,6 +161,7 @@
               placeholder="Örn: ABC Yapı'ya 3 adet A4 fotokopi kağıdı, adedi 150 TL KDV dahil; 2 adet toner 1.200 TL + KDV; tarih dün"></textarea>
             <div class="row">
               <button id="ai-btn" class="btn btn-primary" type="button"><svg class="i"><use href="#i-send"/></svg><span>Mesajdan doldur</span></button>
+              <button id="ai-dictate-btn" class="btn btn-ghost btn-dictate" type="button" title="Sesle yazdır (Mikrofon)"><svg class="i"><use href="#i-mic"/></svg><span>Sesle yaz</span></button>
               <span id="ai-status" class="ai-status"></span>
             </div>
             <div id="ai-warnings"></div>
@@ -384,13 +394,17 @@
         <div><h2>Görünüm</h2><p>Arayüz temasını seçin. Seçim hemen önizlenir, “Kaydet” ile bu tarayıcıda kalıcı olur.</p></div>
       </div>
       <div class="theme-choices" id="theme-choices" role="radiogroup" aria-label="Tema">
-        <button type="button" class="theme-choice" role="radio" aria-checked="true" data-theme-id="classic">
-          <span class="theme-swatch sw-classic" aria-hidden="true"><i class="sw-bar"></i><i class="sw-card"></i><i class="sw-btn"></i></span>
-          <strong>Klasik</strong><small>Aydınlık, mavi kurumsal görünüm (varsayılan).</small>
+        <button type="button" class="theme-choice" role="radio" aria-checked="true" data-theme-id="mila">
+          <span class="theme-swatch sw-mila" aria-hidden="true"><i class="sw-bar"></i><i class="sw-card"></i><i class="sw-btn"></i></span>
+          <strong>Mila</strong><small>Antrasit sol menü, Mila kırmızısı vurgu (varsayılan).</small>
         </button>
         <button type="button" class="theme-choice" role="radio" aria-checked="false" data-theme-id="soft">
           <span class="theme-swatch sw-soft" aria-hidden="true"><i class="sw-bar"></i><i class="sw-card"></i><i class="sw-btn"></i></span>
           <strong>Soft</strong><small>Sol yan menü, yumuşak gölgeler, yeşil gradyan vurgu.</small>
+        </button>
+        <button type="button" class="theme-choice" role="radio" aria-checked="false" data-theme-id="classic">
+          <span class="theme-swatch sw-classic" aria-hidden="true"><i class="sw-bar"></i><i class="sw-card"></i><i class="sw-btn"></i></span>
+          <strong>Klasik</strong><small>Aydınlık, mavi kurumsal görünüm.</small>
         </button>
       </div>
       <div class="form-actions theme-actions">
@@ -1478,6 +1492,6 @@
   <script src="js/lib/qrcode.js"></script>
   <script src="js/lib/xls.js"></script>
   <script src="js/lib/bankstatement.js"></script>
-  <script src="js/app.js"></script>
+  <script src="js/app.js?v=9"></script>
 </body>
 </html>

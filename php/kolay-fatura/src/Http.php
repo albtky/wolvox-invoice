@@ -6,8 +6,8 @@ namespace KolayFatura;
 /** Yanıt yardımcıları, güvenlik başlıkları, HTTPS ve istemci IP'si. */
 final class Http
 {
-    public const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
-        . "font-src 'self'; frame-src blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+    public const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https: wss:; "
+        . "font-src 'self'; frame-src blob: https://portal.edmbilisim.com.tr https://*.edmbilisim.com.tr; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
     public static function securityHeaders(Config $c, bool $api): void
     {
@@ -16,7 +16,7 @@ final class Http
         header('X-Content-Type-Options: nosniff');
         header('X-Frame-Options: DENY');
         header('Referrer-Policy: no-referrer');
-        header('Permissions-Policy: camera=(self), microphone=(), geolocation=(), payment=()');
+        header('Permissions-Policy: camera=(self), microphone=(self), geolocation=(), payment=()');
         header('Cross-Origin-Opener-Policy: same-origin');
         header('X-Robots-Tag: noindex, nofollow');
         if (self::isHttps($c)) {
