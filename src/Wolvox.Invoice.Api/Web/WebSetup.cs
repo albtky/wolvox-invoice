@@ -146,16 +146,21 @@ public static class WebSetup
     /// Port ayrımı: /api/* yalnızca API portunda, /gateway/* yalnızca geçit portunda, arayüz yalnızca web portunda
     /// (Host başlığına değil yerel porta bakılır). Dahili yardımcı; testte de kullanılır.
     /// </summary>
-    public static bool PathAllowedOnPort(int localPort, PathString path, ISet<int> webPorts, ISet<int> gatewayPorts) =>
-        gatewayPorts.Contains(localPort) ? path.StartsWithSegments("/gateway")
-        : webPorts.Contains(localPort) ? !path.StartsWithSegments("/api") && !path.StartsWithSegments("/gateway")
+    public static bool PathAllowedOnPort(int localPort, PathString path, ISet<int> webPorts, ISet<int> gatewayPorts,
+        ISet<int>? partnerPorts = null) =>
+        partnerPorts?.Contains(localPort) == true ? path.StartsWithSegments("/partner")
+        : gatewayPorts.Contains(localPort) ? path.StartsWithSegments("/gateway")
+        : webPorts.Contains(localPort) ? !path.StartsWithSegments("/api") && !path.StartsWithSegments("/gateway") && !path.StartsWithSegments("/partner")
         : path.StartsWithSegments("/api");
 
-    /// <summary>Port ayrımı + web/geçit ara katmanları. API anahtarı ara katmanından ÖNCE çağrılır.</summary>
-    public static void UseWolvoxWeb(this WebApplication app, WebOptions web, GatewayOptions gateway)
+    /// <summary>Port ayrımı + web/geçit/panel ara katmanları. API anahtarı ara katmanından ÖNCE çağrılır.</summary>
+    public static void UseWolvoxWeb(this WebApplication app, WebOptions web, GatewayOptions gateway, Partner.PartnerOptions? partner = null)
     {
         var webPorts = web.Enabled ? web.Ports.ToHashSet() : new HashSet<int>();
         var gatewayPorts = gateway.Enabled ? gateway.Ports.ToHashSet() : new HashSet<int>();
+        var panel = partner ?? Partner.PartnerOptions.Disabled;
+        var partnerPorts = panel.Enabled ? panel.Ports.ToHashSet() : new HashSet<int>();
+        var partnerLimit = new Partner.PartnerRateLimit(Partner.PartnerOptions.RequestsPerMinute);
         if (web.Enabled && web.BehindProxy)
         {
             // Vekil aynı makinede (localhost); yalnızca ondan gelen X-Forwarded-* başlıklarına güvenilir (varsayılan KnownProxies: loopback)
@@ -165,9 +170,22 @@ public static class WebSetup
         app.Use(async (ctx, next) =>
         {
             var port = ctx.Connection.LocalPort;
-            if (!PathAllowedOnPort(port, ctx.Request.Path, webPorts, gatewayPorts))
+            if (!PathAllowedOnPort(port, ctx.Request.Path, webPorts, gatewayPorts, partnerPorts))
             {
                 ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+            if (partnerPorts.Contains(port))
+            {
+                // Panel kapısı: anahtar + hız sınırı; uç noktalara ulaşmadan
+                if (!await Partner.PartnerSetup.AuthorizeAsync(ctx, panel, partnerLimit)) return;
+                ctx.Response.OnStarting(() =>
+                {
+                    ctx.Response.Headers["Cache-Control"] = "no-store";
+                    ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
+                    return Task.CompletedTask;
+                });
+                await next();
                 return;
             }
             if (gatewayPorts.Contains(port))
@@ -227,12 +245,14 @@ public static class WebSetup
     }
 
     /// <summary>Arayüzün ihtiyaç duyduğu çalışma ayarları (web /me ve geçit /config ortak).</summary>
-    public static object ClientConfig(IntegrationOptions o, IReadOnlyDictionary<string, string> env, WebInvoiceService svc, WebCardService cards, ModuleService modules) => new
+    public static object ClientConfig(IntegrationOptions o, IReadOnlyDictionary<string, string> env, WebInvoiceService svc, WebCardService cards, ModuleService modules,
+        Partner.UzdService uzd) => new
     {
         target = env.GetValueOrDefault("WOLVOX_API_TARGET", "test"),
         company = new { code = env.GetValueOrDefault("COMPANY_CODE", ""), name = env.GetValueOrDefault("COMPANY_NAME", "") },
         dry_run = o.DryRun, write_allowed = o.AllowDirectDbWrite, e_belge = o.EBelge, ai = svc.AiConfigured,
         edm_upload = EdmUploadEnabled(o, env),
+        uzd = uzd.PanelConnected,   // Uzaktan Destek sayfası yalnız panelin bağlı olduğu şirkette
         card_write = cards.WriteEnabled, card_write_flag = cards.CardWriteFlagOn,   // Cari ekle / Stok ekle
         stock_update = cards.StockUpdateEnabled, stock_update_flag = cards.StockUpdateFlagOn,   // Stok sayımından mevcut stok kartını düzenleme
         vat_rates = o.AllowedVatRates, max_backdate_days = WebInvoiceService.MaxBackdateDays,
@@ -284,7 +304,7 @@ public static class WebSetup
         }).AddEndpointFilter(Csrf);
 
         auth.MapGet("/me", (HttpContext ctx, WebUserStore users, WebInvoiceService svc, WebCardService cards, IntegrationOptions o,
-            IReadOnlyDictionary<string, string> env, WebTls tls, ModuleService modules) =>
+            IReadOnlyDictionary<string, string> env, WebTls tls, ModuleService modules, Partner.UzdService uzd) =>
         {
             var user = users.Find(ctx.User.Identity!.Name!);
             var days = tls.Certificate?.DaysLeft(DateTime.Now);
@@ -295,6 +315,7 @@ public static class WebSetup
                 company = new { code = env.GetValueOrDefault("COMPANY_CODE", ""), name = env.GetValueOrDefault("COMPANY_NAME", "") },
                 dry_run = o.DryRun, write_allowed = o.AllowDirectDbWrite, e_belge = o.EBelge, ai = svc.AiConfigured,
                 edm_upload = EdmUploadEnabled(o, env),
+                uzd = uzd.PanelConnected,   // Uzaktan Destek sayfası yalnız panelin bağlı olduğu şirkette
                 card_write = cards.WriteEnabled, card_write_flag = cards.CardWriteFlagOn,
                 vat_rates = o.AllowedVatRates, max_backdate_days = WebInvoiceService.MaxBackdateDays,
                 today = DateOnly.FromDateTime(DateTime.Now),
@@ -346,6 +367,10 @@ public static class WebSetup
 
         auth.MapPost("/invoices", async (WebInvoiceDraft d, HttpContext ctx, WebInvoiceService svc, CancellationToken ct) =>
             Results.Json(await svc.SubmitAsync(d, ctx.User.Identity!.Name!, Ip(ctx), ct))).AddEndpointFilter(Csrf);
+
+        // Uzaktan Destek: panelden gelen taslakların listesi, ayrıntı, onay, ret
+        Partner.PartnerSetup.MapUzdStaff(auth, ctx => ctx.User.Identity!.Name!, ctx => ctx.User.Identity!.Name!, ctx => Ip(ctx),
+            r => r.AddEndpointFilter(Csrf));
 
         auth.MapGet("/invoices/recent", async (WebInvoiceService svc, CancellationToken ct) =>
             Results.Json(await svc.RecentAsync(WebInvoiceService.RecentCount, ct)));

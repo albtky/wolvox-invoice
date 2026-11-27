@@ -4,11 +4,13 @@ using System.Text.Json;
 using Wolvox.Invoice.Adapters.Wolvox;
 using Wolvox.Invoice.Adapters.Wolvox.Write;
 using Wolvox.Invoice.Api;
+using Wolvox.Invoice.Api.Partner;
 using Wolvox.Invoice.Api.Web;
 using Wolvox.Invoice.Core.Config;
 using Wolvox.Invoice.Core.Customer;
 using Wolvox.Invoice.Core.Idempotency;
 using Wolvox.Invoice.Core.Invoice;
+using Wolvox.Invoice.Core.Partner;
 using Wolvox.Invoice.Core.Processing;
 
 // WOLVOX fatura entegrasyon API'si (v1).
@@ -31,6 +33,8 @@ var web = WebOptions.FromEnv(env, root);
 web.Validate(apiUrls);   // web arayüzü açıksa: ayrı port, HTTPS (ya da localhost + vekil)
 var gateway = GatewayOptions.FromEnv(env);
 gateway.Validate(apiUrls, web, apiKey);   // PHP geçidi açıksa: ayrı port, ayrı anahtar, dışarıya HTTPS + IP listesi
+var partner = PartnerOptions.FromEnv(env);
+partner.Validate(apiUrls, web, gateway, apiKey, new CompanyCatalogView(code => companies.Find(code) is not null));   // panel kapısı: ayrı port + anahtar, yalnız localhost
 var db = new WolvoxReadOnlyDb(WolvoxConnectionOptions.FromEnv(env, target));
 var storePath = Path.IsPathRooted(options.SubmissionDbPath) ? options.SubmissionDbPath : Path.Combine(root, options.SubmissionDbPath);
 var profilePath = Path.Combine(root, "config", "wolvox-default-zeros.json");
@@ -40,7 +44,8 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = ar
 builder.Host.UseWindowsService(o => o.ServiceName = "WolvoxInvoiceApi");
 builder.WebHost.UseUrls(string.Join(';', apiUrls
     .Concat(web.Enabled ? web.Urls : Array.Empty<string>())
-    .Concat(gateway.Enabled ? gateway.Urls : Array.Empty<string>())));
+    .Concat(gateway.Enabled ? gateway.Urls : Array.Empty<string>())
+    .Concat(partner.Enabled ? partner.Urls : Array.Empty<string>())));
 builder.Logging.AddProvider(new FileLoggerProvider(
     Path.Combine(root, "logs"),
     int.TryParse(env.GetValueOrDefault("LOG_RETENTION_DAYS"), out var keepDays) ? keepDays : 30));
@@ -61,6 +66,13 @@ builder.Services.AddSingleton(companies);
 builder.Services.AddSingleton(new CompanyInfo(companies.Default.Code, companies.Default.Name, true));
 builder.Services.AddSingleton(sp => new CompanyRuntime(companies, sp, root));
 builder.Services.AddSingleton<InvoiceApiService>();
+// Uzaktan Destek paneli (CompanyRuntime'da da kayıtlı)
+builder.Services.AddSingleton<IUzdBackend, UzdBackend>();
+builder.Services.AddSingleton(sp => new UzdService(sp.GetRequiredService<SubmissionStore>(), sp.GetRequiredService<IUzdBackend>(),
+    UzdSettings.FromEnv(env), options, sp.GetRequiredService<ILogger<UzdService>>())
+{
+    PanelConnected = partner.Enabled && (partner.Company is null || string.Equals(partner.Company, companies.Default.Code, StringComparison.OrdinalIgnoreCase)),
+});
 if (web.Enabled || gateway.Enabled) builder.AddWolvoxWeb(web, gateway, env, root);
 
 var app = builder.Build();
@@ -73,7 +85,8 @@ if (WriteGuard.IsProduction(env, db.Options))
         WriteGuard.ProductionFlag, options.EBelge ? "açık" : "kapalı", env.GetValueOrDefault("EDM_SEND_ENABLED", "false"));
 
 // ---- Port ayrımı + web/geçit ara katmanları (ikisi de kapalıyken yalnızca /api/* hizmet verir) ----
-app.UseWolvoxWeb(web, gateway);
+app.UseWolvoxWeb(web, gateway, partner);
+if (partner.Enabled) app.Logger.LogInformation("Panel kapısı (Uzaktan Destek): {Partner}", partner);
 
 // ---- API anahtarı (X-Api-Key), sabit zamanlı karşılaştırma. /api/health anahtarsız ama ayrıntı vermez. ----
 var keyBytes = Encoding.UTF8.GetBytes(apiKey);
@@ -91,7 +104,21 @@ app.Use(async (ctx, next) =>
 });
 
 // ---- Şirket seçimi (X-Company; yoksa varsayılan şirket) ----
-app.UseCompany();
+app.UseCompany(partner.Company);
+
+// "API-UZD-" kimlikleri yalnız panel kapısına ayrılmıştır: /api/v1 bu kayıtları açamaz, değiştiremez, onaylayamaz
+app.Use(async (ctx, next) =>
+{
+    var path = ctx.Request.Path.Value ?? "";
+    if (!HttpMethods.IsGet(ctx.Request.Method) && path.StartsWith("/api/v1/invoices/", StringComparison.OrdinalIgnoreCase)
+        && UzdContract.IsReserved(path["/api/v1/invoices/".Length..]))
+    {
+        ctx.Response.StatusCode = StatusCodes.Status409Conflict;
+        await ctx.Response.WriteAsJsonAsync(new { error_code = ErrorCodes.RevisionNotAllowed, errors = new[] { "Bu kimlik Uzaktan Destek paneline ayrılmıştır." } });
+        return;
+    }
+    await next();
+});
 {
     var rt = app.Services.GetRequiredService<CompanyRuntime>();
     if (companies.IsMulti)
@@ -140,6 +167,8 @@ v1.MapPost("/invoices", async (HttpRequest http, InvoiceApiService svc, Cancella
 {
     var (req, error) = await ReadRequest(http);
     if (error is not null) return error;
+    if (UzdContract.IsReserved(req!.ExternalId))
+        return Results.BadRequest(new { error_code = ErrorCodes.ValidationError, errors = new[] { $"external_id: \"{UzdContract.Prefix}\" öneki Uzaktan Destek paneline ayrılmıştır." } });
     var r = await svc.SubmitAsync(req!, ct);
     return Results.Json(InvoiceResponse.From(r), statusCode: StatusFor(r));
 });
@@ -231,5 +260,6 @@ v1.MapGet("/stocks/search", async (string code, WolvoxReadOnlyDb wdb, Cancellati
 
 app.MapWolvoxWeb(web);
 app.MapWolvoxGateway(gateway);
+app.MapPartner(partner);
 
 app.Run();

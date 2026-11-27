@@ -132,6 +132,14 @@ public sealed class CompanyRuntime : IDisposable
         s.AddScoped<PriceLookupService>();
         s.AddScoped<AccountantService>();
         s.AddScoped<InvoiceReportService>();
+        // Uzaktan Destek paneli (şirket başına tek örnek: kilit ortak) — hem Program.cs hem CompanyRuntime'a kayıtlı olmalı
+        s.AddSingleton<Partner.IUzdBackend, Partner.UzdBackend>();
+        var partner = Partner.PartnerOptions.FromEnv(Catalog.Default.Env);   // panel kapısı tek: ana ayardan
+        s.AddSingleton(sp => new Partner.UzdService(sp.GetRequiredService<SubmissionStore>(), sp.GetRequiredService<Partner.IUzdBackend>(),
+            Partner.UzdSettings.FromEnv(env), options, sp.GetRequiredService<ILogger<Partner.UzdService>>())
+        {
+            PanelConnected = partner.Enabled && string.Equals(partner.Company, company.Code, StringComparison.OrdinalIgnoreCase),
+        });
         // Ortak (şirketten bağımsız) servisler ana DI'dan
         s.AddSingleton(_ => _root.GetRequiredService<ILoggerFactory>());
         s.AddSingleton(typeof(ILogger<>), typeof(Logger<>));
@@ -167,16 +175,18 @@ public static class CompanySetup
     /// servis sağlayıcısıyla çalışır. Bilinmeyen kod → 400, yapılandırması bozuk şirket → 503. İşlem kaydına şirket kodu yazılır.
     /// Şirket listesi uçları (<c>/companies</c>) şirketten bağımsızdır.
     /// </summary>
-    public static void UseCompany(this WebApplication app)
+    /// <param name="partnerCompany">Panel kapısının (/partner) bağlı olduğu şirket; panel X-Company ile değiştiremez. Null: varsayılan.</param>
+    public static void UseCompany(this WebApplication app, string? partnerCompany = null)
     {
         var rt = app.Services.GetRequiredService<CompanyRuntime>();
         app.Use(async (ctx, next) =>
         {
             var path = ctx.Request.Path;
-            var apiPath = path.StartsWithSegments("/api") || path.StartsWithSegments("/web/api") || path.StartsWithSegments("/gateway");
+            var partnerPath = path.StartsWithSegments("/partner");
+            var apiPath = partnerPath || path.StartsWithSegments("/api") || path.StartsWithSegments("/web/api") || path.StartsWithSegments("/gateway");
             if (!apiPath || path.Value!.EndsWith("/companies", StringComparison.Ordinal)) { await next(); return; }
 
-            var asked = ctx.Request.Headers[CompanyRuntime.Header].ToString().Trim();
+            var asked = partnerPath ? partnerCompany ?? "" : ctx.Request.Headers[CompanyRuntime.Header].ToString().Trim();
             var company = asked.Length == 0 ? rt.Catalog.Default : rt.Catalog.Find(asked);
             if (company is null)
             {

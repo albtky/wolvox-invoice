@@ -184,7 +184,7 @@ public sealed class InvoiceReportService(InvoiceApiService api, WolvoxReadOnlyDb
         }
 
         // Kolay Fatura'dan yazılanlar (WEB- satış, GELEN- alış, API- kaynak sistem) → kaynak etiketi
-        var sources = api.ListWritten("", new DateTimeOffset(from.AddDays(-2).ToDateTime(TimeOnly.MinValue)),
+        var sources = api.ListWritten("", new DateTimeOffset(from.AddDays(-370).ToDateTime(TimeOnly.MinValue)),   // panel kaydı faturadan önce açılır
                 new DateTimeOffset(to.AddDays(400).ToDateTime(TimeOnly.MinValue)), 100_000)
             .Where(x => x.Record.WolvoxInvoiceId is not null)
             .GroupBy(x => x.Record.WolvoxInvoiceId!.Value)
@@ -192,6 +192,7 @@ public sealed class InvoiceReportService(InvoiceApiService api, WolvoxReadOnlyDb
             {
                 var e when e.StartsWith("WEB-", StringComparison.Ordinal) => "Kolay Fatura",
                 var e when e.StartsWith(IncomingPurchaseMapper.ExternalPrefix, StringComparison.Ordinal) => "Kolay Fatura (alış)",
+                var e when Wolvox.Invoice.Core.Partner.UzdContract.IsReserved(e) => Wolvox.Invoice.Core.Partner.UzdContract.Label,
                 _ => "API",
             });
         var vatBy = vat.GroupBy(v => v.InvoiceId).ToDictionary(g => g.Key, g => (IReadOnlyList<InvoiceReportReader.VatLine>)g.ToList());

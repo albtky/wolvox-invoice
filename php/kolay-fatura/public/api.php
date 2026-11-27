@@ -256,7 +256,7 @@ function forward(Gateway $gateway, string $method, string $path, string $user, s
 
 // EDM'deki fatura PDF'i (taslak dahil): geçitten PDF olarak aktarılır. Yalnızca siteden kesilen faturalar (WEB-<32 hex>).
 // PDF: kesilen (WEB-…), WOLVOX'tan gönderilen (WX-<BLKODU>) ya da gelen fatura (incoming/<UUID>)
-if ($method === 'GET' && preg_match('#^/((?:invoices/(?:WEB-[0-9a-f]{32}|WX-[1-9][0-9]{0,11}))|(?:incoming/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}))/pdf$#D', $route, $m)) {
+if ($method === 'GET' && preg_match('#^/((?:invoices/(?:WEB-[0-9a-f]{32}|WX-[1-9][0-9]{0,11}|API-UZD-[0-9A-Za-z-]{1,56}))|(?:incoming/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}))/pdf$#D', $route, $m)) {
     limit('ai:' . strtolower($username), 20, 60);
     try {
         [$status, $raw, $h] = $gateway->request('GET', '/' . $m[1] . '/pdf', $username, $ip);
@@ -318,6 +318,24 @@ if ($method === 'POST' && preg_match('#^/invoices/((?:WEB-[0-9a-f]{32})|(?:API-[
 if ($method === 'POST' && preg_match('#^/invoices/((?:WEB-[0-9a-f]{32})|(?:API-[A-Za-z0-9._-]{1,59}))/delete$#D', $route, $m)) {
     limit('invdel:' . strtolower($username), 60, 3600);
     forward($gateway, 'POST', '/invoices/' . $m[1] . '/delete', $username, $ip, null, '{}');
+}
+
+// Uzaktan Destek (panelden gelen taslaklar): ayrıntı ve onay / ret (CSRF yukarıda POST için zorunlu). Onay WOLVOX'a yazar → sıkı sınır.
+// Gövde olduğu gibi aktarılır; .NET doğrular. Kimlik: API-UZD-<yıl-ay>-<firma>-S<sıra>-R<revizyon>.
+if ($method === 'GET' && $route === '/uzd/summary') {
+    forward($gateway, 'GET', $route, $username, $ip);
+}
+if (preg_match('#^/uzd/invoices(?:/(API-UZD-[0-9A-Za-z-]{1,56})(?:/(approve|reject))?)?$#D', $route, $m)) {
+    $action = $m[2] ?? null;
+    if ($method === 'GET' && $action === null) {
+        limit('uzd:' . strtolower($username), 600, 3600);
+        forward($gateway, 'GET', '/uzd/invoices' . (isset($m[1]) ? '/' . $m[1] : ''), $username, $ip);
+    }
+    if ($method === 'POST' && $action !== null) {
+        limit('ai:' . strtolower($username), 20, 60);
+        [, $raw] = body();
+        forward($gateway, 'POST', '/uzd/invoices/' . $m[1] . '/' . $action, $username, $ip, null, $raw);
+    }
 }
 
 // Periyodik faturalar: güncelle / sil / dönemi atla (plan kimliği 32 hex; CSRF yukarıda POST için zorunlu). Gövde olduğu gibi aktarılır, .NET doğrular.

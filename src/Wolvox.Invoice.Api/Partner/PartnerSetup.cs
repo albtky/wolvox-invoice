@@ -1,0 +1,197 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Wolvox.Invoice.Api.Web;
+using Wolvox.Invoice.Core.Auth;
+using Wolvox.Invoice.Core.Invoice;
+using Wolvox.Invoice.Core.Partner;
+
+namespace Wolvox.Invoice.Api.Partner;
+
+/// <summary>
+/// Panel kapısı (Uzaktan Destek paneli): ayrı port, ayrı anahtar, tek şirket. Dışarıya yalnız tünelle açılır.
+///   - PARTNER_ENABLED (varsayılan false), PARTNER_URLS (varsayılan http://localhost:9092; yalnız localhost),
+///   - PARTNER_API_KEY: en az 32 karakter, API_KEY ve GATEWAY_API_KEY'den farklı,
+///   - PARTNER_COMPANY: panelin faturalarının kesileceği şirket (boşsa varsayılan). Panel şirket seçemez.
+/// Bu porttan yalnızca /partner/* hizmet verir; panel onaylayamaz, silemez.
+/// </summary>
+public sealed record PartnerOptions(bool Enabled, IReadOnlyList<string> Urls, string? Key, string? Company)
+{
+    public const int MinKeyLength = 32;
+    public const string KeyHeader = "X-Partner-Key";
+    public const string SentAtHeader = "X-Sent-At";
+    public const int RequestsPerMinute = 60;
+    public const int MaxBodyBytes = 1024 * 1024;
+
+    public static PartnerOptions Disabled { get; } = new(false, Array.Empty<string>(), null, null);
+
+    public static PartnerOptions FromEnv(IReadOnlyDictionary<string, string> env) => new(
+        env.GetValueOrDefault("PARTNER_ENABLED")?.Trim().ToLowerInvariant() is "true" or "1",
+        WebOptions.SplitUrls(env.GetValueOrDefault("PARTNER_URLS") is { Length: > 0 } u ? u : "http://localhost:9092"),
+        env.GetValueOrDefault("PARTNER_API_KEY") is { Length: > 0 } k ? k : null,
+        env.GetValueOrDefault("PARTNER_COMPANY")?.Trim() is { Length: > 0 } c ? c : null);
+
+    public IReadOnlyList<int> Ports => Urls.Select(u => WebOptions.ParseUrl(u).Port).Distinct().ToList();
+
+    /// <summary>Güvensiz yapılandırmada açık hata (servis başlamaz).</summary>
+    public void Validate(IEnumerable<string> apiUrls, WebOptions web, GatewayOptions gateway, string apiKey, CompanyCatalogView companies)
+    {
+        if (!Enabled) return;
+        if (Urls.Count == 0) throw new InvalidOperationException("PARTNER_URLS boş.");
+        if (Key is null || Key.Length < MinKeyLength)
+            throw new InvalidOperationException($"PARTNER_API_KEY tanımlı değil veya çok kısa (en az {MinKeyLength} karakter).");
+        if (Key == apiKey || Key == gateway.Key)
+            throw new InvalidOperationException("PARTNER_API_KEY, API_KEY ve GATEWAY_API_KEY'den farklı olmalı.");
+        var taken = apiUrls.Select(u => WebOptions.ParseUrl(u).Port).ToHashSet();
+        if (web.Enabled) taken.UnionWith(web.Ports);
+        if (gateway.Enabled) taken.UnionWith(gateway.Ports);
+        foreach (var url in Urls)
+        {
+            var (scheme, host, port) = WebOptions.ParseUrl(url);
+            if (scheme != "http" || !WebOptions.IsLoopback(host))
+                throw new InvalidOperationException($"PARTNER_URLS yalnızca http://localhost olabilir ({url}); dışarıya tünelle açılır.");
+            if (taken.Contains(port))
+                throw new InvalidOperationException($"PARTNER_URLS portu ({port}) başka bir kapıyla aynı olamaz.");
+        }
+        if (Company is not null && !companies.Exists(Company))
+            throw new InvalidOperationException($"PARTNER_COMPANY bilinmiyor: {Company}");
+    }
+
+    public override string ToString() => !Enabled ? "kapalı" : $"{string.Join(";", Urls)}, şirket: {Company ?? "varsayılan"}";
+}
+
+/// <summary>Yapılandırma denetimi için şirket kodu sorgusu.</summary>
+public sealed record CompanyCatalogView(Func<string, bool> Exists);
+
+/// <summary>Basit sabit pencereli sınır (tek istemci: panel).</summary>
+public sealed class PartnerRateLimit(int perMinute, Func<DateTimeOffset>? clock = null)
+{
+    private readonly object _gate = new();
+    private DateTimeOffset _windowStart = DateTimeOffset.MinValue;
+    private int _count;
+
+    public bool Allow()
+    {
+        lock (_gate)
+        {
+            var now = clock?.Invoke() ?? DateTimeOffset.UtcNow;
+            if (now - _windowStart >= TimeSpan.FromMinutes(1)) { _windowStart = now; _count = 0; }
+            return ++_count <= perMinute;
+        }
+    }
+}
+
+public sealed class UzdStatusRequest
+{
+    public List<string>? ExternalIds { get; set; }
+    public bool Refresh { get; set; }
+}
+
+public sealed class UzdApproveRequest
+{
+    public string? ContentHash { get; set; }
+    public bool ConfirmNotInWolvox { get; set; }
+
+    /// <summary>Dolar takipli caride zorunlu: 1 $ = ? TL (fatura TL; WOLVOX'a alış = satış = bu kur).</summary>
+    public decimal? ExchangeRate { get; set; }
+}
+
+public sealed class UzdRejectRequest
+{
+    public string? Reason { get; set; }
+}
+
+public static class PartnerSetup
+{
+    /// <summary>Panel portunda kimlik: anahtar (sabit zamanlı) ve hız sınırı. Reddedilirse yanıt yazılmıştır.</summary>
+    public static async Task<bool> AuthorizeAsync(HttpContext ctx, PartnerOptions partner, PartnerRateLimit limit)
+    {
+        var given = Encoding.UTF8.GetBytes(ctx.Request.Headers[PartnerOptions.KeyHeader].ToString());
+        if (given.Length == 0 || !CryptographicOperations.FixedTimeEquals(given, Encoding.UTF8.GetBytes(partner.Key ?? "")))
+        {
+            ctx.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("Partner")
+                .LogWarning("Panel kapısı: anahtar hatalı {Path}", ctx.Request.Path);
+            ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            await ctx.Response.WriteAsJsonAsync(new { error_code = "UNAUTHORIZED" });
+            return false;
+        }
+        if (!limit.Allow())
+        {
+            ctx.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+            await ctx.Response.WriteAsJsonAsync(new { error_code = UzdErrors.RateLimited });
+            return false;
+        }
+        return true;
+    }
+
+    private static IResult Json(UzdResult r) => Results.Json(r.Body, statusCode: r.Status);
+
+    private static IResult Bad(string code, string message, int status = 400) =>
+        Results.Json(new { error_code = code, errors = new[] { message } }, statusCode: status);
+
+    private static async Task<string?> ReadBodyAsync(HttpRequest request, CancellationToken ct)
+    {
+        using var ms = new MemoryStream();
+        var buffer = new byte[16 * 1024];
+        int n;
+        while ((n = await request.Body.ReadAsync(buffer, ct)) > 0)
+        {
+            if (ms.Length + n > PartnerOptions.MaxBodyBytes) return null;
+            ms.Write(buffer, 0, n);
+        }
+        return Encoding.UTF8.GetString(ms.ToArray());
+    }
+
+    /// <summary>Panelin çağırdığı uçlar (/partner/v1/uzd).</summary>
+    public static void MapPartner(this WebApplication app, PartnerOptions partner)
+    {
+        if (!partner.Enabled) return;
+        var g = app.MapGroup("/partner/v1/uzd");
+
+        g.MapPost("/invoices", async (HttpRequest http, UzdService svc, CancellationToken ct) =>
+        {
+            if (UzdContract.CheckSentAt(http.Headers[PartnerOptions.SentAtHeader].ToString(), DateTimeOffset.UtcNow) is { } late)
+                return Bad(late.Code, late.Message);
+            if (await ReadBodyAsync(http, ct) is not { } json) return Bad(ErrorCodes.ValidationError, "Gövde 1 MB'den büyük.");
+            var (request, error) = UzdContract.Parse(json);
+            if (request is null) return Bad(ErrorCodes.ValidationError, error!);
+            // İstemci bağlantıyı kesse de alım tamamlanır (yarım kayıt kalmasın)
+            return Json(await svc.SubmitAsync(request, CancellationToken.None));
+        });
+
+        g.MapPost("/invoices/status", async (HttpRequest http, UzdService svc, CancellationToken ct) =>
+        {
+            if (await ReadBodyAsync(http, ct) is not { } json) return Bad(ErrorCodes.ValidationError, "Gövde 1 MB'den büyük.");
+            UzdStatusRequest? body;
+            try { body = JsonSerializer.Deserialize<UzdStatusRequest>(json, InvoiceJson.Options); }
+            catch (JsonException ex) { return Bad(ErrorCodes.ValidationError, $"JSON: {ex.Message.Split('\n')[0]}"); }
+            return body is null ? Bad(ErrorCodes.ValidationError, "Boş gövde.") : Json(await svc.StatusAsync(body.ExternalIds, body.Refresh, ct));
+        });
+    }
+
+    /// <summary>Mila'da onay / ret uçları: web arayüzü ve PHP geçidi aynı servisi çağırır (panel bu uçlara erişemez).</summary>
+    public static void MapUzdStaff(IEndpointRouteBuilder b, Func<HttpContext, string> user, Func<HttpContext, string> auditUser,
+        Func<HttpContext, string?> ip, Func<RouteHandlerBuilder, RouteHandlerBuilder> post)
+    {
+        b.MapGet("/uzd/summary", (UzdService svc) => Json(svc.Summary()));
+        b.MapGet("/uzd/invoices", async (int? limit, UzdService svc, CancellationToken ct) => Json(await svc.ListAsync(limit ?? 200, ct)));
+        b.MapGet("/uzd/invoices/{externalId}", async (string externalId, UzdService svc, CancellationToken ct) =>
+            Json(await svc.DetailAsync(externalId, ct)));
+        post(b.MapPost("/uzd/invoices/{externalId}/approve",
+            async (string externalId, UzdApproveRequest body, HttpContext ctx, UzdService svc, WebUserStore users) =>
+            {
+                // Yazım başladıktan sonra tarayıcı bağlantısı kopsa da tamamlanır
+                var (result, status) = await svc.ApproveAsync(externalId, body.ContentHash, body.ConfirmNotInWolvox, body.ExchangeRate,
+                    CancellationToken.None);
+                users.Audit(auditUser(ctx), "invoice", status?.ToString() ?? $"HTTP_{result.Status}", externalId, ip(ctx));
+                return Json(result);
+            }));
+        post(b.MapPost("/uzd/invoices/{externalId}/reject",
+            async (string externalId, UzdRejectRequest body, HttpContext ctx, UzdService svc, WebUserStore users, CancellationToken ct) =>
+            {
+                var result = await svc.RejectAsync(externalId, body.Reason, user(ctx), ct);
+                users.Audit(auditUser(ctx), "uzd_reject", result.Status == 200 ? "OK" : $"HTTP_{result.Status}", externalId, ip(ctx));
+                return Json(result);
+            }));
+    }
+}

@@ -92,6 +92,10 @@ public sealed class InvoiceApiService(
 
     public SubmissionRecord? Get(string externalId) => store.Get(externalId);
 
+    /// <summary>Kaydın saklanan isteği (yoksa null).</summary>
+    public InvoiceRequest? RequestOf(string externalId) =>
+        store.GetRequestJson(externalId) is { } json ? InvoiceJson.Deserialize(json) : null;
+
     /// <summary>WOLVOX'a yazılmış kayıtlar (önekle; web arayüzü listesi). Yalnızca okuma.</summary>
     public IReadOnlyList<(SubmissionRecord Record, string? RequestJson)> ListWritten(string prefix, DateTimeOffset from, DateTimeOffset to, int limit,
         bool includeHidden = false) =>
@@ -298,7 +302,9 @@ public sealed class InvoiceApiService(
     /// <paramref name="uploadEInvoice"/> false: e-belge WOLVOX'a yazılır ama EDM'ye yüklenmez (kullanıcı WOLVOX'tan gönderir);
     /// kayıt CREATED kalır, UUID ayrılmadığı için e-invoice/retry de yüklemez.
     /// </summary>
-    public async Task<InvoiceResponse> ApproveAsync(string externalId, CancellationToken ct, bool uploadEInvoice = true)
+    /// <param name="onLinesWritten">Yazım başarılı olunca fatura satır kimlikleri (SIRA_NO → FATURAHR.BLKODU); hatası yazımı etkilemez.</param>
+    public async Task<InvoiceResponse> ApproveAsync(string externalId, CancellationToken ct, bool uploadEInvoice = true,
+        Action<IReadOnlyDictionary<int, long>>? onLinesWritten = null)
     {
         await _writeLock.WaitAsync(ct);
         try
@@ -406,6 +412,11 @@ public sealed class InvoiceApiService(
                 $"blkodu={outcome.Execution.InvoiceId} no={outcome.Execution.InvoiceNo} verified={outcome.VerifiedClean}");
             log.LogInformation("WOLVOX faturası oluşturuldu: {ExternalId} → {InvoiceId} {InvoiceNo}",
                 externalId, outcome.Execution.InvoiceId, outcome.Execution.InvoiceNo);
+            if (onLinesWritten is not null)
+            {
+                try { onLinesWritten(LineIds(built.Plan, outcome.Execution.Ids)); }
+                catch (Exception ex) { log.LogWarning("Satır eşlemesi kaydedilemedi: {ExternalId} ({Error})", externalId, ex.GetType().Name); }
+            }
 
             // e-belge: EDM'ye taslak + WOLVOX'a geri yazım (WOLVOX_EBELGE=true ve EDM_SEND_ENABLED=true ise)
             // Alış faturasında e-belge yok (e-fatura tedarikçinin; EDM'ye hiçbir şey yüklenmez)
@@ -432,6 +443,19 @@ public sealed class InvoiceApiService(
             _writeLock.Release();
         }
     }
+
+    /// <summary>Plandaki FATURAHR satırlarının SIRA_NO → yazımda alınan BLKODU eşlemesi.</summary>
+    public static IReadOnlyDictionary<int, long> LineIds(WritePlan plan, IReadOnlyDictionary<string, long> ids)
+    {
+        var map = new Dictionary<int, long>();
+        foreach (var row in plan.RowsOf("FATURAHR"))
+            if (Lit(row, "SIRA_NO") is { } no && row.Columns.GetValueOrDefault("BLKODU") is GeneratorValue g && ids.TryGetValue(g.Alias, out var id))
+                map[Convert.ToInt32(no)] = id;
+        return map;
+    }
+
+    /// <summary>Panel kaydının (Uzaktan Destek) liste bilgisi: cari ve tutar istekte yok, panel kaydından.</summary>
+    public Wolvox.Invoice.Core.Partner.UzdRecord? PartnerRecord(string externalId) => store.UzdGet(externalId);
 
     /// <summary>Kullanıcı EDM'ye yüklemeyi kapattı: e-belge WOLVOX'ta "gönderilecek" durumda kalır.</summary>
     private (InvoiceStatus, object?, List<string>) SkippedEInvoice(string externalId, string requestId)

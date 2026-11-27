@@ -37,7 +37,7 @@ public static class ModuleRegistry
 {
     public const string Fatura = "fatura", GelenFaturalar = "gelen-faturalar", Periyodik = "periyodik", Teklifler = "teklifler", Siparisler = "siparisler",
         Uretim = "uretim", Cari = "cari", Stok = "stok", Fiyat = "fiyat", Sayim = "sayim", Tahsilat = "tahsilat", Banka = "banka", Rapor = "rapor",
-        Ayarlar = "ayarlar", ModulAyarlari = "modul-ayarlari";
+        UzaktanDestek = "uzaktan-destek", Ayarlar = "ayarlar", ModulAyarlari = "modul-ayarlari";
 
     public static readonly IReadOnlyList<ModuleDefinition> All =
     [
@@ -67,6 +67,8 @@ public static class ModuleRegistry
             [ "#banka" ], [ "/bank" ]),
         new(Rapor, "Rapor", "Satış/alış raporu ve muhasebe (Zirve) dökümü.", "chart",
             [ "#rapor" ], [ "/reports" ]),
+        new(UzaktanDestek, "Uzaktan Destek", "Destek panelinden gelen fatura taslaklarını inceleme, onaylama ve reddetme.", "headset",
+            [ "#uzaktan-destek" ], [ "/uzd" ], DependsOn: [ Fatura ]),
         // Çekirdek: pasife alınamaz
         new(Ayarlar, "Ayarlar", "Hesabım, görünüm ve yönetim ayarları.", "sparkles",
             [ "#ayarlar" ], [ "/settings" ], Core: true),

@@ -39,6 +39,34 @@ public sealed class WolvoxWriteContextReader(WolvoxReadOnlyDb db)
         return map;
     }
 
+    /// <summary>Panel durum sorgusu için faturanın güncel hali: numara/e-belge alanları + tarih, ara toplam (KDV hariç) ve genel toplam.</summary>
+    public sealed record InvoiceDetail(InvoiceState State, DateOnly? Date, decimal? NetTl, decimal? GrossTl);
+
+    /// <summary>Verilen faturaların güncel hali (listede olmayan = WOLVOX'ta kalıcı silinmiş). Salt okunur.</summary>
+    public async Task<Dictionary<long, InvoiceDetail>> ReadInvoiceDetailsAsync(IReadOnlyCollection<long> ids, CancellationToken ct = default)
+    {
+        var map = new Dictionary<long, InvoiceDetail>();
+        foreach (var chunk in ids.Distinct().Chunk(200))
+        {
+            var names = chunk.Select((_, i) => "@b" + i).ToArray();
+            await db.QueryAsync(
+                "SELECT BLKODU, FATURA_NO, EFATURA_DURUM, EFATURA_GUID, EFATURA_FATURANO, SILINDI, IPTAL, TARIHI, TOPLAM_ARA_KPB, TOPLAM_GENEL_KPB " +
+                $"FROM FATURA WHERE BLKODU IN ({string.Join(", ", names)})",
+                p => { for (var i = 0; i < chunk.Length; i++) p.Add(names[i], chunk[i]); },
+                async r =>
+                {
+                    while (await r.ReadAsync(ct))
+                        map[Convert.ToInt64(r.GetValue(0))] = new InvoiceDetail(
+                            new InvoiceState(GetString(r, 1), GetInt(r, 2), GetString(r, 3), GetString(r, 4),
+                                (GetInt(r, 5) ?? 0) == 1, (GetInt(r, 6) ?? 0) == 1),
+                            r.IsDBNull(7) ? null : DateOnly.FromDateTime(r.GetDateTime(7)),
+                            GetDecimalFromDouble(r, 8), GetDecimalFromDouble(r, 9));
+                    return 0;
+                }, ct);
+        }
+        return map;
+    }
+
     /// <summary>WOLVOX'ta numarası verilen alış faturası (Gelen Faturalar listesinde "WOLVOX'ta var"): BLKODU, numara, cari VKN/TCKN.</summary>
     public sealed record PurchaseByNumber(long Id, string InvoiceNo, string? TaxNumber, string? TcNumber);
 

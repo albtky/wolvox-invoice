@@ -99,6 +99,7 @@ public sealed partial class SubmissionStore : IDisposable
         InitCompanyProfile();  // şirket profili + logo (SubmissionStore.CompanyProfile.cs; belge çıktısı)
         InitDocuments();   // sipariş / teklif (SubmissionStore.Documents.cs; WOLVOX'a yazmaz)
         InitBank();        // banka ekstresi hareketleri + karşı taraf → cari eşlemeleri (SubmissionStore.Bank.cs; WOLVOX'a yazmaz)
+        InitPartner();     // Uzaktan Destek paneli kayıtları (SubmissionStore.Partner.cs; WOLVOX'a yazmaz)
     }
 
     /// <summary>Tedarikçinin (VKN/TCKN) hatırlanan ürün eşlemeleri: ürün anahtarı → WOLVOX stok kodu.</summary>

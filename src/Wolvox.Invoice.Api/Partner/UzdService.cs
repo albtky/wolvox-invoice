@@ -1,0 +1,513 @@
+using System.Globalization;
+using Wolvox.Invoice.Core.Config;
+using Wolvox.Invoice.Core.Customer;
+using Wolvox.Invoice.Core.Idempotency;
+using Wolvox.Invoice.Core.Invoice;
+using Wolvox.Invoice.Core.Partner;
+
+namespace Wolvox.Invoice.Api.Partner;
+
+/// <summary>Panel faturalarına Mila'nın eklediği ayarlar (şirket başına): hizmet stok kartı ve KDV oranı. Eksikse alım açık hatayla durur.</summary>
+public sealed record UzdSettings(string? StockCode, decimal? VatRate)
+{
+    public const string StockCodeKey = "PARTNER_UZD_STOCK_CODE";
+    public const string VatRateKey = "PARTNER_UZD_VAT_RATE";
+
+    public static UzdSettings FromEnv(IReadOnlyDictionary<string, string> env) => new(
+        env.GetValueOrDefault(StockCodeKey)?.Trim() is { Length: > 0 } c ? c : null,
+        decimal.TryParse(env.GetValueOrDefault(VatRateKey)?.Trim(), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var v) ? v : null);
+}
+
+/// <summary>HTTP durum kodu + JSON gövdesi.</summary>
+public sealed record UzdResult(int Status, object Body);
+
+/// <summary>
+/// Uzaktan Destek paneli iş mantığı: taslak alma, durum okuma, Mila'da onay / ret. Şirket başına TEK örnek (kilit ortak).
+/// WOLVOX'a yazan tek yol mevcut onay akışıdır (<see cref="InvoiceApiService.ApproveAsync"/>); burada başka yazım yoktur.
+/// </summary>
+public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSettings settings, IntegrationOptions options,
+    ILogger<UzdService> log, Func<DateTimeOffset>? clock = null)
+{
+    public const int MaxStatusIds = 200;
+    public const int MaxEdmQueriesPerCall = 25;
+    public static readonly TimeSpan EdmFreshFor = TimeSpan.FromMinutes(15);
+    public static readonly TimeSpan ForcedRefreshInterval = TimeSpan.FromSeconds(30);
+
+    /// <summary>Alım, onay ve ret sırayla işlenir: aynı dönemde yarışan iki gönderim ya da kapanırken onaylanan kayıt olmasın.</summary>
+    private readonly SemaphoreSlim _gate = new(1, 1);
+
+    private DateTimeOffset Now => clock?.Invoke() ?? DateTimeOffset.Now;
+
+    /// <summary>Panel bu şirkete bağlı mı (arayüzde "Uzaktan Destek" sayfası yalnız o zaman görünür).</summary>
+    public bool PanelConnected { get; init; }
+
+    /// <summary>Menü rozeti: onay bekleyen sayısı (WOLVOX / EDM sorulmaz).</summary>
+    public UzdResult Summary() => new(200, new
+    {
+        pending = store.UzdList(500).Count(p => UzdStatus.Derive(p, backend.Record(p.ExternalId), Now).State == UzdStates.PendingApproval),
+    });
+
+    private static UzdResult Error(int status, string code, params string[] errors) =>
+        new(status, new { error_code = code, errors });
+
+    private static UzdResult Error(int status, string code, IReadOnlyList<string> errors) =>
+        new(status, new { error_code = code, errors });
+
+    // ---------------- taslak alma ----------------
+
+    public async Task<UzdResult> SubmitAsync(UzdRequest request, CancellationToken ct)
+    {
+        var identity = UzdContract.IdentityProblems(request);
+        if (identity.Count > 0) return Error(400, ErrorCodes.ValidationError, identity);
+
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var id = request.ExternalId;
+            var hash = UzdContract.BodyHash(request);
+            var existing = store.UzdGet(id);
+            if (existing is not null && !CanReevaluate(existing))
+                return existing.BodyHash == hash
+                    ? Accepted(existing, replayed: true)
+                    : Error(409, ErrorCodes.DuplicateRequest, "Bu kimlik farklı içerikle daha önce alındı.");
+
+            // Dönem koruması (kayıt açılmadan): aynı firma-dönem-sırada serbest olmayan başka kayıt varsa yeni revizyon alınmaz
+            var others = store.UzdSamePeriod(request.Period, request.PanelCustomerId, request.Sequence)
+                .Where(o => o.ExternalId != id && o.ClosedAt is null).ToList();
+            var unchecked_ = await RefreshAsync(others, forceEdm: true, ct);
+            var releasable = new List<string>();
+            foreach (var other in others)
+            {
+                var current = store.UzdGet(other.ExternalId)!;
+                var view = UzdStatus.Derive(current, backend.Record(current.ExternalId), Now);
+                if (view.Releasable) { releasable.Add(current.ExternalId); continue; }
+                return unchecked_.Contains(current.ExternalId)
+                    ? Error(503, ErrorCodes.WolvoxUnavailable, "Önceki gönderimin WOLVOX/EDM durumu şu an sorulamıyor; biraz sonra yeniden deneyin.")
+                    : Error(409, UzdErrors.PeriodAlreadyActive, $"Bu dönem için açık bir gönderim var: {current.ExternalId} ({view.State}).");
+            }
+
+            // İş doğrulamasından ÖNCE kaydet: süren alım durum sorgusunda görünsün
+            store.UzdBeginIntake(request, hash, InvoiceJson.Serialize(request), Now);
+            return await EvaluateAsync(request, releasable, ct);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>Yalnız alım aşamasında kalmış (başarısız ya da yarıda), kapatılmamış, reddedilmemiş, onayı hiç denenmemiş kayıt yeniden değerlendirilir.</summary>
+    private bool CanReevaluate(UzdRecord p) =>
+        p.ClosedAt is null && p.RejectedAt is null && p.ApprovalStartedAt is null && backend.Record(p.ExternalId)?.WolvoxInvoiceId is null
+        && (p.Intake == "failed" || (p.Intake == "processing" && Now - p.IntakeStartedAt > UzdContract.IntakeStaleAfter));
+
+    private async Task<UzdResult> EvaluateAsync(UzdRequest request, List<string> releasable, CancellationToken ct)
+    {
+        var id = request.ExternalId;
+        UzdResult Fail(int status, string code, IReadOnlyList<string> errors)
+        {
+            store.UzdFailIntake(id, code, errors, Now);
+            return Error(status, code, errors);
+        }
+        UzdResult Fail1(int status, string code, string message) => Fail(status, code, new[] { message });
+
+        try
+        {
+            var (code, problems) = UzdContract.BusinessProblems(request);
+            if (code is not null) return Fail(422, code, problems);
+
+            if (settings.StockCode is null || settings.VatRate is not { } vat || !options.AllowedVatRates.Contains(vat))
+                return Fail1(422, UzdErrors.PartnerNotConfigured,
+                    $"Mila'da {UzdSettings.StockCodeKey} / {UzdSettings.VatRateKey} tanımlı değil ya da KDV oranı desteklenmiyor.");
+
+            var (match, failure) = await MatchAsync(request, ct);
+            if (failure is not null) return Fail1(failure.Value.Status, failure.Value.Code, failure.Value.Message);
+
+            var facts = await backend.CustomerFactsAsync(match!.Id, ct);
+            if (CustomerRuleProblem(facts) is { } rule) return Fail1(422, ErrorCodes.DocumentTypeMismatch, rule);
+
+            var stock = await backend.StockAsync(settings.StockCode, ct);
+            if (stock is null || !stock.Active)
+                return Fail1(422, ErrorCodes.StockNotFound, $"Hizmet stok kartı bulunamadı ya da pasif: {settings.StockCode}");
+
+            var invoice = UzdContract.ToInvoice(request, settings.StockCode, stock.Unit is { Length: > 0 } u ? u.Trim() : "ADET", vat,
+                string.IsNullOrWhiteSpace(request.Customer.WolvoxCode) ? null : request.Customer.WolvoxCode!.Trim());
+            var record = backend.Record(id);
+            var revise = record is not null && record.WolvoxInvoiceId is null && record.Status != InvoiceStatus.Failed;
+            var result = await backend.SubmitAsync(invoice, revise, ct);
+            if (result.ErrorCode is { } error)
+            {
+                var status = error is ErrorCodes.WolvoxUnavailable or ErrorCodes.DbUnavailable ? 503
+                    : error is ErrorCodes.DuplicateRequest or ErrorCodes.RevisionNotAllowed or ErrorCodes.DuplicateCustomer ? 409 : 422;
+                return Fail(status, error, result.Errors);
+            }
+            if (result.Status is not (InvoiceStatus.ApprovalRequired or InvoiceStatus.Ready))
+                return Fail1(422, ErrorCodes.ValidationError, $"Kayıt onay bekler duruma gelmedi ({result.Status}).");
+
+            var calc = result.Calculation ?? InvoiceCalculator.Calculate(invoice, InvoiceCalculator.DefaultPrecision, options.EBelge);
+            var warnings = result.Warnings
+                .Concat(facts.CurrencySymbol is null ? Array.Empty<string>()
+                    : new[] { $"Cari {facts.CurrencySymbol} takipli: fatura TL kesilir, onayda kur girilmesi zorunlu." })
+                .Concat(await backend.PreviewWarningsAsync(invoice, ct))
+                .Where(w => !w.StartsWith("Kaynak toplamı", StringComparison.Ordinal))
+                .Distinct().ToList();
+
+            if (releasable.Count > 0) store.UzdClose(releasable, Now);
+            store.UzdAcceptIntake(id, facts.Code, facts.Name, facts.CurrencySymbol, request.NetTotalKurus, UzdContract.Kurus(calc.VatTotal),
+                UzdContract.Kurus(calc.GrandTotal), vat, warnings,
+                request.Lines.Select((l, i) => new UzdLineMap(l.TicketNo, i + 1, null)).ToList(), Now);
+            store.Audit(result.RequestId, id, "uzd_intake", "ACCEPTED");
+            return Accepted(store.UzdGet(id)!, replayed: false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log.LogError("Panel alımı başarısız: {ExternalId} ({Error})", id, ex.GetType().Name);
+            return Fail1(503, ErrorCodes.WolvoxUnavailable, "WOLVOX ya da işlem kaydı şu an erişilemiyor; aynı isteği biraz sonra yeniden gönderin.");
+        }
+    }
+
+    private async Task<(CustomerRecord? Customer, (int Status, string Code, string Message)? Failure)> MatchAsync(UzdRequest request,
+        CancellationToken ct)
+    {
+        var tax = request.Customer.TaxId.Trim();
+        var code = request.Customer.WolvoxCode?.Trim();
+        var info = !string.IsNullOrEmpty(code) ? new CustomerInfo { Code = code }
+            : tax.Length == 10 ? new CustomerInfo { TaxNumber = tax } : new CustomerInfo { TcNumber = tax };
+        var m = await backend.MatchCustomerAsync(info, ct);
+        if (!m.Success)
+        {
+            var error = m.ErrorCode ?? ErrorCodes.CustomerNotFound;
+            return (null, (error == ErrorCodes.DuplicateCustomer ? 409 : 422, error, m.Message ?? "Cari eşleşmedi."));
+        }
+        // Kodla eşleşmede vergi numarası da tutmalı (TCKN bazı şahıs carilerinde VERGI_NO alanında)
+        var c = m.Customer!;
+        if (c.TaxNumber?.Trim() != tax && c.TcNumber?.Trim() != tax)
+            return (null, (422, ErrorCodes.CustomerMismatch, "Bulunan carinin vergi / TC numarası panelden gelenle uyuşmuyor."));
+        return (c, null);
+    }
+
+    /// <summary>
+    /// İlk sürümde desteklenmeyen cariler (açık hata): dolar dışı döviz takipli ve kamu kurumu. Dolar takipli cari desteklenir
+    /// (fatura TL, kur onayda zorunlu; kullanıcı kararı 2026-11-27).
+    /// </summary>
+    private static string? CustomerRuleProblem(UzdCustomerFacts facts) =>
+        facts.CurrencySymbol is { } s && s != "$" ? $"Döviz takipli cari ({s}) ilk sürümde desteklenmiyor; faturayı Kolay Fatura'dan kesin."
+        : facts.PublicInstitution ? "Kamu kurumu carisi ilk sürümde desteklenmiyor; faturayı Kolay Fatura'dan kesin."
+        : null;
+
+    private UzdResult Accepted(UzdRecord p, bool replayed)
+    {
+        var view = UzdStatus.Derive(p, backend.Record(p.ExternalId), Now);
+        return new UzdResult(replayed ? 200 : 202, new
+        {
+            external_id = p.ExternalId,
+            replayed,
+            state = view.State,
+            customer = p.CustomerCode is null ? null : new { wolvox_code = p.CustomerCode, name = p.CustomerName },
+            totals = p.GrossKurus is null ? null : new { net_kurus = p.NetKurus, vat_kurus = p.VatKurus, gross_kurus = p.GrossKurus, vat_rate = p.VatRate },
+            warnings = p.Warnings,
+        });
+    }
+
+    // ---------------- durum ----------------
+
+    public async Task<UzdResult> StatusAsync(IReadOnlyList<string>? externalIds, bool refresh, CancellationToken ct)
+    {
+        if (externalIds is null || externalIds.Count is 0 or > MaxStatusIds
+            || externalIds.Any(i => string.IsNullOrWhiteSpace(i) || i.Length > 64))
+            return Error(400, ErrorCodes.ValidationError, $"external_ids: 1-{MaxStatusIds} kimlik olmalı.");
+        try
+        {
+            var found = externalIds.Distinct(StringComparer.Ordinal).Select(store.UzdGet).OfType<UzdRecord>().ToList();
+            await RefreshAsync(found, refresh, ct, onlyStaleEdm: true);
+            return new UzdResult(200, new { items = externalIds.Select(Item).ToList() });
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException ex)
+        {
+            log.LogError("Panel durum sorgusu: işlem kaydı okunamadı ({Error})", ex.GetType().Name);
+            return Error(503, ErrorCodes.DbUnavailable, "İşlem kaydı okunamadı.");
+        }
+    }
+
+    /// <summary>
+    /// Yazılmış kayıtların WOLVOX ve EDM görünümünü tazeler (salt okunur). WOLVOX her çağrıda; EDM yalnız yaşı dolduysa
+    /// (ya da zorlandıysa, kayıt başına 30 sn'de bir). Dönen: bu çağrıda sorulamayan kayıtlar.
+    /// </summary>
+    private async Task<HashSet<string>> RefreshAsync(IReadOnlyList<UzdRecord> records, bool forceEdm, CancellationToken ct,
+        bool onlyStaleEdm = false)
+    {
+        var failed = new HashSet<string>(StringComparer.Ordinal);
+        var written = records.Select(p => (Record: p, Submission: backend.Record(p.ExternalId)))
+            .Where(x => x.Submission?.WolvoxInvoiceId is not null).ToList();
+        if (written.Count == 0) return failed;
+
+        try
+        {
+            var states = await backend.ReadInvoicesAsync(written.Select(x => x.Submission!.WolvoxInvoiceId!.Value).ToList(), ct);
+            foreach (var (p, s) in written)
+            {
+                var d = states.GetValueOrDefault(s!.WolvoxInvoiceId!.Value);
+                var state = d is null || d.State.Deleted ? UzdWolvox.Deleted : d.State.Cancelled ? UzdWolvox.Cancelled : UzdWolvox.Present;
+                store.UzdSetWolvox(p.ExternalId, state, d?.State.EInvoiceNo, NormalizeGuid(d?.State.EInvoiceGuid), d?.Date,
+                    d?.NetTl is { } n ? UzdContract.Kurus(n) : null, d?.GrossTl is { } g ? UzdContract.Kurus(g) : null, false, Now);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log.LogWarning("Panel durum sorgusu: WOLVOX okunamadı ({Error})", ex.GetType().Name);
+            foreach (var (p, _) in written)
+            {
+                store.UzdSetWolvox(p.ExternalId, null, null, null, null, null, null, true, Now);
+                failed.Add(p.ExternalId);
+            }
+        }
+
+        var due = new List<(string ExternalId, string Uuid, DateTimeOffset? Checked)>();
+        foreach (var (p, s) in written)
+        {
+            var current = store.UzdGet(p.ExternalId)!;
+            var uuid = NormalizeGuid(s!.EdmUuid) ?? current.WolvoxEInvoiceGuid;
+            if (uuid is null) continue;
+            var age = current.EdmCheckedAt is { } at ? Now - at : TimeSpan.MaxValue;
+            var needed = forceEdm ? age >= ForcedRefreshInterval : !onlyStaleEdm || age >= EdmFreshFor;
+            if (needed) due.Add((p.ExternalId, uuid, current.EdmCheckedAt));
+        }
+        if (due.Count > 0)
+        {
+            var batch = due.OrderBy(d => d.Checked ?? DateTimeOffset.MinValue).Take(MaxEdmQueriesPerCall).ToList();
+            var statuses = await backend.EdmStatusesAsync(batch.Select(d => d.Uuid).Distinct().ToList(), ct);
+            foreach (var d in batch)
+            {
+                if (statuses.TryGetValue(d.Uuid, out var list))
+                    store.UzdSetEdm(d.ExternalId, UzdEdm.Classify(list), list.Count == 0 ? null : string.Join("; ", list), false, Now);
+                else
+                {
+                    store.UzdSetEdm(d.ExternalId, null, null, true, Now);
+                    failed.Add(d.ExternalId);
+                }
+            }
+        }
+
+        foreach (var (p, s) in written)
+        {
+            var view = UzdStatus.Derive(store.UzdGet(p.ExternalId)!, s, Now);
+            if (view.OfficialNo is { } no) store.UzdSetFirstOfficialNo(p.ExternalId, no);
+        }
+        return failed;
+    }
+
+    private static string? NormalizeGuid(string? value) =>
+        Guid.TryParse(value?.Trim().Trim('{', '}'), out var g) ? g.ToString().ToUpperInvariant() : null;
+
+    private object Item(string externalId)
+    {
+        var p = store.UzdGet(externalId);
+        if (p is null) return new { external_id = externalId, found = false };
+        var s = backend.Record(externalId);
+        var view = UzdStatus.Derive(p, s, Now);
+        var written = s?.WolvoxInvoiceId is not null;
+        return new
+        {
+            external_id = externalId,
+            found = true,
+            state = view.State,
+            releasable = view.Releasable,
+            rejection = p.RejectedAt is { } at ? new { reason = p.RejectReason, at = at.ToLocalTime() } : null,
+            error = ErrorOf(p, view),
+            invoice = !written ? null : new
+            {
+                official_no = view.OfficialNo, date = p.InvoiceDate, net_kurus = p.InvoiceNetKurus, gross_kurus = p.InvoiceGrossKurus,
+            },
+            wolvox = new { state = view.WolvoxState, checked_at = p.WolvoxCheckedAt?.ToLocalTime(), check_failed = written && p.WolvoxCheckFailed },
+            edm = new
+            {
+                state = view.EdmState, raw_status = view.EdmState == UzdEdm.None ? null : p.EdmRaw,
+                checked_at = p.EdmCheckedAt?.ToLocalTime(), check_failed = written && p.EdmCheckFailed,
+            },
+            alerts = view.Alerts,
+        };
+    }
+
+    private static object? ErrorOf(UzdRecord p, UzdView view) =>
+        view.State != UzdStates.Failed ? null
+        : view.FailureStage == UzdStatus.StageWrite
+            ? new { error_code = ErrorCodes.WolvoxUnavailable, errors = (IReadOnlyList<string>)new[] { p.ApprovalError ?? "WOLVOX yazımı başarısız." } }
+            : new
+            {
+                error_code = p.IntakeErrorCode ?? ErrorCodes.WolvoxUnavailable,
+                errors = p.IntakeErrors.Count > 0 ? p.IntakeErrors : new[] { "Alım yarıda kaldı." },
+            };
+
+    // ---------------- Mila'da onay / ret ----------------
+
+    public async Task<UzdResult> ListAsync(int limit, CancellationToken ct)
+    {
+        var records = store.UzdList(Math.Clamp(limit, 1, 500));
+        await RefreshAsync(records, forceEdm: false, ct, onlyStaleEdm: true);
+        var items = records.Select(r => Summary(store.UzdGet(r.ExternalId)!)).ToList();
+        return new UzdResult(200, new { source = UzdContract.Label, items });
+    }
+
+    public async Task<UzdResult> DetailAsync(string externalId, CancellationToken ct)
+    {
+        var p = store.UzdGet(externalId);
+        if (p is null) return Error(404, ErrorCodes.NotFound, "Kayıt bulunamadı.");
+        await RefreshAsync(new[] { p }, forceEdm: false, ct, onlyStaleEdm: true);
+        p = store.UzdGet(externalId)!;
+        var (body, _) = UzdContract.Parse(p.BodyJson);
+        var lineIds = store.UzdLines(externalId).ToDictionary(l => l.TicketNo, l => l.WolvoxLineId);
+        return new UzdResult(200, new
+        {
+            source = UzdContract.Label,
+            record = Summary(p),
+            content_hash = p.BodyHash,
+            invoice_note = body is null ? null : UzdContract.InvoiceNote(body),
+            lines = body?.Lines.Select(l => new
+            {
+                ticket_no = l.TicketNo, date = l.Date, title = l.Title.Trim(), amount_kurus = l.AmountKurus,
+                wolvox_line_id = lineIds.GetValueOrDefault(l.TicketNo),
+            }).ToList(),
+        });
+    }
+
+    private object Summary(UzdRecord p)
+    {
+        var s = backend.Record(p.ExternalId);
+        var view = UzdStatus.Derive(p, s, Now);
+        var (body, _) = UzdContract.Parse(p.BodyJson);
+        return new
+        {
+            external_id = p.ExternalId,
+            source_label = $"{UzdContract.Label} · {UzdContract.PeriodName(p.Period)}",
+            period = p.Period,
+            statement_no = body?.StatementNo,
+            sequence = p.Sequence,
+            revision = p.Revision,
+            customer_code = p.CustomerCode,
+            customer_name = p.CustomerName,
+            panel_customer_name = body?.Customer.Name,
+            line_count = body?.Lines.Count,
+            net_kurus = p.NetKurus,
+            vat_kurus = p.VatKurus,
+            gross_kurus = p.GrossKurus,
+            vat_rate = p.VatRate,
+            currency = p.CurrencySymbol,
+            rate_required = p.CurrencySymbol is not null,   // true: onayda exchange_rate zorunlu (öneri /rate ucunda)
+            state = view.State,
+            failure_stage = view.FailureStage,
+            can_approve = p.ClosedAt is null && p.Intake == "accepted"
+                          && (view.State == UzdStates.PendingApproval || view.FailureStage == UzdStatus.StageWrite),
+            can_reject = p.ClosedAt is null && p.RejectedAt is null && s?.WolvoxInvoiceId is null && p.Intake == "accepted"
+                         && view.State is UzdStates.PendingApproval or UzdStates.Failed,
+            closed = p.ClosedAt is not null,
+            edm_state = view.EdmState,
+            // EDM adımı yarıda kalmış fatura: mevcut "EDM'ye yeniden dene" (aynı ETTN; çift belge yok)
+            can_retry_edm = s?.WolvoxInvoiceId is not null && s.Status == InvoiceStatus.EInvoicePending && s.EdmInvoiceNo is null,
+            warnings = p.Warnings,
+            error = ErrorOf(p, view),
+            approval_error = p.ApprovalError,
+            rejection = p.RejectedAt is { } at ? new { reason = p.RejectReason, by = p.RejectedBy, at } : null,
+            wolvox_no = s?.WolvoxInvoiceNo,
+            official_no = view.OfficialNo,
+            alerts = view.Alerts,
+            created_at = p.CreatedAt,
+        };
+    }
+
+    /// <summary>
+    /// Mila'da onay: kullanıcı gördüğü içeriğin özetini gönderir; mevcut onay akışı çalışır. Yazımı başarısız kayıt yalnız
+    /// <paramref name="confirmNotInWolvox"/> ile (WOLVOX'ta fatura oluşmadığı elle kontrol edildi) yeniden denenir.
+    /// </summary>
+    public async Task<(UzdResult Result, InvoiceStatus? Status)> ApproveAsync(string externalId, string? contentHash, bool confirmNotInWolvox,
+        decimal? exchangeRate, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var p = store.UzdGet(externalId);
+            if (p is null) return (Error(404, ErrorCodes.NotFound, "Kayıt bulunamadı."), null);
+            var view = UzdStatus.Derive(p, backend.Record(externalId), Now);
+            var retry = view.FailureStage == UzdStatus.StageWrite;
+            if (p.ClosedAt is not null || p.Intake != "accepted" || !(view.State == UzdStates.PendingApproval || retry))
+                return (Error(409, ErrorCodes.RevisionNotAllowed, $"Bu kayıt onaylanamaz (durum: {view.State})."), null);
+            if (!string.Equals(contentHash, p.BodyHash, StringComparison.Ordinal))
+                return (Error(409, "CONTENT_CHANGED", "Gönderim siz bakarken değişti; ayrıntıyı yeniden açın."), null);
+            if (retry && !confirmNotInWolvox)
+                return (Error(409, "CONFIRM_REQUIRED",
+                    "Önceki yazım başarısız. Yeniden denemeden önce WOLVOX'ta bu faturanın oluşmadığını kontrol edip onaylayın."), null);
+
+            // Alımdan bu yana cari kartı değişmiş olabilir
+            var (body, _) = UzdContract.Parse(p.BodyJson);
+            if (body is null) return (Error(409, ErrorCodes.RevisionNotAllowed, "Saklanan gönderim okunamadı."), null);
+            var (match, failure) = await MatchAsync(body, ct);
+            if (failure is { } f) return (Error(422, f.Code, f.Message), null);
+            var facts = await backend.CustomerFactsAsync(match!.Id, ct);
+            if (CustomerRuleProblem(facts) is { } rule)
+                return (Error(422, ErrorCodes.DocumentTypeMismatch, rule), null);
+
+            // Dolar takipli cari: kur zorunlu (WOLVOX'un eski kuru sessizce yazılmasın); takipsiz caride kur kullanılmaz
+            var rate = facts.CurrencySymbol is null ? null : exchangeRate;
+            if (facts.CurrencySymbol is not null && rate is null)
+                return (Error(422, "RATE_REQUIRED", $"Cari {facts.CurrencySymbol} takipli: onay için kur girin (1 {facts.CurrencySymbol} = ? TL)."), null);
+            if (rate is { } r0 && (r0 <= 0 || r0 >= 10000 || decimal.Round(r0, 4) != r0))
+                return (Error(422, ErrorCodes.ValidationError, "exchange_rate: 0'dan büyük, en fazla 4 ondalık olmalı."), null);
+
+            if (retry || rate is not null)
+            {
+                var again = await backend.PrepareApprovalAsync(externalId, rate, ct);
+                if (again is null || again.ErrorCode is not null)
+                    return (Error(422, again?.ErrorCode ?? ErrorCodes.NotFound, again?.Errors.ToArray() ?? new[] { "Kayıt yeniden işlenemedi." }), null);
+            }
+
+            store.UzdMarkApprovalStarted(externalId, Now);
+            var r = await backend.ApproveAsync(externalId, lines => store.UzdSetLineIds(externalId, lines), ct);
+            store.UzdSetApprovalError(externalId, r.Errors.Count > 0 ? string.Join(" ", r.Errors) : null, Now);
+            var after = UzdStatus.Derive(store.UzdGet(externalId)!, backend.Record(externalId), Now);
+            return (new UzdResult(200, new
+            {
+                ok = r.ErrorCode is null && !r.DryRun,
+                external_id = externalId,
+                state = after.State,
+                dry_run = r.DryRun,
+                error_code = r.ErrorCode,
+                errors = r.Errors,
+                warnings = r.Warnings,
+                wolvox = r.Wolvox,
+                e_invoice = r.EInvoice,
+            }), backend.Record(externalId)?.Status);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log.LogError("Panel onayı başarısız: {ExternalId} ({Error})", externalId, ex.GetType().Name);
+            // İleti yazma korumasının gerekçesini de taşır (ör. "yazma izni kapalı"); sürücü iletileri bağlantı bilgisi içermez
+            return (Error(503, ErrorCodes.WolvoxUnavailable, $"Onay tamamlanamadı: {ex.Message.Split('\n')[0].Trim()} Kaydın durumunu kontrol edin."), null);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<UzdResult> RejectAsync(string externalId, string? reason, string user, CancellationToken ct)
+    {
+        var text = reason?.Trim() ?? "";
+        if (text.Length is < 3 or > 500 || text.Any(c => char.IsControl(c) && c is not ('\n' or '\r')))
+            return Error(400, ErrorCodes.ValidationError, "Ret gerekçesi 3-500 karakter olmalı.");
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var p = store.UzdGet(externalId);
+            if (p is null) return Error(404, ErrorCodes.NotFound, "Kayıt bulunamadı.");
+            var view = UzdStatus.Derive(p, backend.Record(externalId), Now);
+            if (p.Intake != "accepted" || view.State is not (UzdStates.PendingApproval or UzdStates.Failed)
+                || !store.UzdReject(externalId, user, text, Now))
+                return Error(409, ErrorCodes.RevisionNotAllowed, $"Bu kayıt reddedilemez (durum: {view.State}).");
+            store.Audit(Guid.NewGuid().ToString("N"), externalId, "uzd_reject", "REJECTED");
+            return new UzdResult(200, new { ok = true, external_id = externalId, state = UzdStates.Rejected });
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+}

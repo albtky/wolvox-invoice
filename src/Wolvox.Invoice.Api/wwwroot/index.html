@@ -19,6 +19,7 @@
   <!-- Simge seti (satır içi stil yok; CSP uyumlu) -->
   <svg class="sprite" aria-hidden="true" focusable="false">
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-headset" viewBox="0 0 24 24"><path d="M4 14v-3a8 8 0 0 1 16 0v3"/><path d="M4 14h3v5H5a1 1 0 0 1-1-1zM20 14h-3v5h2a1 1 0 0 0 1-1z"/><path d="M19 19c0 1.5-2.500 2.500-6 2.500"/></symbol>
     <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.5-3 8.4-7 10-4-1.6-7-5.5-7-10V6z"/><path d="m9 12 2 2 4-4"/></symbol>
     <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></symbol>
     <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5M21 12H9"/></symbol>
@@ -82,6 +83,7 @@
         <a id="nav-orders" class="nav-btn" data-module="siparisler" href="#siparisler" title="Siparişler: cari ve stok kartlarıyla sipariş gir, faturaya aktar"><svg class="i"><use href="#i-cart"/></svg><span>Siparişler</span></a>
         <a id="nav-production" class="nav-btn" data-module="uretim" href="#uretim" title="Üretim emirleri: operasyon, barkodlu saha girişi, sağlam / fire, PDF, Excel içe aktarma"><svg class="i"><use href="#i-factory"/></svg><span>Üretim</span></a>
         <a id="nav-invoices" class="nav-btn" data-module="fatura" href="#faturalar" title="Kesilen faturalar"><svg class="i"><use href="#i-list"/></svg><span>Faturalar</span></a>
+        <a id="nav-uzd" class="nav-btn" data-module="uzaktan-destek" href="#uzaktan-destek" title="Uzaktan Destek: panelden gelen fatura taslaklarını incele ve onayla" hidden><svg class="i"><use href="#i-headset"/></svg><span>Uzaktan Destek</span><b id="nav-uzd-count" class="nav-count" hidden></b></a>
         <a id="nav-incoming" class="nav-btn" data-module="gelen-faturalar" href="#gelen-faturalar" title="EDM'ye gelen e-faturalar"><svg class="i"><use href="#i-arrow-down"/></svg><span>Gelen Faturalar</span></a>
         <a id="nav-portal" class="nav-btn" href="https://portal2.edmbilisim.com.tr/EFaturaUI/Login.aspx" target="_blank" rel="noopener noreferrer" title="EDM e-Fatura Portalı (Yeni sekmede aç)"><svg class="i"><use href="#i-globe"/></svg><span>Portal</span></a>
         <a id="nav-recurring" class="nav-btn" data-module="periyodik" href="#periyodik" title="Periyodik faturalar: aylık bakım, yıllık hosting, VDS kirası ve hatırlatmalar"><svg class="i"><use href="#i-calendar"/></svg><span>Periyodik</span><b id="nav-recurring-count" class="nav-count" hidden></b></a>
@@ -356,6 +358,8 @@
         <!-- WOLVOX'tan EDM'ye gönderilen faturaları da listeye ekler (salt okunur; seçim tarayıcıda hatırlanır) -->
         <button id="f-wolvox" class="btn btn-soft toggle-btn" type="button" aria-pressed="false"
           title="WOLVOX'ta kesilen faturaları da listeye ekle: EDM'ye gönderilenler ve henüz gönderilmemişler (EDM'ye taslak gönderilebilir)"><svg class="i"><use href="#i-refresh"/></svg><span>WOLVOX'taki faturalar</span></button>
+        <button id="f-uzd" class="btn btn-soft toggle-btn" type="button" aria-pressed="false" data-module="uzaktan-destek" hidden
+          title="Yalnız Uzaktan Destek panelinden gelen faturaları göster"><svg class="i"><use href="#i-headset"/></svg><span>Yalnız Uzaktan Destek</span></button>
         <div class="seg seg-sm presets" id="f-presets" role="group" aria-label="Hazır aralıklar">
           <button type="button" data-range="today">Bugün</button><button type="button" data-range="week">Bu hafta</button><button type="button" data-range="month">Bu ay</button><button type="button" data-range="last-month">Geçen ay</button><button type="button" data-range="30">Son 30 gün</button>
         </div>
@@ -368,6 +372,31 @@
       <div id="inv-warnings"></div>
       <div id="inv-list"></div>
     </section>
+   </div>
+
+   <!-- Uzaktan Destek: panelden gelen taslaklar. Onaylanmadan WOLVOX'a ve EDM'ye hiçbir şey gitmez -->
+   <div id="uzd-view" hidden>
+    <div class="page-head">
+      <div>
+        <h1>Uzaktan Destek</h1>
+        <p>Destek panelinden gelen fatura taslakları. Siz onaylamadan WOLVOX'a ve EDM'ye hiçbir şey gitmez.</p>
+      </div>
+      <button id="uz-refresh" class="btn btn-ghost btn-lg" type="button"><svg class="i"><use href="#i-refresh"/></svg><span>Yenile</span></button>
+    </div>
+
+    <section class="card filter-card">
+      <div class="seg seg-sm" id="uz-filter" role="group" aria-label="Taslakları süz">
+        <button type="button" data-v="pending" class="active">Onay bekleyen</button><button type="button" data-v="attention">Dikkat gerektiren</button><button type="button" data-v="all">Tümü</button>
+      </div>
+    </section>
+
+    <section class="card list-card">
+      <div class="list-head" id="uz-summary"></div>
+      <div id="uz-warnings"></div>
+      <div id="uz-list"></div>
+    </section>
+
+    <section class="card uz-detail" id="uz-detail" hidden></section>
    </div>
 
    <!-- Ayarlar (PHP sürümü): hesabım; yönetici için e-posta ile giriş kodunun posta sunucusu ve kullanıcılar -->

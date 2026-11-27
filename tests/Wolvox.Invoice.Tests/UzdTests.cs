@@ -1,0 +1,495 @@
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging.Abstractions;
+using Wolvox.Invoice.Adapters.Wolvox.Write;
+using Wolvox.Invoice.Api;
+using Wolvox.Invoice.Api.Partner;
+using Wolvox.Invoice.Api.Web;
+using Wolvox.Invoice.Core.Config;
+using Wolvox.Invoice.Core.Customer;
+using Wolvox.Invoice.Core.Idempotency;
+using Wolvox.Invoice.Core.Invoice;
+using Wolvox.Invoice.Core.Partner;
+using Wolvox.Invoice.Core.Processing;
+using Wolvox.Invoice.Core.Stock;
+
+namespace Wolvox.Invoice.Tests;
+
+/// <summary>Uzaktan Destek paneli sözleşmesi: kurallar, durum türetme, alım / onay / ret (sahte WOLVOX ve EDM).</summary>
+public class UzdTests
+{
+    private const string StockCode = "ST06042";
+
+    private static UzdRequest Body(int revision = 1, long amount = 250_000, string period = "2026-11", long firm = 7) => new()
+    {
+        ExternalId = UzdContract.ExternalId(period, firm, 1, revision),
+        Period = period, PanelCustomerId = firm, Sequence = 1, Revision = revision, StatementNo = "UD-2026-11-0007",
+        Customer = new UzdCustomer { TaxId = TestData.ValidVkn, Name = "Örnek A.Ş." },
+        Lines = { new UzdLine { TicketNo = 123, Date = new DateOnly(2026, 11, 12), Title = "Uzaktan Destek · T-123 · 12.11.2026 · MUHASEBE-PC · 45 dk", AmountKurus = amount } },
+        NetTotalKurus = amount,
+    };
+
+    private sealed class Clock
+    {
+        public DateTimeOffset Now = new(2026, 11, 27, 12, 0, 0, TimeSpan.FromHours(3));
+    }
+
+    /// <summary>Gerçek işlemci + depo; WOLVOX yazımı ve EDM sahte.</summary>
+    private sealed class FakeBackend(SubmissionStore store) : IUzdBackend
+    {
+        public readonly FakeCustomerLookup Customers = new()
+        {
+            Records = { new CustomerRecord(500, "PBE0500", "ORNEK AS", TestData.ValidVkn, null, 2) },
+        };
+        public readonly FakeStockLookup Stocks = new();
+        public UzdCustomerFacts Facts = new("PBE0500", "ORNEK AS", null, false);
+        public bool WolvoxDown;
+        public bool EdmDown;
+        public bool WriteFails;
+        public int Writes;
+        public decimal? WrittenRate;
+        public Dictionary<long, WolvoxWriteContextReader.InvoiceDetail> Invoices = new();
+        public Dictionary<string, IReadOnlyList<string?>> Edm = new(StringComparer.OrdinalIgnoreCase);
+
+        public Task<CustomerMatchResult> MatchCustomerAsync(CustomerInfo info, CancellationToken ct)
+        {
+            if (WolvoxDown) throw new InvalidOperationException("wolvox kapalı");
+            return new CustomerMatcher(Customers).MatchAsync(info, ct);
+        }
+
+        public Task<UzdCustomerFacts> CustomerFactsAsync(long customerId, CancellationToken ct) => Task.FromResult(Facts);
+        public Task<StockRecord?> StockAsync(string code, CancellationToken ct) => Task.FromResult(Stocks.Records.GetValueOrDefault(code));
+        public SubmissionRecord? Record(string externalId) => store.Get(externalId);
+
+        public Task<ProcessingResult> SubmitAsync(InvoiceRequest request, bool revise, CancellationToken ct) =>
+            new InvoiceProcessor(new IntegrationOptions(), store, Customers, Stocks)
+                .ProcessAsync(request, revise ? ProcessMode.Revise : ProcessMode.New, ct);
+
+        public Task<IReadOnlyList<string>> PreviewWarningsAsync(InvoiceRequest request, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
+
+        public async Task<ProcessingResult?> PrepareApprovalAsync(string externalId, decimal? exchangeRate, CancellationToken ct)
+        {
+            var request = InvoiceJson.Deserialize(store.GetRequestJson(externalId)!);
+            request.Invoice.ExchangeRate = exchangeRate;
+            return await SubmitAsync(request, store.Get(externalId)!.Status != InvoiceStatus.Failed, ct);
+        }
+
+        public Task<InvoiceResponse> ApproveAsync(string externalId, Action<IReadOnlyDictionary<int, long>> onLines, CancellationToken ct)
+        {
+            WrittenRate = InvoiceJson.Deserialize(store.GetRequestJson(externalId)!).Invoice.ExchangeRate;
+            if (WriteFails)
+            {
+                store.UpdateStatus(externalId, InvoiceStatus.Failed, ErrorCodes.WolvoxUnavailable);
+                return Task.FromResult(new InvoiceResponse
+                {
+                    ExternalId = externalId, Status = InvoiceStatus.Failed, ErrorCode = ErrorCodes.WolvoxUnavailable, Errors = { "Yazım başarısız" },
+                });
+            }
+            Writes++;
+            var id = 9000 + Writes;
+            store.MarkCreated(externalId, id, "A000001");
+            onLines(new Dictionary<int, long> { [1] = 555 });
+            Invoices[id] = Detail("A000001", null, null);
+            return Task.FromResult(new InvoiceResponse { ExternalId = externalId, Status = InvoiceStatus.Created });
+        }
+
+        public Task<IReadOnlyDictionary<long, WolvoxWriteContextReader.InvoiceDetail>> ReadInvoicesAsync(IReadOnlyCollection<long> ids, CancellationToken ct)
+        {
+            if (WolvoxDown) throw new InvalidOperationException("wolvox kapalı");
+            return Task.FromResult<IReadOnlyDictionary<long, WolvoxWriteContextReader.InvoiceDetail>>(
+                Invoices.Where(i => ids.Contains(i.Key)).ToDictionary(i => i.Key, i => i.Value));
+        }
+
+        public Task<IReadOnlyDictionary<string, IReadOnlyList<string?>>> EdmStatusesAsync(IReadOnlyCollection<string> uuids, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyDictionary<string, IReadOnlyList<string?>>>(
+                EdmDown ? new Dictionary<string, IReadOnlyList<string?>>() : Edm.Where(e => uuids.Contains(e.Key)).ToDictionary(e => e.Key, e => e.Value));
+
+        public static WolvoxWriteContextReader.InvoiceDetail Detail(string no, string? eNo, string? guid, bool deleted = false, decimal net = 2500m) =>
+            new(new WolvoxWriteContextReader.InvoiceState(no, 1, guid, eNo, deleted), new DateOnly(2026, 12, 2), net, net * 1.2m);
+    }
+
+    private sealed class Rig : IDisposable
+    {
+        public readonly SubmissionStore Store = SubmissionStore.OpenInMemory();
+        public readonly FakeBackend Backend;
+        public readonly Clock Clock = new();
+        public readonly UzdService Service;
+
+        public Rig(UzdSettings? settings = null)
+        {
+            Backend = new FakeBackend(Store);
+            Service = new UzdService(Store, Backend, settings ?? new UzdSettings(StockCode, 20m), new IntegrationOptions(),
+                NullLogger<UzdService>.Instance, () => Clock.Now);
+        }
+
+        public UzdView View(string id) => UzdStatus.Derive(Store.UzdGet(id)!, Store.Get(id), Clock.Now);
+        public void Dispose() => Store.Dispose();
+    }
+
+    // ---------- saf kurallar ----------
+
+    [Fact]
+    public void Kimlik_BicimiVeUyusmazlik()
+    {
+        Assert.Equal("API-UZD-2026-11-0007-S1-R2", UzdContract.ExternalId("2026-11", 7, 1, 2));
+        Assert.Empty(UzdContract.IdentityProblems(Body()));
+        var wrong = Body();
+        wrong.Revision = 2;
+        Assert.Single(UzdContract.IdentityProblems(wrong));
+        Assert.True(UzdContract.IsReserved("api-uzd-x"));
+        Assert.False(UzdContract.IsReserved("API-EDM-0001"));
+    }
+
+    [Theory]
+    [InlineData("2026-11-27T12:00:00+03:00", null)]
+    [InlineData("2026-11-27T09:01:59Z", null)]
+    [InlineData("2026-11-27T11:57:59+03:00", "REQUEST_EXPIRED")]
+    [InlineData("2026-11-27T12:02:01+03:00", "REQUEST_EXPIRED")]
+    [InlineData("2026-11-27T12:00:00", "VALIDATION_ERROR")]
+    [InlineData("", "VALIDATION_ERROR")]
+    public void IstekTazeligi(string header, string? expected) =>
+        Assert.Equal(expected, UzdContract.CheckSentAt(header, new Clock().Now)?.Code);
+
+    [Fact]
+    public void Govde_BilinmeyenAlanReddedilir_OzetBosluktanBagimsiz()
+    {
+        Assert.NotNull(UzdContract.Parse("{\"external_id\":\"x\",\"closed\":true}").Error);
+        var json = InvoiceJson.Serialize(Body());
+        var (a, _) = UzdContract.Parse(json);
+        var (b, _) = UzdContract.Parse(json.Replace("\n", "").Replace("\r", ""));
+        Assert.Equal(UzdContract.BodyHash(a!), UzdContract.BodyHash(b!));
+        Assert.NotEqual(UzdContract.BodyHash(a!), UzdContract.BodyHash(Body(amount: 1)));
+    }
+
+    [Fact]
+    public void IsKurallari()
+    {
+        Assert.Null(UzdContract.BusinessProblems(Body()).Code);
+        var total = Body();
+        total.NetTotalKurus++;
+        Assert.Equal(ErrorCodes.TotalMismatch, UzdContract.BusinessProblems(total).Code);
+        var title = Body();
+        title.Lines[0].Title = "Danışmanlık";
+        Assert.Equal(ErrorCodes.ValidationError, UzdContract.BusinessProblems(title).Code);
+        var emoji = Body();
+        emoji.Lines[0].Title = "Uzaktan Destek 🙂";
+        Assert.Equal(ErrorCodes.ValidationError, UzdContract.BusinessProblems(emoji).Code);
+        Assert.True(UzdContract.IsWin1254("Uzaktan Destek · şğüİıöç"));
+    }
+
+    [Fact]
+    public void FaturaIstegi_PanelTurVeTahsilatBelirleyemez()
+    {
+        var r = UzdContract.ToInvoice(Body(), StockCode, "ADET", 20m, null);
+        Assert.Equal("SALE", r.Invoice.Type);
+        Assert.False(r.Invoice.Closed);
+        Assert.Null(r.Invoice.InvoiceDate);
+        Assert.Equal("Uzaktan Destek · Kasım 2026 · UD-2026-11-0007", r.Invoice.Description);
+        Assert.Equal(2500m, r.Items[0].UnitPrice);
+        Assert.Equal(1m, r.Items[0].Quantity);
+        Assert.Equal(TestData.ValidVkn, r.Customer.TaxNumber);
+    }
+
+    [Theory]
+    [InlineData(new[] { "LOAD - SUCCEED" }, "draft")]
+    [InlineData(new[] { "CANCELLED - SUCCEED" }, "cancelled")]
+    [InlineData(new string[0], "not_found")]
+    [InlineData(new[] { "SEND - SUCCEED" }, "sent")]
+    [InlineData(new[] { "ACCEPTED - SUCCEED" }, "sent")]
+    [InlineData(new[] { "REJECTED - SUCCEED" }, "rejected")]
+    [InlineData(new[] { "LOAD - SUCCEED", "SEND - SUCCEED" }, "unknown")]
+    [InlineData(new[] { "CANCEL - FAILED" }, "unknown")]
+    public void EdmDurumu_YalnizDogrulananlarTaninir(string[] statuses, string expected) =>
+        Assert.Equal(expected, UzdEdm.Classify(statuses));
+
+    // ---------- alım ----------
+
+    [Fact]
+    public async Task Alim_OnayBekler_TekrarAyniKayit_FarkliIcerik409()
+    {
+        using var rig = new Rig();
+        var body = Body();
+        Assert.Equal(202, (await rig.Service.SubmitAsync(body, default)).Status);
+        Assert.Equal(UzdStates.PendingApproval, rig.View(body.ExternalId).State);
+        Assert.False(rig.View(body.ExternalId).Releasable);
+        Assert.Equal(250_000, rig.Store.UzdGet(body.ExternalId)!.NetKurus);
+        Assert.Equal(300_000, rig.Store.UzdGet(body.ExternalId)!.GrossKurus);
+        Assert.Equal(200, (await rig.Service.SubmitAsync(Body(), default)).Status);
+        Assert.Equal(409, (await rig.Service.SubmitAsync(Body(amount: 100), default)).Status);
+        Assert.Equal(0, rig.Backend.Writes);
+    }
+
+    [Fact]
+    public async Task Alim_HataliKayitSerbest_DuzeltilipAyniKimlikleAlinir()
+    {
+        using var rig = new Rig();
+        rig.Backend.Customers.Records.RemoveAll(c => c.TaxNumber == TestData.ValidVkn);
+        var body = Body();
+        Assert.Equal(422, (await rig.Service.SubmitAsync(body, default)).Status);
+        var view = rig.View(body.ExternalId);
+        Assert.Equal((UzdStates.Failed, true), (view.State, view.Releasable));
+        rig.Backend.Customers.Records.Add(new CustomerRecord(500, "PBE0500", "ORNEK AS", TestData.ValidVkn, null, 2));
+        Assert.Equal(202, (await rig.Service.SubmitAsync(Body(), default)).Status);
+    }
+
+    [Theory]
+    [InlineData("€", false)]
+    [InlineData(null, true)]
+    public async Task Alim_DolarDisiDovizVeKamuCarisi_AcikHata(string? symbol, bool publicInstitution)
+    {
+        using var rig = new Rig();
+        rig.Backend.Facts = new UzdCustomerFacts("PBE0500", "ORNEK AS", symbol, publicInstitution);
+        Assert.Equal(422, (await rig.Service.SubmitAsync(Body(), default)).Status);
+        Assert.Null(rig.Store.Get(Body().ExternalId));
+    }
+
+    [Fact]
+    public async Task Alim_AyarEksikse_YapilandirmaHatasi()
+    {
+        using var rig = new Rig(new UzdSettings(null, 20m));
+        Assert.Equal(422, (await rig.Service.SubmitAsync(Body(), default)).Status);
+        Assert.Equal(UzdErrors.PartnerNotConfigured, rig.Store.UzdGet(Body().ExternalId)!.IntakeErrorCode);
+    }
+
+    [Fact]
+    public async Task Alim_WolvoxKapali503_SonraAyniGovdeKabulEdilir()
+    {
+        using var rig = new Rig();
+        rig.Backend.WolvoxDown = true;
+        Assert.Equal(503, (await rig.Service.SubmitAsync(Body(), default)).Status);
+        rig.Backend.WolvoxDown = false;
+        Assert.Equal(202, (await rig.Service.SubmitAsync(Body(), default)).Status);
+    }
+
+    [Fact]
+    public async Task DonemKorumasi_AcikKayitVarkenYeniRevizyonYok_RettenSonraVar()
+    {
+        using var rig = new Rig();
+        await rig.Service.SubmitAsync(Body(1), default);
+        Assert.Equal(409, (await rig.Service.SubmitAsync(Body(2), default)).Status);
+        Assert.Null(rig.Store.UzdGet(Body(2).ExternalId));
+
+        Assert.Equal(200, (await rig.Service.RejectAsync(Body(1).ExternalId, "Tutar yanlış", "muhasebe", default)).Status);
+        Assert.Equal((UzdStates.Rejected, true), (rig.View(Body(1).ExternalId).State, rig.View(Body(1).ExternalId).Releasable));
+        Assert.Equal(202, (await rig.Service.SubmitAsync(Body(2), default)).Status);
+        Assert.NotNull(rig.Store.UzdGet(Body(1).ExternalId)!.ClosedAt);
+        // Reddedilen ve kapanan eski gönderim tekrar gelirse yalnız mevcut hali döner
+        Assert.Equal(200, (await rig.Service.SubmitAsync(Body(1), default)).Status);
+        Assert.Equal(UzdStates.Rejected, rig.View(Body(1).ExternalId).State);
+    }
+
+    // ---------- onay ve durum ----------
+
+    [Fact]
+    public async Task DolarCarisi_KursuzOnaylanmaz_KurlaYazilir()
+    {
+        using var rig = new Rig();
+        rig.Backend.Facts = new UzdCustomerFacts("PBE0500", "ORNEK AS", "$", false);
+        var id = Body().ExternalId;
+        Assert.Equal(202, (await rig.Service.SubmitAsync(Body(), default)).Status);
+        var record = rig.Store.UzdGet(id)!;
+        Assert.Equal("$", record.CurrencySymbol);
+        Assert.Equal(422, (await rig.Service.ApproveAsync(id, record.BodyHash, false, null, default)).Result.Status);
+        Assert.Equal(422, (await rig.Service.ApproveAsync(id, record.BodyHash, false, 49.123456m, default)).Result.Status);
+        Assert.Equal(0, rig.Backend.Writes);
+        await rig.Service.ApproveAsync(id, record.BodyHash, false, 49.05m, default);
+        Assert.Equal(1, rig.Backend.Writes);
+        Assert.Equal(49.05m, rig.Backend.WrittenRate);
+    }
+
+    [Fact]
+    public async Task TlCarisinde_KurYokSayilir()
+    {
+        using var rig = new Rig();
+        var id = Body().ExternalId;
+        await rig.Service.SubmitAsync(Body(), default);
+        await rig.Service.ApproveAsync(id, rig.Store.UzdGet(id)!.BodyHash, false, 49.05m, default);
+        Assert.Equal(1, rig.Backend.Writes);
+        Assert.Null(rig.Backend.WrittenRate);
+    }
+
+    private static async Task<(Rig Rig, string Id)> Approved()
+    {
+        var rig = new Rig();
+        var id = Body().ExternalId;
+        await rig.Service.SubmitAsync(Body(), default);
+        await rig.Service.ApproveAsync(id, rig.Store.UzdGet(id)!.BodyHash, false, null, default);
+        return (rig, id);
+    }
+
+    [Fact]
+    public async Task Onay_IcerikOzetiUyusmazsaYazilmaz()
+    {
+        using var rig = new Rig();
+        await rig.Service.SubmitAsync(Body(), default);
+        var (result, _) = await rig.Service.ApproveAsync(Body().ExternalId, "eski-ozet", false, null, default);
+        Assert.Equal(409, result.Status);
+        Assert.Equal(0, rig.Backend.Writes);
+    }
+
+    [Fact]
+    public async Task Onay_BirKezYazar_SatirEslemesiSaklanir_NumarasizKayitFaturalandiSayilmaz()
+    {
+        var (rig, id) = await Approved();
+        using var _ = rig;
+        Assert.Equal(1, rig.Backend.Writes);
+        Assert.Equal(555, rig.Store.UzdLines(id).Single().WolvoxLineId);
+        Assert.Equal(UzdStates.WrittenNoNumber, rig.View(id).State);
+        var (again, _) = await rig.Service.ApproveAsync(id, rig.Store.UzdGet(id)!.BodyHash, false, null, default);
+        Assert.Equal(409, again.Status);
+        Assert.Equal(1, rig.Backend.Writes);
+        Assert.Equal(409, (await rig.Service.RejectAsync(id, "geç kaldı", "muhasebe", default)).Status);
+    }
+
+    [Fact]
+    public async Task YazimHatasi_SerbestDegil_OnaylaYenidenDenenirYaDaReddedilir()
+    {
+        using var rig = new Rig();
+        var id = Body().ExternalId;
+        await rig.Service.SubmitAsync(Body(), default);
+        var hash = rig.Store.UzdGet(id)!.BodyHash;
+        rig.Backend.WriteFails = true;
+        await rig.Service.ApproveAsync(id, hash, false, null, default);
+        Assert.Equal((UzdStates.Failed, false), (rig.View(id).State, rig.View(id).Releasable));
+        Assert.Equal(409, (await rig.Service.SubmitAsync(Body(2), default)).Status);
+        Assert.Equal(200, (await rig.Service.SubmitAsync(Body(), default)).Status);   // aynı gövde: yeniden değerlendirilmez
+
+        rig.Backend.WriteFails = false;
+        var (needsConfirm, _) = await rig.Service.ApproveAsync(id, hash, false, null, default);
+        Assert.Equal(409, needsConfirm.Status);
+        await rig.Service.ApproveAsync(id, hash, true, null, default);
+        Assert.Equal(1, rig.Backend.Writes);
+    }
+
+    [Fact]
+    public async Task Durum_ResmiNumara_Faturalandi_SonraSilinmeVeSerbestKalma()
+    {
+        var (rig, id) = await Approved();
+        using var _ = rig;
+        const string guid = "11111111-2222-3333-4444-555555555555";
+        rig.Backend.Invoices[9001] = FakeBackend.Detail("PBE2026000000001", "PBE2026000000001", guid);
+        rig.Backend.Edm[guid.ToUpperInvariant()] = new[] { "LOAD - SUCCEED" };
+        await rig.Service.StatusAsync(new[] { id }, false, default);
+        Assert.Equal(UzdStates.NumberedNotSent, rig.View(id).State);   // EDM'de taslak: henüz faturalandı değil
+        Assert.False(rig.View(id).Releasable);
+
+        // WOLVOX'ta silindi, EDM taslağı duruyor → uyarı, serbest değil
+        rig.Backend.Invoices.Remove(9001);
+        rig.Clock.Now = rig.Clock.Now.AddMinutes(16);
+        await rig.Service.StatusAsync(new[] { id }, false, default);
+        Assert.Equal((UzdStates.Voided, false), (rig.View(id).State, rig.View(id).Releasable));
+        Assert.Contains(UzdAlerts.WolvoxRemovedEdmPresent, rig.View(id).Alerts);
+        Assert.Equal(409, (await rig.Service.SubmitAsync(Body(2), default)).Status);
+
+        // EDM taslağı da silindi → serbest, yeni revizyon alınır
+        rig.Backend.Edm[guid.ToUpperInvariant()] = new[] { "CANCELLED - SUCCEED" };
+        rig.Clock.Now = rig.Clock.Now.AddMinutes(16);
+        await rig.Service.StatusAsync(new[] { id }, false, default);
+        Assert.True(rig.View(id).Releasable);
+        Assert.Equal(202, (await rig.Service.SubmitAsync(Body(2), default)).Status);
+    }
+
+    [Theory]
+    [InlineData("LOAD - SUCCEED", UzdStates.NumberedNotSent, null)]
+    [InlineData("SEND - SUCCEED", UzdStates.Invoiced, null)]
+    [InlineData("ACCEPTED - SUCCEED", UzdStates.Invoiced, null)]
+    [InlineData("REJECTED - SUCCEED", UzdStates.Invoiced, UzdAlerts.EdmRejected)]
+    [InlineData("CANCELLED - SUCCEED", UzdStates.NumberedNotSent, UzdAlerts.EdmDraftRemovedWolvoxPresent)]
+    [InlineData("YENI BIR DURUM", UzdStates.NumberedNotSent, null)]
+    public async Task Durum_FaturalandiYalnizGonderimDogrulaninca(string edmStatus, string state, string? alert)
+    {
+        var (rig, id) = await Approved();
+        using var _ = rig;
+        const string guid = "11111111-2222-3333-4444-555555555555";
+        rig.Backend.Invoices[9001] = FakeBackend.Detail("PBE2026000000001", "PBE2026000000001", guid);
+        rig.Backend.Edm[guid.ToUpperInvariant()] = new[] { edmStatus };
+        await rig.Service.StatusAsync(new[] { id }, false, default);
+        var view = rig.View(id);
+        Assert.Equal((state, false, "PBE2026000000001"), (view.State, view.Releasable, view.OfficialNo));
+        if (alert is null) Assert.Empty(view.Alerts);
+        else Assert.Contains(alert, view.Alerts);
+    }
+
+    [Fact]
+    public async Task Durum_WolvoxVeyaEdmSorulamazsa_SilinmeSayilmaz()
+    {
+        var (rig, id) = await Approved();
+        using var _ = rig;
+        rig.Backend.WolvoxDown = true;
+        await rig.Service.StatusAsync(new[] { id }, true, default);
+        Assert.NotEqual(UzdStates.Voided, rig.View(id).State);
+        Assert.True(rig.Store.UzdGet(id)!.WolvoxCheckFailed);
+        Assert.Equal(503, (await rig.Service.SubmitAsync(Body(2), default)).Status);
+    }
+
+    [Fact]
+    public async Task Durum_EdmSorulamazsa_SilinmisFaturaSerbestSayilmaz()
+    {
+        var (rig, id) = await Approved();
+        using var _ = rig;
+        rig.Backend.Invoices[9001] = FakeBackend.Detail("A000001", null, "11111111-2222-3333-4444-555555555555", deleted: true);
+        rig.Backend.EdmDown = true;
+        await rig.Service.StatusAsync(new[] { id }, false, default);
+        Assert.Equal((UzdStates.Voided, false), (rig.View(id).State, rig.View(id).Releasable));
+        Assert.True(rig.Store.UzdGet(id)!.EdmCheckFailed);
+    }
+
+    [Fact]
+    public async Task Durum_BilinmeyenKimlik_VeSinirlar()
+    {
+        using var rig = new Rig();
+        Assert.Equal(200, (await rig.Service.StatusAsync(new[] { "API-UZD-2026-11-0099-S1-R1" }, false, default)).Status);
+        Assert.Equal(400, (await rig.Service.StatusAsync(Array.Empty<string>(), false, default)).Status);
+    }
+
+    [Fact]
+    public async Task Ozet_YalnizOnayBekleyenleriSayar()
+    {
+        using var rig = new Rig();
+        string Pending() => InvoiceJson.Serialize(rig.Service.Summary().Body);
+        await rig.Service.SubmitAsync(Body(), default);
+        Assert.Contains("\"pending\": 1", Pending());
+        await rig.Service.RejectAsync(Body().ExternalId, "deneme", "muhasebe", default);
+        Assert.Contains("\"pending\": 0", Pending());
+    }
+
+    // ---------- kapı ----------
+
+    [Theory]
+    [InlineData(9092, "/partner/v1/uzd/invoices", true)]
+    [InlineData(9092, "/api/v1/invoices", false)]
+    [InlineData(9092, "/gateway/v1/invoices", false)]
+    [InlineData(5080, "/partner/v1/uzd/invoices", false)]
+    [InlineData(9091, "/partner/v1/uzd/invoices", false)]
+    [InlineData(8090, "/partner/v1/uzd/invoices", false)]
+    public void PortAyrimi(int port, string path, bool allowed) =>
+        Assert.Equal(allowed, WebSetup.PathAllowedOnPort(port, new PathString(path), new HashSet<int> { 8090 }, new HashSet<int> { 9091 },
+            new HashSet<int> { 9092 }));
+
+    [Theory]
+    [InlineData("http://localhost:9092", 32, true)]
+    [InlineData("http://0.0.0.0:9092", 32, false)]   // dışarıya açılamaz
+    [InlineData("http://localhost:5080", 32, false)] // API portu
+    [InlineData("http://localhost:9092", 10, false)] // anahtar kısa
+    public void KapiAyarlari(string url, int keyLength, bool ok)
+    {
+        var options = new PartnerOptions(true, new[] { url }, new string('p', keyLength), null);
+        var web = new WebOptions(false, new[] { "https://0.0.0.0:8443" }, null, null, false, true, 30, "web.db", "x");
+        void Validate() => options.Validate(new[] { "http://localhost:5080" }, web, GatewayOptions.Disabled, new string('a', 32),
+            new CompanyCatalogView(_ => true));
+        if (ok) Validate();
+        else Assert.Throws<InvalidOperationException>(Validate);
+    }
+
+    [Fact]
+    public void HizSiniri_DakikaBasina()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var limit = new PartnerRateLimit(2, () => now);
+        Assert.True(limit.Allow());
+        Assert.True(limit.Allow());
+        Assert.False(limit.Allow());
+        now = now.AddMinutes(1);
+        Assert.True(limit.Allow());
+    }
+}
