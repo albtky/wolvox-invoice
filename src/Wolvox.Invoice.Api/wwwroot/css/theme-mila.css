@@ -132,14 +132,22 @@ html[data-theme="mila"] .summary-total .total-icon { background: rgba(255, 255, 
   html[data-theme="mila"] .topbar { position: fixed; z-index: 30; left: 0; top: 0; bottom: 0; width: 292px; padding: 1rem 0 1rem 1rem; }
   html[data-theme="mila"] .topbar-inner {
     height: 100%; max-width: none; margin: 0; flex-direction: column; align-items: stretch; flex-wrap: nowrap; gap: .45rem; padding: 1.15rem .9rem;
-    overflow-y: auto; background: #24262B; border-radius: 20px; box-shadow: 0 16px 32px rgba(36, 38, 43, .18);
+    overflow: hidden; background: #24262B; border-radius: 20px; box-shadow: 0 16px 32px rgba(36, 38, 43, .18);
     backdrop-filter: none; -webkit-backdrop-filter: none;
   }
-  html[data-theme="mila"] .brand-logo { padding: .15rem .35rem .95rem; border-bottom: 1px solid rgba(255, 255, 255, .1); margin-bottom: .5rem; }
+  html[data-theme="mila"] .brand-logo { padding: .15rem .35rem .95rem; border-bottom: 1px solid rgba(255, 255, 255, .1); margin-bottom: .5rem; flex: none; }
   html[data-theme="mila"] .brand-logo img { height: 56px; }
   html[data-theme="mila"] .badges, html[data-theme="mila"] body.multi-company .badges { display: none; }
 
-  html[data-theme="mila"] .top-nav { flex: 1 1 auto; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: .22rem; }
+  html[data-theme="mila"] .top-nav {
+    flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; padding-right: .25rem;
+    flex-direction: column; align-items: stretch; justify-content: flex-start; gap: .22rem;
+    scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .2) transparent;
+  }
+  html[data-theme="mila"] .top-nav::-webkit-scrollbar { width: 5px; }
+  html[data-theme="mila"] .top-nav::-webkit-scrollbar-track { background: transparent; }
+  html[data-theme="mila"] .top-nav::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .2); border-radius: 999px; }
+  html[data-theme="mila"] .top-nav::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, .36); }
   html[data-theme="mila"] .nav-btn, html[data-theme="mila"] body.multi-company .nav-btn:not(.active) {
     display: flex; align-items: center; gap: .78rem; width: 100%; padding: .48rem .65rem; border-radius: 12px; background: transparent; border: 0;
     color: #CBD5E1; font-size: .9rem; font-weight: 550; box-shadow: none;

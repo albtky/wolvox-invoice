@@ -22,9 +22,10 @@ public sealed record CalculatedInvoice(
     decimal Subtotal,       // FATURA.TOPLAM_ALT_KPB
     decimal DiscountTotal,  // FATURA.TOPLAM_ISK_KPB
     decimal NetTotal,       // FATURA.TOPLAM_ARA_KPB
-    decimal VatTotal,       // FATURA.TOPLAM_KDV_KPB
-    decimal GrandTotal,     // FATURA.TOPLAM_GENEL_KPB
-    int Precision);
+    decimal VatTotal,       // FATURA.HESAPLANAN_KDV_KPB (tevkifat öncesi KDV)
+    decimal GrandTotal,     // FATURA.TOPLAM_GENEL_KPB (Net + KDV - Tevkifat)
+    int Precision,
+    decimal WithholdingTotal = 0m); // FATURA.TEVKIFAT_TUTARI_KPB
 
 /// <summary>
 /// Fatura tutarlarını WOLVOX'un kaydettiği şekilde, yalnızca decimal ile hesaplar.
@@ -78,9 +79,12 @@ public static class InvoiceCalculator
         var discountTotal = lines.Sum(l => l.LineDiscount + l.InvoiceDiscount);
         var netTotal = lines.Sum(l => l.Net);
         var vatTotal = vatGroups.Sum(g => g.Amount);
+        var whNum = request.Invoice.WithholdingNumerator;
+        var whDen = request.Invoice.WithholdingDenominator;
+        var withholdingTotal = whNum > 0 && whDen > 0 ? Round(vatTotal * whNum / whDen, precision) : 0m;
 
         return new CalculatedInvoice(lines, vatGroups, subtotal, discountTotal, netTotal, vatTotal,
-            Round(netTotal + vatTotal, precision), precision);
+            Round(netTotal + vatTotal - withholdingTotal, precision), precision, withholdingTotal);
     }
 
     /// <summary>Kaynak toplamlarını kuruş düzeyinde karşılaştırır; farklı alanların listesini döner (boş = eşleşti).</summary>

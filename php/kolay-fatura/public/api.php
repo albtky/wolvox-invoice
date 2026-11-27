@@ -225,6 +225,59 @@ if ($company !== '' && !preg_match(Gateway::COMPANY_PATTERN, $company)) {
 }
 $gateway = new Gateway($config, $company === '' ? null : $company);
 
+// Hızlı Satış (POS) kalıcı durumu (eklenen hızlı ürünler, renk/sıra tasarımı, POS ayarları, bekleyen satışlar): şirket başına SQLite app_settings tablosunda saklanır
+if ($route === '/pos/state') {
+    $coKey = $company !== '' ? strtolower($company) : 'default';
+    if ($method === 'GET') {
+        $decode = static function (?string $raw) {
+            if ($raw === null || $raw === '') {
+                return null;
+            }
+            $v = json_decode($raw, true);
+            return is_array($v) ? $v : null;
+        };
+        Http::json([
+            'pinned' => $decode($users->setting('pos.pinned.' . $coKey)),
+            'settings' => $decode($users->setting('pos.settings.' . $coKey)),
+            'held' => $decode($users->setting('pos.held.' . $coKey)),
+        ]);
+    }
+    requireCsrf();
+    limit('pos:' . strtolower($username), 120, 60);
+    [$b] = body();
+    $kv = [];
+    if (array_key_exists('pinned', $b) && is_array($b['pinned'])) {
+        $kv['pos.pinned.' . $coKey] = (string)json_encode(array_values($b['pinned']), JSON_UNESCAPED_UNICODE);
+    }
+    if (array_key_exists('settings', $b) && is_array($b['settings'])) {
+        $kv['pos.settings.' . $coKey] = (string)json_encode($b['settings'], JSON_UNESCAPED_UNICODE);
+    }
+    if (array_key_exists('held', $b) && is_array($b['held'])) {
+        $kv['pos.held.' . $coKey] = (string)json_encode(array_values($b['held']), JSON_UNESCAPED_UNICODE);
+    }
+    if ($kv !== []) {
+        $users->saveSettings($kv, $username);
+    }
+    Http::json(['ok' => true]);
+}
+
+// Periyodik plan yedekleme (şirket başına SQLite app_settings): .NET data/ taşınsa veya sıfırlansa da silinmedikçe planlar kaybolmaz
+if ($route === '/recurring/backup') {
+    $coKey = $company !== '' ? strtolower($company) : 'default';
+    $key = 'recurring.backup.' . $coKey;
+    if ($method === 'GET') {
+        $raw = $users->setting($key);
+        $items = $raw !== null && $raw !== '' ? json_decode($raw, true) : null;
+        Http::json(['items' => is_array($items) ? $items : []]);
+    }
+    requireCsrf();
+    limit('rec-bak:' . strtolower($username), 60, 60);
+    [$b] = body();
+    $items = is_array($b['items'] ?? null) ? array_values($b['items']) : [];
+    $users->saveSettings([$key => (string)json_encode($items, JSON_UNESCAPED_UNICODE)], $username);
+    Http::json(['ok' => true, 'count' => count($items)]);
+}
+
 // Ayarlar sayfası (hesabım, posta sunucusu, kullanıcılar): PHP'ye özgü; yalnızca mali müşavir ayarı (/settings/accountant) şirket başına geçide aktarılır
 if ($route === '/settings' || str_starts_with($route, '/settings/')) {
     // Sade işlev (arrow fn + never dönüş tipi PHP sürümüne göre derleme hatası verebilir; hosting sürümü bilinmiyor)

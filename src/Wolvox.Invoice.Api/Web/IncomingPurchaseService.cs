@@ -135,6 +135,7 @@ public static class IncomingPurchaseMapper
                 UnitPrice = tl,
                 UnitPriceFx = fx,
                 VatRate = l.VatPercent,
+                DiscountRate = l.DiscountRate,
             });
         }
         if (errors.Count > 0) return (null, errors, warnings);
@@ -142,6 +143,7 @@ public static class IncomingPurchaseMapper
         // Kaynaklar: UBL seri alanı (ItemInstance/SerialID), satır notu ("SeriNo: …"), satır adı ve açıklaması
         var serialNote = SerialNumberNote(lines.SelectMany(x => new[]
             { x.Line.Serial is { } sn ? "SN: " + sn : null, x.Line.Name, x.Line.Description, x.Line.Note }));
+        var (whNum, whDen) = WithholdingFraction(inv.WithholdingPercent);
         return (new InvoiceRequest
         {
             ExternalId = externalId,
@@ -153,10 +155,22 @@ public static class IncomingPurchaseMapper
                 SupplierInvoiceNo = inv.InvoiceNo,
                 InvoiceDate = inv.IssueDate,
                 ExchangeRate = dollarSupplier ? rate : null,
+                DiscountRate = inv.InvoiceDiscountRate,
+                WithholdingNumerator = whNum,
+                WithholdingDenominator = whDen,
                 Description = serialNote,
             },
             Items = items,
         }, errors, warnings);
+    }
+
+    private static (int Num, int Den) WithholdingFraction(decimal percent)
+    {
+        if (percent <= 0) return (0, 0);
+        var p = decimal.Round(percent, 2);
+        var by10 = p / 10m;
+        if (by10 == decimal.Truncate(by10) && by10 is >= 1 and <= 10) return ((int)by10, 10);
+        return ((int)decimal.Round(p, 0), 100);
     }
 
     /// <summary>
@@ -473,9 +487,9 @@ public sealed class IncomingPurchaseService(
                 e.Totals = new
                 {
                     inv.Currency,
-                    EInvoice = new { Net = inv.TaxExclusive, Vat = inv.VatTotal, Total = inv.Payable },
-                    Wolvox = oursTotal is null ? null : new { Net = oursNet, Vat = oursVat, Total = oursTotal },
-                    WolvoxTl = new { Net = R2(calc.NetTotal), Vat = R2(calc.VatTotal), Total = R2(calc.GrandTotal) },
+                    EInvoice = new { Net = inv.TaxExclusive, Discount = inv.Allowance, Vat = inv.VatTotal, Withholding = inv.WithholdingAmount, WithholdingPercent = inv.WithholdingPercent, Total = inv.Payable },
+                    Wolvox = oursTotal is null ? null : new { Net = oursNet, Discount = inv.Currency == "TRY" ? R2(calc.DiscountTotal) : (decimal?)null, Vat = oursVat, Withholding = inv.Currency == "TRY" ? R2(calc.WithholdingTotal) : (decimal?)null, Total = oursTotal },
+                    WolvoxTl = new { Net = R2(calc.NetTotal), Discount = R2(calc.DiscountTotal), Vat = R2(calc.VatTotal), Withholding = R2(calc.WithholdingTotal), Total = R2(calc.GrandTotal) },
                     Difference = diff,
                 };
                 e.GrandTotalTl = R2(calc.GrandTotal);
