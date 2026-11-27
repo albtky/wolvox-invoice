@@ -201,8 +201,10 @@ public static class InvoicePlanBuilder
             .Set("TOPLAM_ALT_KPB", calc.Subtotal)
             .Set("TOPLAM_ISK_KPB", calc.DiscountTotal)
             .Set("TOPLAM_ARA_KPB", calc.NetTotal)
-            .Set("TOPLAM_KDV_KPB", calc.VatTotal)
+            .Set("TOPLAM_KDV_KPB", calc.VatTotal - calc.WithholdingTotal)
             .Set("HESAPLANAN_KDV_KPB", calc.VatTotal)
+            .Set("TEVKIFAT_TUTARI_KPB", calc.WithholdingTotal)
+            .Set("TEVKIFAT_TUTARI_DVZ", calc.WithholdingTotal > 0 ? (Dvz(calc.WithholdingTotal) ?? 0m) : 0m)
             .Set("TOPLAM_GENEL_KPB", calc.GrandTotal)
             .Set("MIKTAR1_TOPLAM", calc.Lines.Sum(l => l.Quantity))
             .Set("MIKTAR2_TOPLAM", calc.Lines.Sum(l => l.Quantity))
@@ -295,6 +297,8 @@ public static class InvoicePlanBuilder
             if (invoiceDiscountTotal != 0)
                 hr.Set("ISK_ORAN_CARI", req.Invoice.DiscountRate).Set("ISK_TUTAR_CARI", l.InvoiceDiscount).Set("ISK_SNTUTAR_CARI", l.Net)
                   .Set("ISK_TUTAR_CARI_DVZ", eRound ? d!.InvDisc : Dvz(l.InvoiceDiscount)).Set("ISK_SNTUTAR_CARI_DVZ", eRound ? d!.Net : Dvz(l.Net));
+            if (req.Invoice.WithholdingNumerator > 0 && req.Invoice.WithholdingDenominator > 0)
+                hr.Set("TEVKIFAT_ORANI_1", req.Invoice.WithholdingNumerator).Set("TEVKIFAT_ORANI_2", req.Invoice.WithholdingDenominator);
 
             if (rate is not null)
             {
@@ -318,13 +322,16 @@ public static class InvoicePlanBuilder
         foreach (var g in calc.VatGroups)
         {
             var alias = $"FATURA_KDV#{g.Rate}";
+            var groupWh = req.Invoice.WithholdingNumerator > 0 && req.Invoice.WithholdingDenominator > 0
+                ? Round(g.Amount * req.Invoice.WithholdingNumerator / req.Invoice.WithholdingDenominator, calc.Precision)
+                : 0m;
             plan.Add("FATURA_KDV", alias)
                 .Set("BLKODU", plan.Generator("FATURA_KDV_GEN", alias))
                 .Set("BLFTKODU", refFatura)
                 .Set("KDV_ORANI", g.Rate)
                 .Set("KDV_MATRAHI", g.Base)
                 .Set("KDV_TUTARI", g.Amount)
-                .Set("SON_KDV", g.Amount);
+                .Set("SON_KDV", g.Amount - groupWh);
         }
 
         // ---- FATURA_KUR (kur varsa dövizsiz faturada da yazılıyor, 16030) ----

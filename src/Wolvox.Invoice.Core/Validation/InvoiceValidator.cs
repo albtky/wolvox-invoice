@@ -76,8 +76,6 @@ public sealed partial class InvoiceValidator
                 if (h.Closed) Add("invoice.closed", "kapalı alış faturası doğrulanmadı");
                 if (h.InternetSale is not null) Add("invoice.internet_sale", "alış faturasında kullanılamaz");
                 if (h.DocumentCurrency is not null) Add("invoice.document_currency", "alış faturasında kullanılmaz (e-belge alıcı tarafında)");
-                if (h.DiscountRate != 0 || request.Items?.Any(i => i.DiscountRate != 0) == true)
-                    Add("invoice.discount_rate", "iskontolu alış faturası doğrulanmadı");
                 if (!string.IsNullOrWhiteSpace(h.SpendingUnitTaxNumber)) Add("invoice.spending_unit_tax_number", "alış faturasında kullanılmaz");
             }
             else
@@ -109,7 +107,7 @@ public sealed partial class InvoiceValidator
                     : $"en fazla {MaxBackdateDays} gün geriye tarihli fatura kesilebilir (onay günü esas alınır)");
             if (h.DiscountRate is < 0 or >= 100)
                 Add("invoice.discount_rate", "0 ile 100 arasında olmalı");
-            else if (h.DiscountRate != 0 && request.Items?.Any(i => i.DiscountRate != 0) == true)
+            else if (h.Type != "PURCHASE" && h.DiscountRate != 0 && request.Items?.Any(i => i.DiscountRate != 0) == true)
                 Add("invoice.discount_rate", "fatura iskontosu ile satır iskontosu birlikte kullanılamaz (WOLVOX'taki uygulama sırası doğrulanmadı)");
             if (h.Scenario is not null && h.Scenario is not ("TEMEL" or "TICARI"))
                 Add("invoice.scenario", "TEMEL veya TICARI olmalı");

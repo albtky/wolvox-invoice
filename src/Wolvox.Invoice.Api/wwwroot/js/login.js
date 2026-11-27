@@ -4,6 +4,74 @@
   const form = $("login-form");
   const err = $("login-error");
   const btn = $("login-btn");
+  const otpBoxes = [...document.querySelectorAll("#otp-boxes .otp-box")];
+
+  function syncOtp() {
+    let val = "";
+    for (const b of otpBoxes) {
+      const d = b.value.replace(/\D/g, "").slice(0, 1);
+      b.value = d;
+      b.classList.toggle("filled", d !== "");
+      val += d;
+    }
+    $("code").value = val;
+    return val;
+  }
+
+  function clearOtp() {
+    for (const b of otpBoxes) { b.value = ""; b.classList.remove("filled"); }
+    $("code").value = "";
+  }
+
+  function focusOtp() {
+    const empty = otpBoxes.find((b) => !b.value) || otpBoxes[0];
+    if (empty) empty.focus();
+  }
+
+  function fillOtpFrom(startIdx, raw) {
+    const digits = String(raw || "").replace(/\D/g, "");
+    if (!digits) return;
+    const base = digits.length >= otpBoxes.length ? 0 : startIdx;
+    for (let i = 0; i < digits.length && base + i < otpBoxes.length; i++) {
+      otpBoxes[base + i].value = digits[i];
+    }
+    syncOtp();
+    const nextIdx = Math.min(otpBoxes.length - 1, base + digits.length);
+    otpBoxes[nextIdx]?.focus();
+  }
+
+  otpBoxes.forEach((box, idx) => {
+    box.addEventListener("focus", () => box.select());
+    box.addEventListener("input", () => {
+      const digits = box.value.replace(/\D/g, "");
+      if (digits.length > 1) {
+        fillOtpFrom(idx, digits);
+        return;
+      }
+      box.value = digits;
+      syncOtp();
+      if (digits && idx < otpBoxes.length - 1) otpBoxes[idx + 1].focus();
+    });
+    box.addEventListener("keydown", (e) => {
+      if (e.key === "Backspace" && !box.value && idx > 0) {
+        e.preventDefault();
+        otpBoxes[idx - 1].value = "";
+        syncOtp();
+        otpBoxes[idx - 1].focus();
+      } else if (e.key === "ArrowLeft" && idx > 0) {
+        e.preventDefault();
+        otpBoxes[idx - 1].focus();
+      } else if (e.key === "ArrowRight" && idx < otpBoxes.length - 1) {
+        e.preventDefault();
+        otpBoxes[idx + 1].focus();
+      }
+    });
+    box.addEventListener("paste", (e) => {
+      e.preventDefault();
+      const text = (e.clipboardData || window.clipboardData)?.getData("text") || "";
+      fillOtpFrom(idx, text);
+    });
+  });
   let csrf = null;
   let method = "totp";       // "totp" (Authenticator) | "whatsapp" | "email" (tek kullanımlık kod)
   // Tek kullanımlık kod kanalları: gönderim ucu ve ekran metinleri
@@ -40,14 +108,18 @@
   function setStep(n) {
     step = n;
     const second = n === 2;
+    $("field-username").hidden = second;
+    $("field-password").hidden = second;
     $("step-code").hidden = !second;
     $("login-back").hidden = !second;
     for (const id of ["username", "password"]) $(id).readOnly = second;
+    const sub = $("login-sub");
+    if (sub) sub.textContent = second ? ($("username").value.trim() + " hesabı için doğrulama kodunu girin.") : "Hesabınız ve doğrulama kodunuzla devam edin.";
     $("login-btn").textContent = second || !needCode ? "Giriş yap" : "Devam";
     if (second) {
-      if (CHANNELS[method]) sendCode(); else $("code").focus();
+      if (CHANNELS[method]) sendCode(); else focusOtp();
     } else {
-      $("code").value = "";
+      clearOtp();
       $("wa-status").textContent = "";
       clearInterval(resendTimer);
       for (const k of Object.keys(sent)) delete sent[k];   // geri dönüp yeniden girilirse kod yeniden gönderilir
@@ -81,13 +153,13 @@
     clearInterval(resendTimer);
     $("wa-send").hidden = true;
     $("wa-status").textContent = "";
-    $("code").value = "";
+    clearOtp();
     err.hidden = true;
     if (ch && step === 2) {
       const s = sent[m];
       if (s && s.until > Date.now()) cooldown(Math.ceil((s.until - Date.now()) / 1000), s.msg);   // süre dolmadı: yeniden gönderme
       else sendCode();                                                                           // kanala basınca kod kendiliğinden gönderilir
-    } else if (step === 2) $("code").focus();
+    } else if (step === 2) focusOtp();
   }
 
   // Gönderim sonrası: geri sayım metni; süre bitince "Kodu yeniden gönder" düğmesi çıkar
@@ -122,7 +194,7 @@
         const wait = j.resend_in || 60;
         sent[m] = { until: Date.now() + wait * 1000, msg };
         cooldown(wait, msg);
-        $("code").focus();
+        focusOtp();
         return;
       }
       $("wa-status").textContent = "";
@@ -151,9 +223,9 @@
       }
       if (!csrf) await token().catch(() => {});
       if (needCode) { setStep(2); return; }
-    } else if (method === "totp" && !/^\d{6}$/.test($("code").value.trim())) {
-      showError("Authenticator uygulamasındaki 6 haneli kodu girin.");
-      $("code").focus();
+    } else if (!/^\d{6}$/.test(syncOtp())) {
+      showError("6 haneli doğrulama kodunu eksiksiz girin.");
+      focusOtp();
       return;
     }
     btn.disabled = true;

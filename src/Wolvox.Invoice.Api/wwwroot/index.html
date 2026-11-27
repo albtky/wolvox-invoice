@@ -11,9 +11,10 @@
   <title>MilaERP - Prodos</title>
   <link rel="icon" type="image/svg+xml" href="img/mila-favicon.svg">
   <script src="js/theme.js?v=2"></script>
-  <link rel="stylesheet" href="css/app.css?v=6">
+  <link rel="stylesheet" href="css/app.css?v=8">
   <link rel="stylesheet" href="css/theme-soft.css">
-  <link rel="stylesheet" href="css/theme-mila.css?v=3">
+  <link rel="stylesheet" href="css/theme-mila.css?v=4">
+  <link rel="stylesheet" href="css/pos.css?v=9">
 </head>
 <body>
   <!-- Simge seti (satır içi stil yok; CSP uyumlu) -->
@@ -75,6 +76,7 @@
       <div id="env-badges" class="badges"></div>
       <nav id="top-nav" class="top-nav" aria-label="Sayfalar">
         <a id="nav-price" class="nav-btn" data-module="fiyat" href="#fiyat" title="Fiyat gör: barkod okut, satış fiyatı 1 (KDV hariç / dahil; dövizliyse TL karşılığı)"><svg class="i"><use href="#i-tag"/></svg><span>Fiyat gör</span></a>
+        <a id="nav-pos" class="nav-btn" data-module="fatura" href="#hizli-satis" title="Hızlı Satış (POS): barkod okut, sepete ekle, nakit / kart / havale / veresiye tahsil et"><svg class="i"><use href="#i-cart"/></svg><span>Hızlı Satış</span></a>
         <a id="nav-customer" class="nav-btn" data-module="cari" href="#cari-ekle" title="WOLVOX'a yeni cari kartı"><svg class="i"><use href="#i-user-plus"/></svg><span>Cari ekle</span></a>
         <a id="nav-customer-list" class="nav-btn" data-module="cari" href="#cari-listesi" title="Cari listesi: ara, listele"><svg class="i"><use href="#i-users"/></svg><span>Cari listesi</span></a>
         <a id="nav-stock" class="nav-btn" data-module="stok" href="#stok-ekle" title="WOLVOX'a yeni stok kartı"><svg class="i"><use href="#i-box-plus"/></svg><span>Stok ekle</span></a>
@@ -336,6 +338,7 @@
       <button id="prev-btn" class="btn btn-ghost btn-lg" type="button"><svg class="i"><use href="#i-arrow-left"/></svg><span>Geri</span></button>
       <span id="step-error" class="error-text" role="alert"></span>
       <button id="next-btn" class="btn btn-primary btn-lg" type="button"><span>İleri</span><svg class="i"><use href="#i-arrow-right"/></svg></button>
+      <button id="save-draft-btn" class="btn btn-soft btn-lg" type="button" hidden><svg class="i"><use href="#i-clock"/></svg><span>Taslak olarak kaydet</span></button>
       <button id="submit-btn" class="btn btn-success btn-lg" type="button" hidden><svg class="i"><use href="#i-doc"/></svg><span class="label">Faturayı kes</span><svg class="i"><use href="#i-arrow-right"/></svg></button>
     </div>
    </div>
@@ -366,6 +369,8 @@
       </form>
       <span id="f-error" class="error-text" role="alert"></span>
     </section>
+
+    <section id="inv-drafts-card" class="card list-card" hidden></section>
 
     <section class="card list-card">
       <div class="list-head" id="inv-summary"></div>
@@ -1415,7 +1420,10 @@
       <section id="ct-preview" class="card" hidden></section>
     </div>
    </div>
+
+   <div id="pos-view" class="pos-view" hidden></div>
   </main>
+  <div id="pos-receipt-print" class="pos-receipt-print" aria-hidden="true"></div>
 
   <dialog id="pdf-dialog" class="pdf-dialog" aria-label="PDF önizlemesi">
     <div class="pdf-head">
@@ -1521,6 +1529,7 @@
   <script src="js/lib/qrcode.js"></script>
   <script src="js/lib/xls.js"></script>
   <script src="js/lib/bankstatement.js"></script>
-  <script src="js/app.js?v=9"></script>
+  <script src="js/app.js?v=14"></script>
+  <script src="js/pos.js?v=18"></script>
 </body>
 </html>

@@ -83,6 +83,12 @@ public sealed class InvoiceHeader
     /// </summary>
     public decimal DiscountRate { get; set; }
 
+    /// <summary>Tevkifat oranı payı (WOLVOX TEVKIFAT_ORANI_1, ör. 5/10 için 5).</summary>
+    public int WithholdingNumerator { get; set; }
+
+    /// <summary>Tevkifat oranı paydası (WOLVOX TEVKIFAT_ORANI_2, ör. 5/10 için 10).</summary>
+    public int WithholdingDenominator { get; set; }
+
     /// <summary>
     /// İnternet satışı (web sitesi siparişi): e-Arşiv faturada GİB'in zorunlu tuttuğu bilgiler. Verilirse fatura
     /// internet satışı olarak işaretlenir ve elektronik teslim edilir (alıcı e-postası gerekir). WOLVOX'a yazılmaz;
@@ -146,6 +152,12 @@ public sealed class InvoiceItem
 
     /// <summary>Satır iskonto yüzdesi (0-100). WOLVOX: FATURAHR.ISK_TUTAR_STOK.</summary>
     public decimal DiscountRate { get; set; }
+
+    /// <summary>Tevkifat oranı payı (WOLVOX TEVKIFAT_ORANI_1, ör. 5/10 için 5).</summary>
+    public int WithholdingNumerator { get; set; }
+
+    /// <summary>Tevkifat oranı paydası (WOLVOX TEVKIFAT_ORANI_2, ör. 5/10 için 10).</summary>
+    public int WithholdingDenominator { get; set; }
 
     /// <summary>
     /// Alış faturasında satırın döviz birim fiyatı (dövizli e-faturadaki fiyat): verilirse fiyat dövizden girilmiş sayılır

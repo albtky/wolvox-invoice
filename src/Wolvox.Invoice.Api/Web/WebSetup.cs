@@ -327,6 +327,27 @@ public static class WebSetup
         // Şirket listesi (şirket seçici); şirketten bağımsız
         auth.MapGet("/companies", (CompanyRuntime rt) => Results.Json(CompanySetup.List(rt)));
 
+        // Hızlı Satış (POS) kalıcı durumu (eklenen ürünler, ayarlar, bekleyen satışlar — şirket başına SQLite'ta)
+        auth.MapGet("/pos/state", (Wolvox.Invoice.Core.Idempotency.SubmissionStore store) =>
+        {
+            static System.Text.Json.JsonElement? Parse(string? s)
+            {
+                if (string.IsNullOrWhiteSpace(s)) return null;
+                try { return System.Text.Json.JsonDocument.Parse(s).RootElement.Clone(); } catch { return null; }
+            }
+            return Results.Json(new { pinned = Parse(store.GetPosJson("pinned")), settings = Parse(store.GetPosJson("settings")), held = Parse(store.GetPosJson("held")) });
+        });
+        auth.MapPost("/pos/state", (System.Text.Json.JsonElement body, HttpContext ctx, Wolvox.Invoice.Core.Idempotency.SubmissionStore store) =>
+        {
+            if (body.ValueKind != System.Text.Json.JsonValueKind.Object) return Results.BadRequest();
+            var kv = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (body.TryGetProperty("pinned", out var p) && p.ValueKind == System.Text.Json.JsonValueKind.Array) kv["pinned"] = p.GetRawText();
+            if (body.TryGetProperty("settings", out var s) && s.ValueKind == System.Text.Json.JsonValueKind.Object) kv["settings"] = s.GetRawText();
+            if (body.TryGetProperty("held", out var h) && h.ValueKind == System.Text.Json.JsonValueKind.Array) kv["held"] = h.GetRawText();
+            store.SavePosJson(kv, ctx.User.Identity?.Name ?? "web");
+            return Results.Json(new { ok = true });
+        }).AddEndpointFilter(Csrf);
+
         auth.MapGet("/customers/list", async (string? q, int? page, int? size, WebInvoiceService svc, CancellationToken ct) =>
             Results.Json(await svc.ListCustomersAsync(q, page, size, ct)));
         auth.MapGet("/stocks/list", async (string? q, int? page, int? size, WebInvoiceService svc, CancellationToken ct) =>

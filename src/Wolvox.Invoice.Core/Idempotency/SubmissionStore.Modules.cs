@@ -24,7 +24,53 @@ public sealed partial class SubmissionStore
                 updated_at TEXT NOT NULL,
                 updated_by TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS pos_state (
+                k          TEXT PRIMARY KEY,
+                v          TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                updated_by TEXT NOT NULL
+            );
             """);
+    }
+
+    public string? GetPosJson(string key)
+    {
+        lock (_gate)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "SELECT v FROM pos_state WHERE k = $k";
+            cmd.Parameters.AddWithValue("$k", key);
+            return cmd.ExecuteScalar() as string;
+        }
+    }
+
+    public void SavePosJson(IReadOnlyDictionary<string, string> kv, string user)
+    {
+        if (kv.Count == 0) return;
+        lock (_gate)
+        {
+            var now = DateTimeOffset.Now.ToString("O", CultureInfo.InvariantCulture);
+            using var tx = _conn.BeginTransaction();
+            try
+            {
+                foreach (var (k, v) in kv)
+                {
+                    using var cmd = _conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText = """
+                        INSERT INTO pos_state(k, v, updated_at, updated_by) VALUES ($k, $v, $t, $u)
+                        ON CONFLICT(k) DO UPDATE SET v = $v, updated_at = $t, updated_by = $u
+                        """;
+                    cmd.Parameters.AddWithValue("$k", k);
+                    cmd.Parameters.AddWithValue("$v", v);
+                    cmd.Parameters.AddWithValue("$t", now);
+                    cmd.Parameters.AddWithValue("$u", user);
+                    cmd.ExecuteNonQuery();
+                }
+                tx.Commit();
+            }
+            catch { tx.Rollback(); throw; }
+        }
     }
 
     /// <summary>Kayıtlı modül durumları (kaydı olmayan modül listede yoktur ⇒ aktif). Önbellekten döner.</summary>

@@ -79,7 +79,7 @@ public static class ModuleRegistry
     /// <summary>Şirketten ve modülden bağımsız ortak uçlar (arama, kur, oturum…): hiçbir modül kapatılınca da çalışmalıdır.</summary>
     private static readonly string[] SharedPaths =
     [
-        "/me", "/config", "/csrf", "/login", "/logout", "/companies", "/customers", "/stocks", "/rate", "/stockcount/depots", "/settings", "/modules",
+        "/me", "/config", "/csrf", "/login", "/logout", "/companies", "/customers", "/stocks", "/rate", "/stockcount/depots", "/settings", "/modules", "/pos",
     ];
 
     public static ModuleDefinition? Find(string? key) => All.FirstOrDefault(m => string.Equals(m.Key, key, StringComparison.Ordinal));
