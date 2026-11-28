@@ -32,13 +32,23 @@ public sealed record PartnerOptions(bool Enabled, IReadOnlyList<string> Urls, st
         env.GetValueOrDefault("PARTNER_API_KEY") is { Length: > 0 } k ? k : null,
         env.GetValueOrDefault("PARTNER_COMPANY")?.Trim() is { Length: > 0 } c ? c : null)
     {
-        Companies = (env.GetValueOrDefault("PARTNER_COMPANIES") ?? "")
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(x => x.ToUpperInvariant()).Distinct(StringComparer.Ordinal).ToList(),
+        Companies = Codes(env, "PARTNER_COMPANIES"),
+        CariCompanies = Codes(env, "PARTNER_CARI_COMPANIES"),
     };
+
+    private static IReadOnlyList<string> Codes(IReadOnlyDictionary<string, string> env, string key) =>
+        (env.GetValueOrDefault(key) ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(x => x.ToUpperInvariant()).Distinct(StringComparer.Ordinal).ToList();
 
     /// <summary>PARTNER_COMPANIES (büyük harf); boşsa panel yalnız varsayılan şirkete gönderir.</summary>
     public IReadOnlyList<string> Companies { get; init; } = Array.Empty<string>();
+
+    /// <summary>PARTNER_CARI_COMPANIES (büyük harf); boşsa cari eşitleme ucu kapalı.</summary>
+    public IReadOnlyList<string> CariCompanies { get; init; } = Array.Empty<string>();
+
+    /// <summary>Panel bu şirketin cari listesini okuyabilir mi: cari listesinde VE panel gönderimine izinli.</summary>
+    public bool AllowsCari(string code, string catalogDefault) =>
+        CariCompanies.Contains(code, StringComparer.OrdinalIgnoreCase) && Allows(code, catalogDefault);
 
     /// <summary>"company" belirtilmeyen gönderimin şirketi.</summary>
     public string DefaultCompany(string catalogDefault) => Company?.ToUpperInvariant() ?? catalogDefault;
@@ -75,7 +85,8 @@ public sealed record PartnerOptions(bool Enabled, IReadOnlyList<string> Urls, st
     }
 
     public override string ToString() => !Enabled ? "kapalı"
-        : $"{string.Join(";", Urls)}, şirket: {Company ?? "varsayılan"}, seçilebilir: {(Companies.Count == 0 ? "yok" : string.Join(",", Companies))}";
+        : $"{string.Join(";", Urls)}, şirket: {Company ?? "varsayılan"}, seçilebilir: {(Companies.Count == 0 ? "yok" : string.Join(",", Companies))}, "
+          + $"cari eşitleme: {(CariCompanies.Count == 0 ? "kapalı" : string.Join(",", CariCompanies))}";
 }
 
 /// <summary>Yapılandırma denetimi için şirket kodu sorgusu.</summary>
@@ -172,6 +183,19 @@ public static class PartnerSetup
     {
         if (!partner.Enabled) return;
         var g = app.MapGroup("/partner/v1/uzd");
+
+        // Cari listesi eşitlemesi (salt okunur). PARTNER_CARI_COMPANIES yoksa 404.
+        app.MapPost("/partner/v1/cari/snapshot", async (HttpRequest http, CariSnapshotService cari, CancellationToken ct) =>
+        {
+            if (!cari.Enabled) return Results.NotFound();
+            if (UzdContract.CheckSentAt(http.Headers[PartnerOptions.SentAtHeader].ToString(), DateTimeOffset.UtcNow) is { } late)
+                return Bad(late.Code, late.Message);
+            if (await ReadBodyAsync(http, ct) is not { } json) return Bad(ErrorCodes.ValidationError, "Gövde 1 MB'den büyük.");
+            CariSnapshotRequest? body;
+            try { body = JsonSerializer.Deserialize<CariSnapshotRequest>(json, InvoiceJson.Options); }
+            catch (JsonException ex) { return Bad(ErrorCodes.ValidationError, $"JSON: {ex.Message.Split('\n')[0]}"); }
+            return body is null ? Bad(ErrorCodes.ValidationError, "Boş gövde.") : Json(await cari.PageAsync(body, ct));
+        });
 
         // PARTNER_COMPANIES yoksa 404: panel "şirket seçimi yok" sayar ve company göndermez
         g.MapGet("/companies", (UzdHub hub) => hub.Selectable ? Results.Json(hub.Companies()) : Results.NotFound());

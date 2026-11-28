@@ -95,6 +95,18 @@ Uzaktan Destek listesi / ayrıntısı, menü sayacı ve Faturalar sayfası sayfa
 - Arka planda zamanlayıcı yok: Mila ekranı ve panel kapalıyken WOLVOX / EDM sorulmaz.
 - Doğrulama: .NET 871/872 (kalan eski `ModuleTests` menü testi), PHP 158/158, gerçek servis + web arayüzü (sahte WOLVOX ayarı) üzerinde Chrome 31/31. **Denenmedi:** PHP sitesi üzerinden tarayıcıda uçtan uca, canlı WOLVOX / EDM ile, yazılmış fatura durum değişiminin ekrana yansıması (birim testi sahte WOLVOX / EDM ile).
 
+## Cari listesi eşitleme (2026-11-28)
+
+Panel, WOLVOX carilerinin tamamını Mila'dan çeker. Yön tek: WOLVOX → panel; Mila yalnız okur.
+
+- `POST /partner/v1/cari/snapshot` (panel kapısı; `X-Partner-Key`, `X-Sent-At` zorunlu). İstek: `company`, `known_hash`, `snapshot_id`, `page`, `size` (1-1000, varsayılan 1000).
+- Değişiklik yoksa `{company, unchanged:true, hash, source_id, taken_at}`; varsa `{…, unchanged:false, snapshot_id, total, page, pages, size, items:[{id, code, name, tax_number, tc_number, active, deleted}]}`. İl, telefon, e-posta, adres, bakiye gitmez.
+- 1. sayfa (`snapshot_id` yok) WOLVOX'u okur; sonraki sayfalar aynı görüntüden, 10 dk (şirket başına en çok 2 görüntü bellekte). Süresi dolan / bilinmeyen kimlik 409 `SNAPSHOT_EXPIRED`.
+- Hatalar: 400 `VALIDATION_ERROR` / `REQUEST_EXPIRED`, 401, 404 (uç kapalı), 422 `COMPANY_NOT_ALLOWED`, 429, 503 `WOLVOX_UNAVAILABLE` / `COMPANY_UNAVAILABLE`. Boş liste 503.
+- Açma (sunucuda `scripts\panel-cari-ayari.ps1`): `.env` `PARTNER_CARI_COMPANIES=001,007`; kodlar `PARTNER_COMPANIES` içinde olmalı (değilse yalnız o şirket 422, açılışta günlük uyarısı). Boşsa uç yok (404).
+- Panel anahtarı bu uçla iki şirketin tüm cari listesini (şahıslarda TC kimlik no dahil) okuyabilir. Günlüğe yalnız sayı yazılır.
+- Doğrulama: .NET 895/896 (kalan eski `ModuleTests` menü testi); canlı WOLVOX'ta salt okunur çalıştırma (001: 7061 kart, 007: 7042; 8'er sayfa, en büyük sayfa 142 KB, geliştirici bilgisayarından ilk okuma 3-9 sn; sunucuda ölçülmedi); gerçek serviste HTTP davranışı (sahte WOLVOX ayarı).
+
 ## Canlıya almadan önce
 
 1. `tests/real-stack` çalıştırılmalı (PHP yönlendirmesi dahil).

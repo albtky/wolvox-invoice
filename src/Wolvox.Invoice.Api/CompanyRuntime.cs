@@ -242,6 +242,32 @@ public static class CompanySetup
         return new Partner.UzdHub(companies, partner.Companies.Count > 0, log);
     }
 
+    /// <summary>Panel kapısının cari eşitleme servisi: şirket başına WOLVOX salt okunur bağlantısı.</summary>
+    public static Partner.CariSnapshotService PartnerCari(IServiceProvider root, Partner.PartnerOptions partner)
+    {
+        var rt = root.GetRequiredService<CompanyRuntime>();
+        var log = root.GetRequiredService<ILoggerFactory>().CreateLogger("Partner");
+        var companies = rt.Catalog.Companies.Select(c => new Partner.CariCompany(c.Code, partner.AllowsCari(c.Code, rt.Catalog.Default.Code),
+            rt.Catalog.IsMulti ? c.Code : null, () =>
+            {
+                try
+                {
+                    var db = (rt.ProviderOf(c) ?? root).GetRequiredService<WolvoxReadOnlyDb>();
+                    return new Partner.CariSource(Core.Partner.CariContract.SourceId(db.Options.Host, db.Options.Port, db.Options.Database),
+                        new CustomerSnapshotReader(db).ReadAllAsync);
+                }
+                catch (CompanyUnavailableException ex)
+                {
+                    log.LogError("Cari eşitlemesi: şirket {Company} kullanılamıyor: {Reason}", c.Code, ex.Message);
+                    return null;
+                }
+            })).ToList();
+        // Yanlış ayar fatura işini durdurmasın: yalnız o şirketin cari ucu kapalı kalır
+        foreach (var code in partner.CariCompanies.Where(code => rt.Catalog.Find(code) is null || !partner.AllowsCari(code, rt.Catalog.Default.Code)))
+            log.LogWarning("PARTNER_CARI_COMPANIES: {Code} panel şirketleri arasında değil (PARTNER_COMPANIES); cari eşitlemesi bu şirket için kapalı.", code);
+        return new Partner.CariSnapshotService(companies, partner.CariCompanies.Count > 0, log);
+    }
+
     /// <summary>Şirket listesi (şirket seçici): kod, ad, varsayılan mı, yazma açık mı, kullanılabilir mi.</summary>
     public static object List(CompanyRuntime rt) => new
     {

@@ -927,6 +927,158 @@ public class UzdTests
         Assert.False(PartnerOptions.Disabled.Allows("001", "001"));
     }
 
+    // ---------- cari eşitlemesi ----------
+
+    private sealed class CariRig
+    {
+        public readonly Clock Clock = new();
+        public List<CariRow> Rows = Enumerable.Range(1, 5).Select(i =>
+            CariContract.Row(i, $"PBE{i:0000}", $"Firma {i}", null, null, "1234567890", null, true, false)).ToList();
+        public bool Down;
+        public bool Broken;
+        public int Reads;
+        public readonly CariSnapshotService Service;
+
+        public CariRig(bool allow007 = false)
+        {
+            CariSource Source(string id) => new(id, _ =>
+            {
+                Reads++;
+                if (Down) throw new InvalidOperationException("wolvox kapalı");
+                return Task.FromResult<IReadOnlyList<CariRow>>(Rows.ToList());
+            });
+            Service = new CariSnapshotService(new[]
+            {
+                new CariCompany("001", true, "001", () => Broken ? null : Source("SRC1")),
+                new CariCompany("007", allow007, "007", () => Source("SRC7")),
+            }, true, NullLogger<CariSnapshotService>.Instance, () => Clock.Now);
+        }
+
+        public async Task<(int Status, System.Text.Json.JsonElement Body)> Get(int page = 1, int size = 2, string? snapshot = null,
+            string? known = null, string? company = "001")
+        {
+            var r = await Service.PageAsync(new CariSnapshotRequest { Company = company, Page = page, Size = size, SnapshotId = snapshot, KnownHash = known }, default);
+            return (r.Status, System.Text.Json.JsonDocument.Parse(InvoiceJson.Serialize(r.Body)).RootElement.Clone());
+        }
+    }
+
+    [Fact]
+    public void Cari_SatirKurallari_VeOzet()
+    {
+        var company = CariContract.Row(1, " K1 ", "  ACME A.Ş. ", "x", "y", " 123 456 ", "  ", false, true);
+        Assert.Equal(("K1", "ACME A.Ş.", "123 456", (string?)null, false, true),
+            (company.Code, company.Name, company.TaxNumber, company.TcNumber, company.Active, company.Deleted));
+        Assert.Equal("Ali Veli", CariContract.Row(2, "K2", "", " Ali ", "Veli", null, null, true, false).Name);
+        Assert.Equal("", CariContract.Row(3, null, null, null, null, null, null, true, false).Name);
+        Assert.Equal(250, CariContract.Row(4, "K4", new string('a', 300), null, null, null, null, true, false).Name.Length);
+
+        var a = CariContract.Row(1, "A", "a", null, null, null, null, true, false);
+        var b = CariContract.Row(2, "B", "b", null, null, null, null, true, false);
+        Assert.Equal(CariContract.Hash(new[] { a, b }), CariContract.Hash(new[] { b, a }));
+        Assert.NotEqual(CariContract.Hash(new[] { a, b }), CariContract.Hash(new[] { a }));
+        foreach (var changed in new[] { b with { Code = "C" }, b with { Name = "c" }, b with { TaxNumber = "1" }, b with { TcNumber = "1" },
+                     b with { Active = false }, b with { Deleted = true } })
+            Assert.NotEqual(CariContract.Hash(new[] { a, b }), CariContract.Hash(new[] { a, changed }));
+        Assert.Equal(CariContract.SourceId("HOST", 3050, "C:\\A.FDB"), CariContract.SourceId("host", 3050, "c:\\a.fdb "));
+        Assert.NotEqual(CariContract.SourceId("host", 3050, "c:\\a.fdb"), CariContract.SourceId("host", 3050, "c:\\b.fdb"));
+    }
+
+    [Fact]
+    public async Task Cari_SayfalarAyniGoruntuden_DegisiklikSonrakiTurda()
+    {
+        var rig = new CariRig();
+        var (status, first) = await rig.Get();
+        Assert.Equal(200, status);
+        Assert.False(first.GetProperty("unchanged").GetBoolean());
+        Assert.Equal((5, 3, 1, 2), (first.GetProperty("total").GetInt32(), first.GetProperty("pages").GetInt32(),
+            first.GetProperty("page").GetInt32(), first.GetProperty("size").GetInt32()));
+        var snapshot = first.GetProperty("snapshot_id").GetString()!;
+        var item = first.GetProperty("items")[0];
+        Assert.Equal(new[] { "id", "code", "name", "tax_number", "tc_number", "active", "deleted" }, item.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, item.GetProperty("tc_number").ValueKind);
+
+        rig.Rows.RemoveAt(4);   // görüntü alındıktan sonra silinen kart bu turun sayfalarını bozmaz
+        var ids = new List<long>();
+        for (var page = 1; page <= 3; page++)
+            ids.AddRange((await rig.Get(page, snapshot: snapshot)).Body.GetProperty("items").EnumerateArray().Select(i => i.GetProperty("id").GetInt64()));
+        Assert.Equal(new long[] { 1, 2, 3, 4, 5 }, ids);
+        Assert.Equal(1, rig.Reads);
+        Assert.Equal(400, (await rig.Get(4, snapshot: snapshot)).Status);
+
+        var hash = first.GetProperty("hash").GetString()!;
+        var (_, changed) = await rig.Get(known: hash);
+        Assert.False(changed.GetProperty("unchanged").GetBoolean());
+        Assert.Equal(4, changed.GetProperty("total").GetInt32());
+        var (_, same) = await rig.Get(known: changed.GetProperty("hash").GetString());
+        Assert.True(same.GetProperty("unchanged").GetBoolean());
+        Assert.Equal("SRC1", same.GetProperty("source_id").GetString());
+        Assert.False(same.TryGetProperty("items", out _));
+    }
+
+    [Fact]
+    public async Task Cari_GoruntuSuresiDolarVeSirketeBaglidir()
+    {
+        var rig = new CariRig(allow007: true);
+        var snapshot = (await rig.Get()).Body.GetProperty("snapshot_id").GetString()!;
+        var (other, error) = await rig.Get(2, snapshot: snapshot, company: "007");
+        Assert.Equal(409, other);
+        Assert.Equal(CariContract.SnapshotExpired, error.GetProperty("error_code").GetString());
+        rig.Clock.Now = rig.Clock.Now.AddMinutes(10);
+        Assert.Equal(200, (await rig.Get(2, snapshot: snapshot)).Status);
+        rig.Clock.Now = rig.Clock.Now.AddSeconds(1);
+        Assert.Equal(409, (await rig.Get(2, snapshot: snapshot)).Status);
+        Assert.Equal(409, (await rig.Get(2, snapshot: "yok")).Status);
+    }
+
+    [Theory]
+    [InlineData("007", 1, 2, 422)]
+    [InlineData("009", 1, 2, 422)]
+    [InlineData("", 1, 2, 400)]
+    [InlineData("001", 0, 2, 400)]
+    [InlineData("001", 2, 2, 400)]   // 2. sayfa görüntü kimliği ister
+    [InlineData("001", 1, 0, 400)]
+    [InlineData("001", 1, 1001, 400)]
+    public async Task Cari_IzinVeDogrulama(string company, int page, int size, int status)
+    {
+        var rig = new CariRig();
+        Assert.Equal(status, (await rig.Get(page, size, company: company)).Status);
+        Assert.Equal(0, rig.Reads);
+    }
+
+    [Fact]
+    public async Task Cari_HataVeBosListeBasariSayilmaz()
+    {
+        var rig = new CariRig { Down = true };
+        var (status, body) = await rig.Get();
+        Assert.Equal((503, ErrorCodes.WolvoxUnavailable), (status, body.GetProperty("error_code").GetString()));
+        rig.Down = false;
+        rig.Rows.Clear();
+        Assert.Equal(503, (await rig.Get()).Status);
+        rig.Broken = true;
+        Assert.Equal(UzdErrors.CompanyUnavailable, (await rig.Get()).Body.GetProperty("error_code").GetString());
+    }
+
+    [Fact]
+    public void Cari_AyarYalnizPanelSirketleriIcinAcar()
+    {
+        PartnerOptions Options(params (string Key, string Value)[] extra)
+        {
+            var env = new Dictionary<string, string> { ["PARTNER_ENABLED"] = "true" };
+            foreach (var (k, v) in extra) env[k] = v;
+            return PartnerOptions.FromEnv(env);
+        }
+
+        Assert.Empty(Options().CariCompanies);
+        var only = Options(("PARTNER_CARI_COMPANIES", "001,007"));
+        Assert.True(only.AllowsCari("001", "001"));
+        Assert.False(only.AllowsCari("007", "001"));   // PARTNER_COMPANIES'te yok
+        var both = Options(("PARTNER_CARI_COMPANIES", "007"), ("PARTNER_COMPANIES", "001,007"));
+        Assert.True(both.AllowsCari("007", "001"));
+        Assert.False(both.AllowsCari("001", "001"));   // cari listesinde yok
+        Assert.Throws<System.Text.Json.JsonException>(() =>
+            System.Text.Json.JsonSerializer.Deserialize<CariSnapshotRequest>("{\"company\":\"001\",\"filter\":1}", InvoiceJson.Options));
+    }
+
     // ---------- kapı ----------
 
     [Theory]
