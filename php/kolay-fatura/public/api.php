@@ -569,6 +569,16 @@ if ($method === 'GET' && preg_match('#^/cards/(?:stocks|customers)/(\d{1,9})$#D'
     limit('card-read:' . strtolower($username), 600, 3600);
     forward($gateway, 'GET', $route, $username, $ip);
 }
+// Cari pasife alma / geri alma: durum ve bakiye okuma + yazım (.NET yazar; PHP WOLVOX'a bağlanmaz)
+if (($method === 'GET' || $method === 'POST') && preg_match('#^/cards/customers/(\d{1,9})/status$#D', $route)) {
+    if ($method === 'GET') {
+        limit('card-read:' . strtolower($username), 600, 3600);
+        forward($gateway, 'GET', $route, $username, $ip);
+    }
+    limit('card-status:' . strtolower($username), 600, 3600);
+    [, $raw] = body();
+    forward($gateway, 'POST', $route, $username, $ip, null, $raw);
+}
 if ($method === 'POST' && preg_match('#^/cards/(?:stocks|customers)/(\d{1,9})/update$#D', $route, $m)) {
     limit('ai:' . strtolower($username), 20, 60);
     limit('card:' . strtolower($username), 120, 3600);
@@ -646,11 +656,18 @@ switch ("$method $route") {
     case 'GET /stocks/list':
         // Cari / Stok listesi: arama + sayfa (20/50/100); WOLVOX salt okunur
         limit('cardlist:' . strtolower($username), 3000, 3600);
-        forward($gateway, 'GET', $route, $username, $ip, [
+        $query = [
             'q' => mb_substr((string)($_GET['q'] ?? ''), 0, 100),
             'page' => (string)max(1, min(100000, (int)($_GET['page'] ?? 1))),
             'size' => (string)(in_array((int)($_GET['size'] ?? 20), [20, 50, 100], true) ? (int)$_GET['size'] : 20),
-        ]);
+        ];
+        // Cari veri temizliği süzgeçleri (yalnız küçük harf anahtarlar; .NET tanımadığını yok sayar)
+        foreach (['number' => '/^[a-z]{1,16}$/D', 'missing' => '/^[a-z]{1,16}(,[a-z]{1,16}){0,9}$/D'] as $name => $pattern) {
+            if ($route === '/customers/list' && preg_match($pattern, (string)($_GET[$name] ?? ''))) {
+                $query[$name] = (string)$_GET[$name];
+            }
+        }
+        forward($gateway, 'GET', $route, $username, $ip, $query);
 
     case 'GET /customers':
     case 'GET /stocks':

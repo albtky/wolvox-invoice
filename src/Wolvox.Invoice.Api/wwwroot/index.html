@@ -1158,6 +1158,11 @@
     <div id="cl-msg"></div>
     <section class="card filter-card">
       <input id="cl-q" type="search" placeholder="Cari adı, kodu, VKN ya da TCKN ile arayın" aria-label="Ara" autocomplete="off">
+      <div class="cl-filters">
+        <div class="cl-filter-row"><span id="cl-number-label" class="muted">Vergi / TC no</span><div id="cl-number" class="cl-chips" role="group" aria-labelledby="cl-number-label"></div></div>
+        <div class="cl-filter-row"><span id="cl-missing-label" class="muted">Eksik bilgi</span><div id="cl-missing" class="cl-chips" role="group" aria-labelledby="cl-missing-label"></div></div>
+        <button id="cl-clear" class="btn btn-ghost btn-sm" type="button" hidden>Filtreleri temizle</button>
+      </div>
     </section>
     <section class="card">
       <div class="card-head">

@@ -356,8 +356,8 @@ public static class WebSetup
             return Results.Json(new { ok = true });
         }).AddEndpointFilter(Csrf);
 
-        auth.MapGet("/customers/list", async (string? q, int? page, int? size, WebInvoiceService svc, CancellationToken ct) =>
-            Results.Json(await svc.ListCustomersAsync(q, page, size, ct)));
+        auth.MapGet("/customers/list", async (string? q, int? page, int? size, string? number, string? missing, WebInvoiceService svc, CancellationToken ct) =>
+            Results.Json(await svc.ListCustomersAsync(q, page, size, number, missing, ct)));
         auth.MapGet("/stocks/list", async (string? q, int? page, int? size, WebInvoiceService svc, CancellationToken ct) =>
             Results.Json(await svc.ListStocksAsync(q, page, size, ct)));
         auth.MapGet("/customers", async (string? q, WebInvoiceService svc, CancellationToken ct) =>
@@ -546,6 +546,11 @@ public static class WebSetup
         auth.MapGet("/cards/customers/{id:long}", async (long id, WebCardService svc, CancellationToken ct) => Results.Json(await svc.GetCustomerAsync(id, ct)));
         auth.MapPost("/cards/customers/{id:long}/update", async (long id, CustomerEditRequest r, HttpContext ctx, WebCardService svc, CancellationToken ct) =>
             Results.Json(await svc.UpdateCustomerAsync(id, r, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
+        auth.MapGet("/cards/customers/{id:long}/status", async (long id, WebCardService svc, CancellationToken ct) =>
+            Results.Json(await svc.GetCustomerStatusAsync(id, ct)));
+        auth.MapPost("/cards/customers/{id:long}/status", async (long id, CustomerStatusRequest r, HttpContext ctx, WebCardService svc, CancellationToken ct) =>
+            r.Active is { } active ? Results.Json(await svc.SetCustomerActiveAsync(id, active, ctx.User.Identity!.Name!, Ip(ctx), ct))
+                : Results.BadRequest(new { error_code = "VALIDATION_ERROR", errors = new[] { "active: zorunlu" } })).AddEndpointFilter(Csrf);
         auth.MapGet("/cards/stocks/{id:long}", async (long id, WebCardService svc, CancellationToken ct) => Results.Json(await svc.GetStockAsync(id, ct)));
         auth.MapPost("/cards/stocks/{id:long}/update", async (long id, StockCardRequest r, HttpContext ctx, WebCardService svc, CancellationToken ct) =>
             Results.Json(await svc.UpdateStockAsync(id, r, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai").AddEndpointFilter(Csrf);

@@ -326,11 +326,23 @@ public sealed class WebInvoiceService(
     public async Task<object> SearchCustomersAsync(string? q, CancellationToken ct) =>
         (await directory.SearchCustomersAsync(q, 20, ct)).Select(h => CustomerDto(h.Entry, h.Suggested)).ToList();
 
-    /// <summary>Cari listesi (aktif kartlar, salt okunur): arama + sayfa (20/50/100).</summary>
-    public async Task<object> ListCustomersAsync(string? q, int? page, int? size, CancellationToken ct)
+    /// <summary>
+    /// Cari listesi (aktif kartlar, salt okunur): arama + sayfa (20/50/100) + temizlik süzgeçleri
+    /// (<paramref name="number"/>: numara durumu; <paramref name="missing"/>: virgülle eksik alanlar).
+    /// </summary>
+    public async Task<object> ListCustomersAsync(string? q, int? page, int? size, string? number, string? missing, CancellationToken ct)
     {
-        var l = await directory.ListCustomersAsync(q, page ?? 1, size ?? 20, ct);
-        return new { l.Total, l.Page, l.Size, l.Pages, Items = l.Items.Select(c => CustomerDto(c)).ToList() };
+        var r = await directory.ListCustomersAsync(q, page ?? 1, size ?? 20, Wolvox.Invoice.Core.Customer.CustomerFilter.Parse(number, missing), ct);
+        var l = r.Page;
+        return new
+        {
+            l.Total, l.Page, l.Size, l.Pages, r.Counts,
+            Items = l.Items.Select(c => new
+            {
+                c.Id, c.Code, c.Name, c.TaxNumber, c.TcNumber, c.City, EInvoice = c.EInvoiceUsage switch { 1 => "e-Fatura", 2 => "e-Arşiv", _ => null },
+                c.PublicInstitution, Currency = c.CurrencySymbol, Issues = c.Tags.OrderBy(t => t, StringComparer.Ordinal).ToList(),
+            }).ToList(),
+        };
     }
 
     /// <summary>Stok listesi (aktif kartlar, salt okunur): arama + sayfa (20/50/100). Düzenleme mevcut stok kartı düzenleme akışıyla (<c>Id</c> = BLKODU).</summary>

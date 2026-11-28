@@ -13,6 +13,12 @@ namespace Wolvox.Invoice.Api.Web;
 /// kayıt <see cref="WriteGuard"/> + ayrıca <c>WOLVOX_ALLOW_CARD_WRITE=true</c> ister (fatura yazımından bağımsız açılıp kapanır).
 /// Yazımlar tek tek (kilitle): çift tıklamada ikinci istek ilk kartı görür (aynı VKN / barkod / ad kontrolü).
 /// </summary>
+/// <summary>Cari pasife alma (active=false) / geri alma (active=true) isteği.</summary>
+public sealed class CustomerStatusRequest
+{
+    public bool? Active { get; set; }
+}
+
 /// <summary>Cari kartı düzenleme isteği (form değerleri; boş metin = alanı boşalt). Firma kartında yalnızca ünvan, kişi kartında ad + soyad dikkate alınır.</summary>
 public sealed class CustomerEditRequest
 {
@@ -39,6 +45,11 @@ public sealed class WebCardService(
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly StockCardUpdater _stockUpdater = new(db);
     private readonly CustomerCardUpdater _customerUpdater = new(db);
+    private readonly CustomerStatusUpdater _customerStatus = new(db);
+
+    /// <summary>Cari listesinden pasife alma / geri alma (varsayılan kapalı; diğer kart izinlerinden ayrı).</summary>
+    public const string CustomerPassiveFlag = "WOLVOX_ALLOW_CUSTOMER_PASSIVE";
+    public bool CustomerPassiveFlagOn => bool.TryParse(env.GetValueOrDefault(CustomerPassiveFlag), out var v) && v;
 
     public bool CardWriteFlagOn => bool.TryParse(env.GetValueOrDefault(CardWriteFlag), out var v) && v;
     public bool StockUpdateFlagOn => bool.TryParse(env.GetValueOrDefault(StockUpdateFlag), out var v) && v;
@@ -304,6 +315,101 @@ public sealed class WebCardService(
         var place = string.Join(" / ", new[] { c.District, c.City }.Where(x => !string.IsNullOrWhiteSpace(x)));
         var address = string.Join("\n", new[] { c.Address, place }.Where(x => !string.IsNullOrWhiteSpace(x)));
         return new CustomerContact(address.Length > 0 ? address : null, c.TaxOffice, c.Phone, c.Email);
+    }
+
+    private bool PreviewOnly => options.DryRun || !options.AllowDirectDbWrite;
+
+    private CardResult Unreadable(Exception ex, long id)
+    {
+        log.LogWarning("Cari durumu okunamadı ({Id}, {Error})", id, ex.GetType().Name);
+        return Fail("WOLVOX_UNAVAILABLE", new() { "WOLVOX'tan cari kartı okunamadı; biraz sonra yeniden deneyin. Kartta değişiklik yapılmadı." });
+    }
+
+    /// <summary>Pasife alma onayı için kartın durumu ve bakiyesi (salt okunur).</summary>
+    public async Task<object> GetCustomerStatusAsync(long id, CancellationToken ct)
+    {
+        CustomerStatus? s;
+        try { s = await _customerStatus.ReadAsync(id, ct); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { return Unreadable(ex, id); }
+        if (s is null) return Fail("NOT_FOUND", new() { "Cari kartı bulunamadı." });
+        return new
+        {
+            ErrorCode = (string?)null, Errors = Array.Empty<string>(),
+            Item = new { s.Id, s.Code, s.Name, Active = s.Active is null or 1, Passive = s.Active == 0, s.PassiveSince, s.Debit, s.Credit, s.Balance },
+            DryRun = PreviewOnly,
+            CanWrite = !PreviewOnly && CustomerPassiveFlagOn,
+            Blocked = !PreviewOnly && !CustomerPassiveFlagOn
+                ? $"Sunucuda cari pasife alma izni kapalı ({CustomerPassiveFlag}=true değil)." : null,
+        };
+    }
+
+    /// <summary>
+    /// Cari kartını pasife alır ya da geri aktife alır (<see cref="CustomerStatusUpdater"/>; kart silinmez). Yazım <see cref="WriteGuard"/> +
+    /// <c>WOLVOX_ALLOW_CUSTOMER_PASSIVE=true</c> ister (şirket başına <c>COMPANY_&lt;kod&gt;_</c> önekiyle); DRY_RUN'da yazılmaz.
+    /// </summary>
+    public async Task<CardResult> SetCustomerActiveAsync(long id, bool active, string user, string? ip, CancellationToken ct)
+    {
+        var action = active ? "card_customer_activate" : "card_customer_passive";
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            CustomerStatus? before;
+            try { before = await _customerStatus.ReadAsync(id, ct); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { return Unreadable(ex, id); }
+            if (before is null) return Fail("NOT_FOUND", new() { "Cari kartı bulunamadı." });
+            if (CustomerStatusUpdater.Refusal(before.Active, active) is { } refusal)
+            {
+                directory.Invalidate();   // liste eski durumu gösteriyor olabilir
+                users.Audit(user, action, "CONFLICT", ip: ip, detail: before.Code);
+                return Fail("CARD_CHANGED", new() { refusal });
+            }
+            var warnings = new List<string>();
+            if (PreviewOnly)
+            {
+                users.Audit(user, action, "DRY_RUN", ip: ip, detail: before.Code);
+                warnings.Add("Prova: DRY_RUN açık ya da yazma izni kapalı; kart WOLVOX'ta değiştirilmedi.");
+                return new CardResult(null, new(), warnings, before.Code, id, DryRun: true);
+            }
+            if (!CustomerPassiveFlagOn)
+            {
+                users.Audit(user, action, "CUSTOMER_PASSIVE_DISABLED", ip: ip, detail: before.Code);
+                return Fail("CUSTOMER_PASSIVE_DISABLED",
+                    new() { $"WOLVOX'ta cari pasife alma kapalı ({CustomerPassiveFlag}=true değil). Sunucu yöneticisi açabilir." });
+            }
+            try { WriteGuard.Ensure(options, env, db.Options, productionCapable: true); }
+            catch (InvalidOperationException ex)
+            {
+                users.Audit(user, action, "WRITE_DENIED", ip: ip, detail: ex.Message);
+                return Fail("WRITE_DENIED", new() { ex.Message });
+            }
+            try { await _customerStatus.ApplyAsync(id, active, WriteUser, DateTime.Now, ct); }
+            catch (CustomerChangedException ex)
+            {
+                users.Audit(user, action, "CONFLICT", ip: ip, detail: before.Code);
+                return Fail("CARD_CHANGED", new() { ex.Message });
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                log.LogError(ex, "Cari durumu değiştirilemedi ({Code})", before.Code);
+                users.Audit(user, action, "WOLVOX_ERROR", ip: ip, detail: $"{before.Code}: {ex.GetType().Name}");
+                return Fail("WOLVOX_ERROR", new() { "Cari kartı WOLVOX'ta değiştirilemedi (işlem geri alındı): " + ex.Message.Split('\n')[0] });
+            }
+            finally { directory.Invalidate(); }
+
+            // Yazım tamamlandı: geri okuma hatası işlemi başarısız göstermez
+            CustomerStatus? after = null;
+            try { after = await _customerStatus.ReadAsync(id, CancellationToken.None); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { log.LogWarning("Cari durumu geri okunamadı ({Error})", ex.GetType().Name); }
+            if (after?.Active != (active ? 1 : 0))
+            {
+                log.LogWarning("Cari durumu yazıldı ama geri okumada farklı: {Code}", before.Code);
+                warnings.Add("Yazıldı; geri okuma kontrolünde fark var, WOLVOX'ta kartı kontrol edin.");
+            }
+            users.Audit(user, action, "UPDATED", ip: ip, detail: $"{before.Code} (BLKODU {id}): AKTIF {before.Active?.ToString() ?? "boş"} → {(active ? 1 : 0)}");
+            log.LogInformation("Cari durumu değişti: {User} {Code} ({Id}) aktif={Active}", user, before.Code, id, active);
+            return new CardResult(null, new(), warnings, before.Code, id, Written: true);
+        }
+        finally { _writeLock.Release(); }
     }
 
     /// <summary>Düzenleme penceresi için cari kartının güncel hali (salt okunur).</summary>

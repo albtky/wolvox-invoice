@@ -6006,9 +6006,93 @@
   let listSize = 20;
   try { const v = Number(localStorage.getItem(LIST_SIZE_KEY)); if ([20, 50, 100].includes(v)) listSize = v; } catch { /* gizli pencere */ }
 
+  // Cari veri temizliği süzgeçleri: numara durumu tek seçilir, eksik bilgiler birlikte (hepsi sağlanmalı). Sayılar aramaya uyan kartlardandır.
+  const CL_NUMBER = [["", "Tümü"], ["none", "Yok"], ["bad", "Hatalı"], ["placeholder", "11111111111"], ["duplicate", "Mükerrer"], ["valid", "Düzgün"]];
+  const CL_MISSING = [["name", "Ünvan"], ["office", "Vergi dairesi"], ["address", "Adres"], ["city", "İl / ilçe"], ["phone", "Telefon"], ["email", "E-posta"]];
+  const clSel = { number: "", missing: new Set() };
+  const clFiltered = () => !!clSel.number || clSel.missing.size > 0;
+  const clQuery = () => (clSel.number ? "&number=" + clSel.number : "") + (clSel.missing.size ? "&missing=" + [...clSel.missing].join(",") : "");
+
+  function clRenderFilters(counts) {
+    if (!counts) return;   // eski sunucu
+    const chip = (group, key, label, on, pick) => el("button", {
+      type: "button", class: "cl-chip" + (on ? " active" : ""), "aria-pressed": on ? "true" : "false", "data-k": group + ":" + key,
+      onclick: () => { pick(); lst.cari.page = 1; loadList("cari"); },
+    }, label, key ? el("b", { text: String(counts[key] ?? 0) }) : null);
+    const focused = document.activeElement && document.activeElement.getAttribute("data-k");
+    clear($("cl-number")).append(...CL_NUMBER.map(([k, label]) => chip("number", k, label, clSel.number === k,
+      () => { clSel.number = clSel.number === k ? "" : k; })));
+    clear($("cl-missing")).append(...CL_MISSING.map(([k, label]) => chip("missing", k, label, clSel.missing.has(k),
+      () => { if (!clSel.missing.delete(k)) clSel.missing.add(k); })));
+    $("cl-clear").hidden = !clFiltered();
+    if (focused) { const b = document.querySelector('#customer-list-view [data-k="' + focused + '"]'); if (b) b.focus(); }
+  }
+
+  /** Satır etiketleri: numara sorunu ve boş ünvan her zaman; diğer eksikler yalnız o filtre seçiliyken. */
+  function clIssueTags(it) {
+    const has = (k) => (it.issues || []).includes(k);
+    const tags = [];
+    if (has("name")) tags.push(badge("Ünvan yok", "badge-danger"));
+    if (has("none")) tags.push(badge("Numara yok", "badge-warn"));
+    else if (has("placeholder")) tags.push(badge("Geçici numara", "badge-danger"));
+    else if (has("bad")) tags.push(badge("Hatalı numara", "badge-danger"));
+    if (has("duplicate")) tags.push(badge("Mükerrer numara", "badge-warn"));
+    for (const [k, label] of CL_MISSING) if (k !== "name" && clSel.missing.has(k) && has(k)) tags.push(badge(label + " yok", ""));
+    return tags;
+  }
+
+  // Pasife al: satır altında iki adımlı onay (confirm() gömülü tarayıcıda görünmez). Sunucu durumu ve izni yeniden denetler.
+  async function clAskPassive(it, row) {
+    for (const old of document.querySelectorAll("#cl-list .cl-confirm")) old.remove();
+    const box = el("div", { class: "cl-confirm" }, el("div", { class: "row muted" }, el("span", { class: "spinner" }), "Kart kontrol ediliyor…"));
+    row.append(box);
+    const close = el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Vazgeç", onclick: () => box.remove() });
+    const fail = (list) => { clear(box); alerts(box, list, "alert-error"); box.append(el("div", { class: "cl-confirm-actions" }, close)); };
+    let d;
+    try { d = await api("/cards/customers/" + it.id + "/status"); } catch (e) { fail([e.message]); return; }
+    if (!box.isConnected) return;
+    if (d.error_code || !d.item) { fail(d.errors && d.errors.length ? d.errors : ["Kart okunamadı."]); return; }
+    const s = d.item, label = s.code + " · " + (s.name || "ünvansız");
+    if (!s.active) { fail([s.passive ? "Bu cari zaten pasif." : "Bu cari WOLVOX'ta farklı bir durumda; WOLVOX'tan değiştirin."]); return; }
+    const yes = el("button", { class: "btn btn-danger-solid btn-sm", type: "button", text: d.dry_run ? "Evet, prova et" : "Evet, pasife al",
+      disabled: d.blocked ? "disabled" : null, onclick: () => clSetActive(it.id, label, false, box) });
+    clear(box).append(...[
+      el("strong", { text: label + " pasife alınsın mı?" }),
+      el("div", { class: "muted", text: "Kart silinmez; faturaları ve geçmişi durur. Listeden ve fatura aramasından çıkar, gerekirse geri alınır." }),
+      Math.abs(s.balance) >= 0.01 ? el("div", { class: "alert alert-warn" }, el("div", { text: "Açık bakiyesi var: " + TL(Math.abs(s.balance)) + (s.balance > 0 ? " borçlu." : " alacaklı.") })) : null,
+      d.blocked ? el("div", { class: "alert alert-warn" }, el("div", { text: d.blocked })) : null,
+      el("div", { class: "cl-confirm-actions" }, yes, close),
+    ].filter(Boolean));
+  }
+
+  /** Pasife al (active=false) ya da geri al (active=true); sonuç liste üstünde gösterilir. */
+  async function clSetActive(id, label, active, box) {
+    for (const b of box.querySelectorAll("button")) b.disabled = true;
+    let r;
+    try { r = await api("/cards/customers/" + id + "/status", { method: "POST", body: { active } }); }
+    catch (e) { r = { error_code: "NETWORK", errors: [e.message + " Sonucu listeyi yenileyip kontrol edin."] }; }
+    if (r.error_code) {
+      clear(box); alerts(box, r.errors && r.errors.length ? r.errors : ["İşlem yapılamadı."], "alert-error");
+      box.append(el("div", { class: "cl-confirm-actions" }, el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Kapat",
+        onclick: () => { box.remove(); loadList("cari"); } })));
+      return;
+    }
+    await loadList("cari");
+    const msg = clear($("cl-msg"));
+    alerts(msg, r.written ? [label + (active ? " yeniden aktife alındı." : " pasife alındı.")] : [], "alert-ok");
+    alerts(msg, r.warnings, "alert-warn");
+    if (r.written && !active) {
+      const undo = el("div", { class: "cl-undo" });
+      undo.append(el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Geri al",
+        onclick: () => clSetActive(id, label, true, undo) }));
+      msg.append(undo);
+    }
+    msg.scrollIntoView({ block: "nearest" });
+  }
+
   function listRow(kind, it) {
     if (kind === "cari") {
-      const tags = [];
+      const tags = clIssueTags(it);
       if (it.e_invoice) tags.push(badge(it.e_invoice, "badge-info"));
       if (it.public_institution) tags.push(badge("Kamu", "badge-warn"));
       if (it.currency) tags.push(badge("Döviz " + it.currency, ""));
@@ -6017,7 +6101,9 @@
           el("small", { class: "muted", text: [it.code, it.tax_number ? "VKN " + it.tax_number : it.tc_number ? "TCKN " + it.tc_number : null, it.city].filter(Boolean).join(" · ") })),
         el("div", { class: "ct-sess-end" }, ...tags,
           el("button", { class: "btn btn-ghost btn-sm", type: "button", title: "Cari kartını düzenle (ünvan, adres, telefon, e-posta…)", text: "Düzenle",
-            onclick: () => { cu.onSaved = async (msgs) => { await loadList("cari"); alerts(clear($("cl-msg")), msgs, "alert-ok"); }; cuOpen(it); } })));
+            onclick: () => { cu.onSaved = async (msgs) => { await loadList("cari"); alerts(clear($("cl-msg")), msgs, "alert-ok"); }; cuOpen(it); } }),
+          el("button", { class: "btn btn-ghost btn-sm cl-passive", type: "button", title: "Cariyi pasife al (kart silinmez)", text: "Pasife al",
+            onclick: (ev) => clAskPassive(it, ev.currentTarget.closest(".ct-sess")) })));
     }
     return el("div", { class: "ct-sess" },
       el("div", { class: "ct-sess-main" }, el("strong", { text: it.name || it.code }),
@@ -6032,10 +6118,13 @@
     const L = lst[kind], p = L.pre, d = L.data;
     const list = clear($(p + "-list"));
     if (!d) return;
-    $(p + "-count").textContent = d.total + (kind === "cari" ? " cari" : " stok");
+    const all = kind === "cari" && clFiltered() && d.counts ? " (" + d.counts.all + " içinde)" : "";
+    $(p + "-count").textContent = d.total + (kind === "cari" ? " cari" : " stok") + all;
+    if (kind === "cari") clRenderFilters(d.counts);
     const from = d.total ? (d.page - 1) * d.size + 1 : 0;
     $(p + "-range").textContent = d.total ? from + "–" + Math.min(d.total, d.page * d.size) + " arası gösteriliyor" + (L.q ? " (arama: " + L.q + ")" : "") : "";
-    if (!d.items.length) list.append(el("div", { class: "list-empty", text: L.q ? "Aramayla eşleşen kayıt yok." : "Kayıt yok." }));
+    if (!d.items.length) list.append(el("div", { class: "list-empty",
+      text: kind === "cari" && clFiltered() ? "Bu filtrelere uyan cari yok." : L.q ? "Aramayla eşleşen kayıt yok." : "Kayıt yok." }));
     else list.append(el("div", { class: "ct-sessions" }, d.items.map((it) => listRow(kind, it))));
     $(p + "-pager").hidden = d.pages <= 1;
     $(p + "-page").textContent = "Sayfa " + d.page + " / " + d.pages;
@@ -6046,7 +6135,7 @@
   async function loadList(kind) {
     const L = lst[kind], seq = ++L.seq, msg = clear($(L.pre + "-msg"));
     let r;
-    try { r = await api(L.path + "?q=" + encodeURIComponent(L.q) + "&page=" + L.page + "&size=" + listSize); }
+    try { r = await api(L.path + "?q=" + encodeURIComponent(L.q) + "&page=" + L.page + "&size=" + listSize + (kind === "cari" ? clQuery() : "")); }
     catch (e) { if (seq === L.seq) alerts(msg, [e.message], "alert-error"); return; }
     if (seq !== L.seq) return;
     if (r.error_code) { alerts(msg, r.errors, "alert-error"); return; }
@@ -6072,6 +6161,7 @@
     }
   }
   initLists();
+  $("cl-clear").addEventListener("click", () => { clSel.number = ""; clSel.missing.clear(); lst.cari.page = 1; loadList("cari"); });
   initCustomerEdit();
 
   // ---------- Banka hareketleri (Faz 1): ekstreyi tarayıcıda oku → içeri al → karşı tarafı cariye eşle (WOLVOX'a yazmaz) ----------

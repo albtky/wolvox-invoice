@@ -66,8 +66,8 @@ public static class GatewaySetup
         // Şirket listesi (şirket seçici); şirketten bağımsız
         g.MapGet("/companies", (CompanyRuntime rt) => Results.Json(CompanySetup.List(rt)));
 
-        g.MapGet("/customers/list", async (string? q, int? page, int? size, WebInvoiceService svc, CancellationToken ct) =>
-            Results.Json(await svc.ListCustomersAsync(q, page, size, ct)));
+        g.MapGet("/customers/list", async (string? q, int? page, int? size, string? number, string? missing, WebInvoiceService svc, CancellationToken ct) =>
+            Results.Json(await svc.ListCustomersAsync(q, page, size, number, missing, ct)));
         g.MapGet("/stocks/list", async (string? q, int? page, int? size, WebInvoiceService svc, CancellationToken ct) =>
             Results.Json(await svc.ListStocksAsync(q, page, size, ct)));
         g.MapGet("/customers", async (string? q, WebInvoiceService svc, CancellationToken ct) =>
@@ -265,6 +265,11 @@ public static class GatewaySetup
         g.MapGet("/cards/customers/{id:long}", async (long id, WebCardService svc, CancellationToken ct) => Results.Json(await svc.GetCustomerAsync(id, ct)));
         g.MapPost("/cards/customers/{id:long}/update", async (long id, CustomerEditRequest r, HttpContext ctx, WebCardService svc, CancellationToken ct) =>
             Results.Json(await svc.UpdateCustomerAsync(id, r, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
+        g.MapGet("/cards/customers/{id:long}/status", async (long id, WebCardService svc, CancellationToken ct) =>
+            Results.Json(await svc.GetCustomerStatusAsync(id, ct)));
+        g.MapPost("/cards/customers/{id:long}/status", async (long id, CustomerStatusRequest r, HttpContext ctx, WebCardService svc, CancellationToken ct) =>
+            r.Active is { } active ? Results.Json(await svc.SetCustomerActiveAsync(id, active, AuditUser(ctx), ClientIp(ctx), ct))
+                : Results.BadRequest(new { error_code = "VALIDATION_ERROR", errors = new[] { "active: zorunlu" } }));
         g.MapGet("/cards/stocks/{id:long}", async (long id, WebCardService svc, CancellationToken ct) => Results.Json(await svc.GetStockAsync(id, ct)));
         g.MapPost("/cards/stocks/{id:long}/update", async (long id, StockCardRequest r, HttpContext ctx, WebCardService svc, CancellationToken ct) =>
             Results.Json(await svc.UpdateStockAsync(id, r, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");

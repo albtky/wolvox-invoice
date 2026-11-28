@@ -1,4 +1,5 @@
 using System.Globalization;
+using Wolvox.Invoice.Core.Customer;
 using Wolvox.Invoice.Core.Text;
 
 namespace Wolvox.Invoice.Adapters.Wolvox;
@@ -14,7 +15,28 @@ public sealed class WolvoxDirectory(WolvoxReadOnlyDb db, TimeSpan? ttl = null)
         string? CurrencySymbol = null,   // CARI.DOVIZ_BIRIMI, yalnızca DOVIZ_KULLAN=1 ise (ör. "$")
         int? EInvoiceAccount = null)     // CARI.EFATURA_HESAP: 2 = varsayılan USD belge
     {
+        // Yalnız liste ve veri temizliği süzgeçleri için
+        public string? TaxOffice { get; init; }
+        public string? Address { get; init; }
+        public string? District { get; init; }
+        public string? Phone { get; init; }       // TEL1, yoksa CEP_TEL, yoksa TEL2
+        public string? Email { get; init; }
+
+        /// <summary>Uyduğu süzgeç anahtarları (<see cref="CustomerQuality"/>); liste yüklenirken hesaplanır.</summary>
+        public IReadOnlySet<string> Tags { get; init; } = new HashSet<string>();
+
         internal string Key { get; init; } = "";
+    }
+
+    /// <summary>Kartlara süzgeç etiketlerini ekler (mükerrer numara tüm aktif kartlara göre).</summary>
+    private static List<CustomerEntry> Tagged(List<CustomerEntry> cards)
+    {
+        var shared = CustomerQuality.SharedNumbers(cards.Select(c => (c.TaxNumber, c.TcNumber)));
+        return cards.Select(c => c with
+        {
+            Tags = CustomerQuality.Tags(new CustomerQualityInput(c.Name, c.TaxNumber, c.TcNumber, c.TaxOffice, c.Address, c.City, c.District,
+                c.Phone, c.Email), shared),
+        }).ToList();
     }
 
     public sealed record StockEntry(long Id, string Code, string Name, string? Barcode, string? Unit, decimal? VatRate)
@@ -79,6 +101,9 @@ public sealed class WolvoxDirectory(WolvoxReadOnlyDb db, TimeSpan? ttl = null)
     /// <summary>Liste sayfası: toplam kayıt ve istenen sayfa (1'den başlar; son sayfadan öteye gidilirse son sayfa).</summary>
     public sealed record Listing<T>(IReadOnlyList<T> Items, int Total, int Page, int Size, int Pages);
 
+    /// <summary>Süzgeçli cari sayfası. <see cref="Counts"/>: aramaya uyan kartlarda anahtar başına sayı ("all" = hepsi).</summary>
+    public sealed record CustomerListing(Listing<CustomerEntry> Page, IReadOnlyDictionary<string, int> Counts);
+
     private static Listing<T> Slice<T>(IReadOnlyList<T> sorted, int page, int size)
     {
         size = size is 20 or 50 or 100 ? size : 20;
@@ -88,12 +113,33 @@ public sealed class WolvoxDirectory(WolvoxReadOnlyDb db, TimeSpan? ttl = null)
     }
 
     /// <summary>Aktif cariler (arama boşsa ada göre, doluysa arama puanına göre), sayfalı. Öneri ("bunu mu demek istediniz") listelenmez.</summary>
-    public async Task<Listing<CustomerEntry>> ListCustomersAsync(string? query, int page, int size, CancellationToken ct = default)
+    public async Task<Listing<CustomerEntry>> ListCustomersAsync(string? query, int page, int size, CancellationToken ct = default) =>
+        (await ListCustomersAsync(query, page, size, null, ct)).Page;
+
+    /// <summary>Arama + temizlik süzgeçleri. Aramasız "mükerrer numara" süzgecinde aynı numaralı kartlar yan yana gelir.</summary>
+    public async Task<CustomerListing> ListCustomersAsync(string? query, int page, int size, CustomerFilter? filter, CancellationToken ct = default)
+    {
+        var found = await SearchListAsync(query, ct);
+        var counts = CustomerQuality.NumberKeys.Concat(CustomerQuality.MissingKeys).ToDictionary(k => k, k => found.Count(c => c.Tags.Contains(k)));
+        counts["all"] = found.Count;
+        if (filter is null || filter.IsEmpty) return new CustomerListing(Slice(found, page, size), counts);
+        var matched = found.Where(c => filter.Matches(c.Tags)).ToList();
+        if (filter.Number == CustomerQuality.NumberDuplicate && TurkishSearch.Tokens(query).Length == 0)
+        {
+            var shared = CustomerQuality.SharedNumbers((await CustomersAsync(ct)).Select(c => (c.TaxNumber, c.TcNumber)));
+            matched = matched.OrderBy(c => CustomerQuality.Numbers(c.TaxNumber, c.TcNumber).Where(shared.Contains).Min(StringComparer.Ordinal),
+                StringComparer.Ordinal).ThenBy(c => c.Name, TrOrder).ToList();
+        }
+        return new CustomerListing(Slice(matched, page, size), counts);
+    }
+
+    /// <summary>Aramaya uyan aktif cariler, listelenme sırasıyla.</summary>
+    private async Task<List<CustomerEntry>> SearchListAsync(string? query, CancellationToken ct)
     {
         var all = await CustomersAsync(ct);
         var tokens = TurkishSearch.Tokens(query);
-        if (tokens.Length == 0) return Slice(all.OrderBy(c => c.Name, TrOrder).ToList(), page, size);
-        var hits = all
+        if (tokens.Length == 0) return all.OrderBy(c => c.Name, TrOrder).ToList();
+        return all
             .Select(c =>
             {
                 var exact = TurkishSearch.ExactKey(query!, c.Code) || TurkishSearch.ExactKey(query!, c.TaxNumber) || TurkishSearch.ExactKey(query!, c.TcNumber);
@@ -102,7 +148,6 @@ public sealed class WolvoxDirectory(WolvoxReadOnlyDb db, TimeSpan? ttl = null)
             .Where(h => h.Score > 0)
             .OrderByDescending(h => h.Score).ThenBy(h => h.Entry.Name, TrOrder)
             .Select(h => h.Entry).ToList();
-        return Slice(hits, page, size);
     }
 
     /// <summary>Aktif stoklar (arama boşsa ada göre), sayfalı.</summary>
@@ -126,7 +171,7 @@ public sealed class WolvoxDirectory(WolvoxReadOnlyDb db, TimeSpan? ttl = null)
     /// <summary>Önbelleği verilen kartlarla doldurur: yalnızca testler (Firebird olmadan servis testi; <c>ttl</c> uzun verilmelidir). Üretimde çağrılmaz.</summary>
     public void Prime(IEnumerable<CustomerEntry> customers, IEnumerable<StockEntry> stocks)
     {
-        _customers = (DateTime.UtcNow, customers.Select(c => c with { Key = TurkishSearch.Normalize(c.Name) }).ToList());
+        _customers = (DateTime.UtcNow, Tagged(customers.Select(c => c with { Key = TurkishSearch.Normalize(c.Name) }).ToList()));
         _stocks = (DateTime.UtcNow, stocks.Select(s => s with { Key = TurkishSearch.Normalize(s.Name) }).ToList());
     }
 
@@ -160,7 +205,7 @@ public sealed class WolvoxDirectory(WolvoxReadOnlyDb db, TimeSpan? ttl = null)
             if (_customers is { } c2 && DateTime.UtcNow - c2.At < _ttl) return c2.Items;
             var items = await db.QueryAsync("""
                 SELECT BLKODU, CARIKODU, TICARI_UNVANI, ADI, SOYADI, VERGI_NO, TC_KIMLIK_NO, ILI_1, EFATURA_KULLAN, KAMU_KURUMU,
-                       DOVIZ_KULLAN, DOVIZ_BIRIMI, EFATURA_HESAP
+                       DOVIZ_KULLAN, DOVIZ_BIRIMI, EFATURA_HESAP, VERGI_DAIRESI, ADRESI_1, ILCESI_1, TEL1, CEP_TEL, TEL2, E_MAIL
                 FROM CARI WHERE COALESCE(SILINDI, 0) = 0 AND COALESCE(AKTIF, 1) = 1
                 """, null, async r =>
             {
@@ -175,10 +220,19 @@ public sealed class WolvoxDirectory(WolvoxReadOnlyDb db, TimeSpan? ttl = null)
                         Blank(WolvoxReadOnlyDb.GetString(r, 5)), Blank(WolvoxReadOnlyDb.GetString(r, 6)), Blank(WolvoxReadOnlyDb.GetString(r, 7)),
                         WolvoxReadOnlyDb.GetInt(r, 8), WolvoxReadOnlyDb.GetInt(r, 9) == 1,
                         WolvoxReadOnlyDb.GetInt(r, 10) == 1 ? Blank(WolvoxReadOnlyDb.GetString(r, 11)) : null,
-                        WolvoxReadOnlyDb.GetInt(r, 12)) { Key = TurkishSearch.Normalize(name) });
+                        WolvoxReadOnlyDb.GetInt(r, 12))
+                    {
+                        Key = TurkishSearch.Normalize(name),
+                        TaxOffice = Blank(WolvoxReadOnlyDb.GetString(r, 13)), Address = Blank(WolvoxReadOnlyDb.GetString(r, 14)),
+                        District = Blank(WolvoxReadOnlyDb.GetString(r, 15)),
+                        Phone = Blank(WolvoxReadOnlyDb.GetString(r, 16)) ?? Blank(WolvoxReadOnlyDb.GetString(r, 17))
+                            ?? Blank(WolvoxReadOnlyDb.GetString(r, 18)),
+                        Email = Blank(WolvoxReadOnlyDb.GetString(r, 19)),
+                    });
                 }
                 return list;
             }, ct);
+            items = Tagged(items);
             _customers = (DateTime.UtcNow, items);
             return items;
         }
