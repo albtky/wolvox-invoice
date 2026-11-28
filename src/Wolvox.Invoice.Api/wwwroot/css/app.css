@@ -570,6 +570,33 @@ ul.pd-list { margin: .4rem 0 0; padding-left: 1.2rem; display: flex; flex-direct
 .uz-actions { margin-top: 1rem; }
 .uz-action-area { display: flex; flex-direction: column; gap: .7rem; }
 .uz-buttons { display: flex; flex-wrap: wrap; gap: .6rem; }
+.uz-adjusted { margin-bottom: .8rem; overflow-wrap: anywhere; }
+/* Kalem düzenleme */
+.uz-tools { margin-bottom: .6rem; }
+.uz-edit td { vertical-align: top; }
+.uz-edit .uz-check { width: 2.2rem; }
+.uz-edit .uz-check input { width: 18px; height: 18px; min-height: 0; margin-top: .6rem; }
+.uz-edit .uz-title { width: 60%; }
+.uz-edit .uz-title input { width: 100%; min-width: 14rem; }
+.uz-edit .uz-amount input { width: 9rem; text-align: right; font-variant-numeric: tabular-nums; }
+.uz-totals .uz-diff { color: var(--danger); font-weight: 700; overflow-wrap: anywhere; max-width: 24rem; }
+.uz-reason { margin-bottom: .8rem; }
+.uz-reason[hidden] { display: none; }
+.uz-save { margin-top: .6rem; }
+@media (max-width: 640px) {
+  /* Dar ekranda her kalem kart gibi: seçim · talep · sil, altında açıklama ve tutar (yatay kaydırma yok) */
+  .uz-edit thead { display: none; }
+  .uz-edit, .uz-edit tbody { display: block; width: 100%; }
+  .uz-edit tr { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "check ticket actions" "title title title" "amount amount amount"; gap: .4rem .6rem; padding: .7rem; border-bottom: 1px solid var(--border); }
+  .uz-edit td { display: block; width: auto; padding: 0; border: 0; min-width: 0; }
+  .uz-edit td:nth-child(2) { grid-area: ticket; overflow-wrap: anywhere; }
+  .uz-edit .uz-check { grid-area: check; width: auto; }
+  .uz-edit .actions { grid-area: actions; }
+  .uz-edit .uz-title { grid-area: title; width: auto; }
+  .uz-edit .uz-title input { min-width: 0; }
+  .uz-edit .uz-amount { grid-area: amount; }
+  .uz-edit .uz-amount input { width: 100%; }
+}
 
 /* Modül Ayarları: pasif modül menüde / sayfada görünmez (hidden özniteliğine dokunmaz; başka kodlar onu kullanır) */
 .module-off { display: none !important; }

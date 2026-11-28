@@ -101,6 +101,13 @@ public sealed class UzdRejectRequest
     public string? Reason { get; set; }
 }
 
+public sealed class UzdLinesRequest
+{
+    public string? ContentHash { get; set; }
+    public List<UzdEditLine>? Lines { get; set; }
+    public string? Reason { get; set; }
+}
+
 public static class PartnerSetup
 {
     /// <summary>Panel portunda kimlik: anahtar (sabit zamanlı) ve hız sınırı. Reddedilirse yanıt yazılmıştır.</summary>
@@ -184,6 +191,13 @@ public static class PartnerSetup
                 var (result, status) = await svc.ApproveAsync(externalId, body.ContentHash, body.ConfirmNotInWolvox, body.ExchangeRate,
                     CancellationToken.None);
                 users.Audit(auditUser(ctx), "invoice", status?.ToString() ?? $"HTTP_{result.Status}", externalId, ip(ctx));
+                return Json(result);
+            }));
+        post(b.MapPost("/uzd/invoices/{externalId}/lines",
+            async (string externalId, UzdLinesRequest body, HttpContext ctx, UzdService svc, WebUserStore users, CancellationToken ct) =>
+            {
+                var result = await svc.EditLinesAsync(externalId, body.ContentHash, body.Lines, body.Reason, user(ctx), ct);
+                users.Audit(auditUser(ctx), "uzd_edit", result.Status == 200 ? "OK" : $"HTTP_{result.Status}", externalId, ip(ctx));
                 return Json(result);
             }));
         post(b.MapPost("/uzd/invoices/{externalId}/reject",

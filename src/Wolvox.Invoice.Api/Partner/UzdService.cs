@@ -206,6 +206,7 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
             customer = p.CustomerCode is null ? null : new { wolvox_code = p.CustomerCode, name = p.CustomerName },
             totals = p.GrossKurus is null ? null : new { net_kurus = p.NetKurus, vat_kurus = p.VatKurus, gross_kurus = p.GrossKurus, vat_rate = p.VatRate },
             warnings = p.Warnings,
+            adjustment = PanelAdjustment(p),
         });
     }
 
@@ -325,7 +326,36 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
                 checked_at = p.EdmCheckedAt?.ToLocalTime(), check_failed = written && p.EdmCheckFailed,
             },
             alerts = view.Alerts,
+            adjustment = PanelAdjustment(p),
         };
+    }
+
+    /// <summary>Panele bildirilen kalem düzenlemesi (açıklama ve kullanıcı adı gönderilmez). Panelden geldiği gibiyse null.</summary>
+    private object? PanelAdjustment(UzdRecord p)
+    {
+        var (adjustment, body, lines) = EffectiveLines(p);
+        if (adjustment is null || body is null || UzdContract.SameAsOriginal(body, lines)) return null;
+        // lines[].ticket_nos ile removed birlikte gönderilen her talebi tam bir kez kapsar; sum(lines.amount_kurus) = net_kurus
+        return new
+        {
+            version = adjustment.Version,
+            panel_net_kurus = body.NetTotalKurus,
+            net_kurus = p.NetKurus,
+            reason = adjustment.Reason,
+            at = adjustment.At.ToLocalTime(),
+            lines = lines.Select(l => new { ticket_nos = l.TicketNos, amount_kurus = l.AmountKurus }).ToList(),
+            removed = UzdContract.RemovedTickets(body, lines).Select(t => new { ticket_no = t, reason = adjustment.Reason }).ToList(),
+        };
+    }
+
+    /// <summary>Faturaya gidecek kalemler: Mila'da düzenlendiyse onlar, yoksa panelin gönderdikleri.</summary>
+    private (UzdAdjustment? Adjustment, UzdRequest? Body, IReadOnlyList<UzdEditLine> Lines) EffectiveLines(UzdRecord p)
+    {
+        var adjustment = store.UzdAdjustmentOf(p.ExternalId);
+        var (body, _) = UzdContract.Parse(p.BodyJson);
+        IReadOnlyList<UzdEditLine> lines = adjustment is not null ? UzdContract.ReadLines(adjustment.LinesJson)
+            : body is not null ? UzdContract.OriginalLines(body) : new List<UzdEditLine>();
+        return (adjustment, body, lines);
     }
 
     private static object? ErrorOf(UzdRecord p, UzdView view) =>
@@ -354,29 +384,97 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
         if (p is null) return Error(404, ErrorCodes.NotFound, "Kayıt bulunamadı.");
         await RefreshAsync(new[] { p }, forceEdm: false, ct, onlyStaleEdm: true);
         p = store.UzdGet(externalId)!;
-        var (body, _) = UzdContract.Parse(p.BodyJson);
+        var (adjustment, body, lines) = EffectiveLines(p);
         var lineIds = store.UzdLines(externalId).ToDictionary(l => l.TicketNo, l => l.WolvoxLineId);
+        var dates = body?.Lines.ToDictionary(l => l.TicketNo, l => l.Date) ?? new();
+        var adjusted = adjustment is not null && body is not null && !UzdContract.SameAsOriginal(body, lines);
         return new UzdResult(200, new
         {
             source = UzdContract.Label,
             record = Summary(p),
-            content_hash = p.BodyHash,
+            content_hash = UzdContract.ContentHash(p.BodyHash, adjustment?.LinesJson),
+            can_edit = CanEdit(p, UzdStatus.Derive(p, backend.Record(externalId), Now)),
             invoice_note = body is null ? null : UzdContract.InvoiceNote(body),
-            lines = body?.Lines.Select(l => new
+            lines = lines.Select(l => new
+            {
+                ticket_nos = l.TicketNos, date = l.TicketNos.Count == 1 ? dates.GetValueOrDefault(l.TicketNos[0]) : null,
+                title = l.Title.Trim(), amount_kurus = l.AmountKurus,
+                wolvox_line_id = lineIds.GetValueOrDefault(l.TicketNos[0]),
+            }).ToList(),
+            original_lines = body?.Lines.Select(l => new
             {
                 ticket_no = l.TicketNo, date = l.Date, title = l.Title.Trim(), amount_kurus = l.AmountKurus,
-                wolvox_line_id = lineIds.GetValueOrDefault(l.TicketNo),
             }).ToList(),
+            adjustment = !adjusted ? null : new
+            {
+                panel_net_kurus = body!.NetTotalKurus,
+                reason = adjustment!.Reason,
+                by = adjustment.By,
+                at = adjustment.At,
+                removed_ticket_nos = UzdContract.RemovedTickets(body, lines),
+            },
         });
+    }
+
+    private static bool CanEdit(UzdRecord p, UzdView view) =>
+        p.ClosedAt is null && p.Intake == "accepted" && view.State == UzdStates.PendingApproval;
+
+    /// <summary>
+    /// Onaydan önce kalem düzenleme / birleştirme / çıkarma. Yalnız depoya yazar (WOLVOX'a dokunmaz); düzenlenen kalemler onayda
+    /// fatura isteğine uygulanır. Toplam değişirse ya da talep çıkarılırsa gerekçe zorunlu.
+    /// </summary>
+    public async Task<UzdResult> EditLinesAsync(string externalId, string? contentHash, IReadOnlyList<UzdEditLine>? lines, string? reason,
+        string user, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var p = store.UzdGet(externalId);
+            if (p is null) return Error(404, ErrorCodes.NotFound, "Kayıt bulunamadı.");
+            var view = UzdStatus.Derive(p, backend.Record(externalId), Now);
+            if (!CanEdit(p, view))
+                return Error(409, ErrorCodes.RevisionNotAllowed, $"Yalnız onay bekleyen taslağın kalemleri düzenlenebilir (durum: {view.State}).");
+            var adjustment = store.UzdAdjustmentOf(externalId);
+            if (!string.Equals(contentHash, UzdContract.ContentHash(p.BodyHash, adjustment?.LinesJson), StringComparison.Ordinal))
+                return Error(409, "CONTENT_CHANGED", "Gönderim siz bakarken değişti; ayrıntıyı yeniden açın.");
+            var (body, _) = UzdContract.Parse(p.BodyJson);
+            if (body is null || p.VatRate is not { } vat) return Error(409, ErrorCodes.RevisionNotAllowed, "Saklanan gönderim okunamadı.");
+            var problems = UzdContract.EditProblems(body, lines);
+            if (problems.Count > 0) return Error(422, ErrorCodes.ValidationError, problems);
+
+            var clean = lines!.Select(l => new UzdEditLine { TicketNos = l.TicketNos.ToList(), Title = l.Title.Trim(), AmountKurus = l.AmountKurus })
+                .ToList();
+            var changed = !UzdContract.SameAsOriginal(body, clean);
+            var text = reason?.Trim() ?? "";
+            var required = UzdContract.ReasonRequired(body, clean);
+            if (text.Length > 500 || text.Any(c => char.IsControl(c) && c is not ('\n' or '\r')) || (required && text.Length < 3))
+                return Error(422, ErrorCodes.ValidationError, required
+                    ? "Toplam değişti ya da talep çıkarıldı: 3-500 karakterlik gerekçe girin."
+                    : "Gerekçe en fazla 500 karakter olmalı.");
+
+            var invoice = UzdContract.ToInvoice(body, settings.StockCode ?? "-", "ADET", vat, null);
+            UzdContract.ApplyLines(invoice, clean);
+            var calc = InvoiceCalculator.Calculate(invoice, InvoiceCalculator.DefaultPrecision, options.EBelge);
+            var lineNos = body.Lines.ToDictionary(l => l.TicketNo, l => clean.FindIndex(c => c.TicketNos.Contains(l.TicketNo)) + 1);
+            store.UzdSaveAdjustment(externalId, InvoiceJson.Serialize(clean), changed && text.Length > 0 ? text : null, user,
+                clean.Sum(l => l.AmountKurus), UzdContract.Kurus(calc.VatTotal), UzdContract.Kurus(calc.GrandTotal), lineNos, Now);
+            store.Audit(Guid.NewGuid().ToString("N"), externalId, "uzd_edit", changed ? "ADJUSTED" : "RESET");
+            return new UzdResult(200, new { ok = true, external_id = externalId, adjusted = changed });
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     private object Summary(UzdRecord p)
     {
         var s = backend.Record(p.ExternalId);
         var view = UzdStatus.Derive(p, s, Now);
-        var (body, _) = UzdContract.Parse(p.BodyJson);
+        var (adjustment, body, lines) = EffectiveLines(p);
         return new
         {
+            adjusted = adjustment is not null && body is not null && !UzdContract.SameAsOriginal(body, lines),
             external_id = p.ExternalId,
             source_label = $"{UzdContract.Label} · {UzdContract.PeriodName(p.Period)}",
             period = p.Period,
@@ -386,7 +484,7 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
             customer_code = p.CustomerCode,
             customer_name = p.CustomerName,
             panel_customer_name = body?.Customer.Name,
-            line_count = body?.Lines.Count,
+            line_count = lines.Count,
             net_kurus = p.NetKurus,
             vat_kurus = p.VatKurus,
             gross_kurus = p.GrossKurus,
@@ -430,7 +528,8 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
             var retry = view.FailureStage == UzdStatus.StageWrite;
             if (p.ClosedAt is not null || p.Intake != "accepted" || !(view.State == UzdStates.PendingApproval || retry))
                 return (Error(409, ErrorCodes.RevisionNotAllowed, $"Bu kayıt onaylanamaz (durum: {view.State})."), null);
-            if (!string.Equals(contentHash, p.BodyHash, StringComparison.Ordinal))
+            var adjustment = store.UzdAdjustmentOf(externalId);
+            if (!string.Equals(contentHash, UzdContract.ContentHash(p.BodyHash, adjustment?.LinesJson), StringComparison.Ordinal))
                 return (Error(409, "CONTENT_CHANGED", "Gönderim siz bakarken değişti; ayrıntıyı yeniden açın."), null);
             if (retry && !confirmNotInWolvox)
                 return (Error(409, "CONFIRM_REQUIRED",
@@ -452,9 +551,11 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
             if (rate is { } r0 && (r0 <= 0 || r0 >= 10000 || decimal.Round(r0, 4) != r0))
                 return (Error(422, ErrorCodes.ValidationError, "exchange_rate: 0'dan büyük, en fazla 4 ondalık olmalı."), null);
 
-            if (retry || rate is not null)
+            // Kalem düzenlemesi bir kez yapıldıysa (geri alınmış olsa da) saklanan istek her onayda güncel kalemlerle yeniden kurulur
+            var edited = adjustment is null ? null : UzdContract.ReadLines(adjustment.LinesJson);
+            if (retry || rate is not null || edited is not null)
             {
-                var again = await backend.PrepareApprovalAsync(externalId, rate, ct);
+                var again = await backend.PrepareApprovalAsync(externalId, rate, edited, ct);
                 if (again is null || again.ErrorCode is not null)
                     return (Error(422, again?.ErrorCode ?? ErrorCodes.NotFound, again?.Errors.ToArray() ?? new[] { "Kayıt yeniden işlenemedi." }), null);
             }

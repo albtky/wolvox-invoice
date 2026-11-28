@@ -47,6 +47,7 @@ public class UzdTests
         public bool WriteFails;
         public int Writes;
         public decimal? WrittenRate;
+        public List<InvoiceItem> WrittenItems = new();
         public Dictionary<long, WolvoxWriteContextReader.InvoiceDetail> Invoices = new();
         public Dictionary<string, IReadOnlyList<string?>> Edm = new(StringComparer.OrdinalIgnoreCase);
 
@@ -67,10 +68,12 @@ public class UzdTests
         public Task<IReadOnlyList<string>> PreviewWarningsAsync(InvoiceRequest request, CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
 
-        public async Task<ProcessingResult?> PrepareApprovalAsync(string externalId, decimal? exchangeRate, CancellationToken ct)
+        public async Task<ProcessingResult?> PrepareApprovalAsync(string externalId, decimal? exchangeRate, IReadOnlyList<UzdEditLine>? lines,
+            CancellationToken ct)
         {
             var request = InvoiceJson.Deserialize(store.GetRequestJson(externalId)!);
             request.Invoice.ExchangeRate = exchangeRate;
+            if (lines is not null) UzdContract.ApplyLines(request, lines);
             return await SubmitAsync(request, store.Get(externalId)!.Status != InvoiceStatus.Failed, ct);
         }
 
@@ -86,6 +89,7 @@ public class UzdTests
                 });
             }
             Writes++;
+            WrittenItems = InvoiceJson.Deserialize(store.GetRequestJson(externalId)!).Items;
             var id = 9000 + Writes;
             store.MarkCreated(externalId, id, "A000001");
             onLines(new Dictionary<int, long> { [1] = 555 });
@@ -451,6 +455,137 @@ public class UzdTests
         Assert.Contains("\"pending\": 1", Pending());
         await rig.Service.RejectAsync(Body().ExternalId, "deneme", "muhasebe", default);
         Assert.Contains("\"pending\": 0", Pending());
+    }
+
+    // ---------- Mila'da kalem düzenleme ----------
+
+    /// <summary>Üç talepli gönderim (1000 + 1500 + 500 ₺).</summary>
+    private static UzdRequest ThreeLines()
+    {
+        var body = Body();
+        body.Lines.Clear();
+        foreach (var (ticket, amount) in new[] { (1L, 100_000L), (2L, 150_000L), (3L, 50_000L) })
+            body.Lines.Add(new UzdLine { TicketNo = ticket, Date = new DateOnly(2026, 11, (int)ticket), Title = $"Uzaktan Destek · T-{ticket}", AmountKurus = amount });
+        body.NetTotalKurus = 300_000;
+        return body;
+    }
+
+    private static async Task<(Rig Rig, string Id)> PendingThree()
+    {
+        var rig = new Rig();
+        await rig.Service.SubmitAsync(ThreeLines(), default);
+        return (rig, ThreeLines().ExternalId);
+    }
+
+    private static string Hash(Rig rig, string id) =>
+        UzdContract.ContentHash(rig.Store.UzdGet(id)!.BodyHash, rig.Store.UzdAdjustmentOf(id)?.LinesJson);
+
+    private static UzdEditLine Line(string title, long amount, params long[] tickets) =>
+        new() { Title = title, AmountKurus = amount, TicketNos = tickets.ToList() };
+
+    private static async Task<int> Edit(Rig rig, string id, string? reason, params UzdEditLine[] lines) =>
+        (await rig.Service.EditLinesAsync(id, Hash(rig, id), lines, reason, "muhasebe", default)).Status;
+
+    [Fact]
+    public async Task Duzenleme_TekKalemeBirlestirme_GerekcesizKaydedilir_OnaydaTekSatirYazilir()
+    {
+        var (rig, id) = await PendingThree();
+        using var _ = rig;
+        var oldHash = Hash(rig, id);
+        Assert.Equal(200, await Edit(rig, id, null, Line("Uzaktan Destek · Kasım 2026", 300_000, 1, 2, 3)));
+        Assert.Equal(300_000, rig.Store.UzdGet(id)!.NetKurus);
+        Assert.All(rig.Store.UzdLines(id), l => Assert.Equal(1, l.LineNo));
+        // Eski ekrandan onay reddedilir
+        Assert.Equal(409, (await rig.Service.ApproveAsync(id, oldHash, false, null, default)).Result.Status);
+        await rig.Service.ApproveAsync(id, Hash(rig, id), false, null, default);
+        var item = Assert.Single(rig.Backend.WrittenItems);
+        Assert.Equal(("Uzaktan Destek · Kasım 2026", 3000m, 1m, StockCode, 20m),
+            (item.Description, item.UnitPrice, item.Quantity, item.StockCode, item.VatRate));
+        Assert.All(rig.Store.UzdLines(id), l => Assert.Equal(555, l.WolvoxLineId));
+    }
+
+    [Fact]
+    public async Task Duzenleme_ToplamDegisirseGerekceZorunlu_PaneleBildirilir_WolvoxUyarisiCikmaz()
+    {
+        var (rig, id) = await PendingThree();
+        using var _ = rig;
+        var lines = new[] { Line("Uzaktan Destek · indirimli", 200_000, 1, 2) };   // 3. talep çıkarıldı
+        Assert.Equal(422, await Edit(rig, id, null, lines));
+        Assert.Equal(422, await Edit(rig, id, "a", lines));
+        Assert.Equal(300_000, rig.Store.UzdGet(id)!.NetKurus);
+        Assert.Equal(200, await Edit(rig, id, "Anlaşılan indirim", lines));
+        var record = rig.Store.UzdGet(id)!;
+        Assert.Equal((200_000L, 40_000L, 240_000L), (record.NetKurus!.Value, record.VatKurus!.Value, record.GrossKurus!.Value));
+        Assert.Equal(0, rig.Store.UzdLines(id).Single(l => l.TicketNo == 3).LineNo);
+
+        var status = InvoiceJson.Serialize((await rig.Service.StatusAsync(new[] { id }, false, default)).Body);
+        Assert.Contains("\"panel_net_kurus\": 300000", status);
+        Assert.Contains("Anlaşılan indirim", status.Replace("\\u015F", "ş"));
+        Assert.DoesNotContain("muhasebe", status);
+        Assert.Contains("\"version\": 1", status);
+        Assert.Contains("\"ticket_no\": 3", status);
+        // Aynı gövde tekrar gelirse düzenleme yanıtta da döner; panel gövdesi değişmediği için 409 olmaz
+        var replay = await rig.Service.SubmitAsync(ThreeLines(), default);
+        Assert.Equal(200, replay.Status);
+        Assert.Contains("\"panel_net_kurus\": 300000", InvoiceJson.Serialize(replay.Body));
+
+        await rig.Service.ApproveAsync(id, Hash(rig, id), false, null, default);
+        Assert.Equal(2000m, Assert.Single(rig.Backend.WrittenItems).UnitPrice);
+        Assert.Null(rig.Store.UzdLines(id).Single(l => l.TicketNo == 3).WolvoxLineId);
+        rig.Backend.Invoices[9001] = FakeBackend.Detail("PBE2026000000001", "PBE2026000000001", null, net: 2000m);
+        await rig.Service.StatusAsync(new[] { id }, false, default);
+        Assert.DoesNotContain(UzdAlerts.AmountChangedInWolvox, rig.View(id).Alerts);
+    }
+
+    [Fact]
+    public async Task Duzenleme_GeriAlinirsaPanelKalemleriYazilir()
+    {
+        var (rig, id) = await PendingThree();
+        using var _ = rig;
+        await Edit(rig, id, null, Line("Tek kalem", 300_000, 1, 2, 3));
+        Assert.Equal(200, await Edit(rig, id, null, UzdContract.OriginalLines(ThreeLines()).ToArray()));
+        var status = InvoiceJson.Serialize((await rig.Service.StatusAsync(new[] { id }, false, default)).Body);
+        Assert.Contains("\"adjustment\": null", status);
+        await rig.Service.ApproveAsync(id, Hash(rig, id), false, null, default);
+        Assert.Equal(new[] { 1000m, 1500m, 500m }, rig.Backend.WrittenItems.Select(i => i.UnitPrice));
+    }
+
+    [Theory]
+    [InlineData("bilinmeyen")]
+    [InlineData("iki-kalemde")]
+    [InlineData("bos-baslik")]
+    [InlineData("sifir-tutar")]
+    [InlineData("emoji")]
+    [InlineData("kalemsiz")]
+    [InlineData("talepsiz")]
+    public async Task Duzenleme_GecersizKalemReddedilir(string kind)
+    {
+        var (rig, id) = await PendingThree();
+        using var _ = rig;
+        var lines = kind switch
+        {
+            "bilinmeyen" => new[] { Line("x", 300_000, 1, 2, 99) },
+            "iki-kalemde" => new[] { Line("x", 100_000, 1), Line("y", 200_000, 1, 2, 3) },
+            "bos-baslik" => new[] { Line("  ", 300_000, 1, 2, 3) },
+            "sifir-tutar" => new[] { Line("x", 0, 1, 2, 3) },
+            "emoji" => new[] { Line("x 🙂", 300_000, 1, 2, 3) },
+            "kalemsiz" => Array.Empty<UzdEditLine>(),
+            _ => new[] { Line("x", 300_000) },
+        };
+        Assert.Equal(422, await Edit(rig, id, "gerekçe", lines));
+        Assert.Null(rig.Store.UzdAdjustmentOf(id));
+    }
+
+    [Fact]
+    public async Task Duzenleme_OnaylananVeyaReddedilenKayitDegistirilemez()
+    {
+        var (rig, id) = await Approved();
+        using var _ = rig;
+        Assert.Equal(409, await Edit(rig, id, "geç", Line("x", 250_000, 123)));
+        var (other, otherId) = await PendingThree();
+        using var __ = other;
+        await other.Service.RejectAsync(otherId, "yanlış", "muhasebe", default);
+        Assert.Equal(409, await Edit(other, otherId, null, Line("x", 300_000, 1, 2, 3)));
     }
 
     // ---------- kapı ----------

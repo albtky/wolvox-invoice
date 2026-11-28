@@ -8,6 +8,10 @@ namespace Wolvox.Invoice.Core.Idempotency;
 /// <summary>Satır eşlemesi: panel talebi ↔ WOLVOX fatura satırı.</summary>
 public sealed record UzdLineMap(long TicketNo, int LineNo, long? WolvoxLineId);
 
+/// <summary>Mila'da onaydan önce yapılan kalem düzenlemesi (panelin gönderdiği gövde değişmez).</summary>
+/// <summary><see cref="Version"/> her kayıtta (geri alma dahil) bir artar.</summary>
+public sealed record UzdAdjustment(int Version, string LinesJson, string? Reason, string By, DateTimeOffset At);
+
 /// <summary>
 /// Uzaktan Destek (panel) kayıtları. Yalnız ekleme/güncelleme yapar, silmez; WOLVOX'a yazmaz.
 /// "submissions" tablosu fatura durumunun esas kaynağıdır; burada panele özgü bilgi ve son WOLVOX/EDM görünümü tutulur.
@@ -65,7 +69,52 @@ public sealed partial class SubmissionStore
             wolvox_line_id INTEGER,
             PRIMARY KEY (external_id, ticket_no)
         );
+        CREATE TABLE IF NOT EXISTS uzd_adjustments (
+            external_id    TEXT PRIMARY KEY,
+            version        INTEGER NOT NULL,
+            lines_json     TEXT NOT NULL,
+            reason         TEXT,
+            adjusted_by    TEXT NOT NULL,
+            adjusted_at    TEXT NOT NULL
+        );
         """);
+
+    /// <summary>Mila'da düzenlenen kalemler (hiç düzenlenmediyse null).</summary>
+    public UzdAdjustment? UzdAdjustmentOf(string externalId)
+    {
+        lock (_gate)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "SELECT version, lines_json, reason, adjusted_by, adjusted_at FROM uzd_adjustments WHERE external_id = $id";
+            cmd.Parameters.AddWithValue("$id", externalId);
+            using var r = cmd.ExecuteReader();
+            return !r.Read() ? null : new UzdAdjustment(r.GetInt32(0), r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2), r.GetString(3),
+                DateTimeOffset.Parse(r.GetString(4), CultureInfo.InvariantCulture));
+        }
+    }
+
+    /// <summary>
+    /// Düzenlenen kalemleri, yeni toplamları ve talep ↔ satır eşlemesini birlikte kaydeder. Faturadan çıkarılan talebin satır no'su 0 olur.
+    /// </summary>
+    public void UzdSaveAdjustment(string externalId, string linesJson, string? reason, string by, long netKurus, long vatKurus, long grossKurus,
+        IReadOnlyDictionary<long, int> lineNoByTicket, DateTimeOffset now)
+    {
+        lock (_gate)
+        {
+            using var tx = _conn.BeginTransaction();
+            Exec("""
+                INSERT INTO uzd_adjustments(external_id, version, lines_json, reason, adjusted_by, adjusted_at) VALUES ($id, 1, $j, $r, $by, $now)
+                ON CONFLICT(external_id) DO UPDATE SET version = version + 1, lines_json = excluded.lines_json, reason = excluded.reason,
+                    adjusted_by = excluded.adjusted_by, adjusted_at = excluded.adjusted_at
+                """, tx, ("$id", externalId), ("$j", linesJson), ("$r", reason), ("$by", by), ("$now", Iso(now)));
+            Exec("UPDATE uzd_records SET net_kurus = $n, vat_kurus = $v, gross_kurus = $g, updated_at = $now WHERE external_id = $id", tx,
+                ("$id", externalId), ("$n", netKurus), ("$v", vatKurus), ("$g", grossKurus), ("$now", Iso(now)));
+            foreach (var (ticket, lineNo) in lineNoByTicket)
+                Exec("UPDATE uzd_lines SET line_no = $n WHERE external_id = $id AND ticket_no = $t", tx,
+                    ("$id", externalId), ("$t", ticket), ("$n", lineNo));
+            tx.Commit();
+        }
+    }
 
     private const string UzdColumns =
         "external_id, period, panel_customer_id, sequence, revision, body_hash, body_json, intake, intake_error_code, intake_errors, " +

@@ -3,6 +3,7 @@ using Wolvox.Invoice.Adapters.Wolvox.Write;
 using Wolvox.Invoice.Core.Customer;
 using Wolvox.Invoice.Core.Idempotency;
 using Wolvox.Invoice.Core.Invoice;
+using Wolvox.Invoice.Core.Partner;
 using Wolvox.Invoice.Core.Processing;
 using Wolvox.Invoice.Core.Stock;
 
@@ -24,10 +25,11 @@ public interface IUzdBackend
     Task<IReadOnlyList<string>> PreviewWarningsAsync(InvoiceRequest request, CancellationToken ct);
 
     /// <summary>
-    /// Onay öncesi hazırlık: saklanan isteğe onay kurunu koyup yeniden işler (yazım yok). Yazımı başarısız (FAILED, WOLVOX'a
-    /// yazılmamış) kayıt da böyle yeniden işlenir. Kayıt yoksa null.
+    /// Onay öncesi hazırlık: saklanan isteğe onay kurunu ve (verildiyse) Mila'da düzenlenen kalemleri koyup yeniden işler (yazım
+    /// yok). Yazımı başarısız (FAILED, WOLVOX'a yazılmamış) kayıt da böyle yeniden işlenir. Kayıt yoksa null.
     /// </summary>
-    Task<ProcessingResult?> PrepareApprovalAsync(string externalId, decimal? exchangeRate, CancellationToken ct);
+    Task<ProcessingResult?> PrepareApprovalAsync(string externalId, decimal? exchangeRate, IReadOnlyList<UzdEditLine>? lines,
+        CancellationToken ct);
 
     /// <summary>Mevcut onay akışı (aynı WriteGuard / DRY_RUN). <paramref name="onLines"/>: SIRA_NO → FATURAHR.BLKODU.</summary>
     Task<InvoiceResponse> ApproveAsync(string externalId, Action<IReadOnlyDictionary<int, long>> onLines, CancellationToken ct);
@@ -75,11 +77,13 @@ public sealed class UzdBackend(InvoiceApiService api, WolvoxReadOnlyDb db, IRead
         }
     }
 
-    public async Task<ProcessingResult?> PrepareApprovalAsync(string externalId, decimal? exchangeRate, CancellationToken ct)
+    public async Task<ProcessingResult?> PrepareApprovalAsync(string externalId, decimal? exchangeRate, IReadOnlyList<UzdEditLine>? lines,
+        CancellationToken ct)
     {
         var record = api.Get(externalId);
         if (record is null || api.RequestOf(externalId) is not { } request) return null;
         request.Invoice.ExchangeRate = exchangeRate;
+        if (lines is not null) UzdContract.ApplyLines(request, lines);
         return record.Status == InvoiceStatus.Failed ? await api.SubmitAsync(request, ct) : await api.ReviseAsync(request, ct);
     }
 

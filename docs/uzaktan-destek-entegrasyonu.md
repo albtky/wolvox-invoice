@@ -61,6 +61,15 @@ Menü **Uzaktan Destek** (`#uzaktan-destek`, modül `uzaktan-destek`; yalnız pa
 
 Deneme: yalıtılmış PHP sitesi + gerçek servis (`DRY_RUN`, WEB), Chrome ile 16/16 denetim (giriş, rozet, onay provası, kur engeli, ret, süzgeç, dar ekran, konsol hatası yok). Gerçek yazımlı onay arayüzden denenmedi (komutla denendi).
 
+## Kalem düzenleme (2026-11-27)
+
+Yalnız **onay bekleyen** taslakta, **Kalemleri düzenle**: açıklama, tutar, kalem çıkarma, seçilenleri ya da tümünü birleştirme, panel kalemlerine dönme. Toplam değişirse ya da talep çıkarılırsa gerekçe zorunlu. Yeni talep eklenemez.
+
+- Uç: `POST /uzd/invoices/{id}/lines` (`content_hash`, `lines[{ticket_nos,title,amount_kurus}]`, `reason`). Yalnız depoya yazar; kalemler onayda fatura isteğine uygulanır (stok, KDV, adet 1 aynı).
+- Panel gövdesi değişmez; düzenleme `uzd_adjustments` tablosunda (kendiliğinden oluşur). Düzenleme `content_hash`'i değiştirir: eski ekrandan onay reddedilir.
+- Panele `adjustment` alanı döner (sözleşme 5.3). **Panel bu alanı işlemeden canlıda tutar değiştirme / talep çıkarma kullanılmamalı.**
+- Doğrulama: .NET 866/867 (kalan eski `ModuleTests` menü testi), PHP 155/155, yalıtılmış PHP sitesi + gerçek servis (`DRY_RUN`, WEB) üzerinde Chrome 21/21. Düzenlenmiş kalemle **gerçek yazım denenmedi** (birim testi sahte yazımla).
+
 ## Canlıya almadan önce
 
 1. `tests/real-stack` çalıştırılmalı (PHP yönlendirmesi dahil).

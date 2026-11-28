@@ -1578,7 +1578,7 @@
       el("tbody", {}, items.map((x) => {
         const [label, cls, ic] = uzState(x);
         return el("tr", { class: uz.open === x.external_id ? "selected" : null },
-          el("td", {}, badge(x.source_label, "badge-info src-uzd", "headset"), el("small", { text: (x.statement_no || "-") + " · " + (x.line_count || 0) + " kalem" }),
+          el("td", {}, badge(x.source_label, "badge-info src-uzd", "headset"), el("small", { text: (x.statement_no || "-") + " · " + (x.line_count || 0) + " kalem" + (x.adjusted ? " · düzenlendi" : "") }),
             el("small", { text: "Geldi " + shortTime(x.created_at) })),
           el("td", { class: "cust" }, el("strong", { text: x.customer_name || x.panel_customer_name || "-" }), el("small", { text: x.customer_code || "Cari eşleşmedi" })),
           el("td", { class: "num amount" }, el("strong", { text: kurusTL(x.gross_kurus) })),
@@ -1611,29 +1611,175 @@
     renderUzdList();
   }
 
+  const uzTicketList = (nos) => nos.map((t) => "T-" + t).join(", ");
+  /** Kalemin bağlı olduğu talep(ler): tek talepte tarih, birleştirilmiş kalemde talep sayısı (uzun listede ilk 4). */
+  function uzTickets(nos, date) {
+    if (nos.length === 1) return [el("strong", { text: "T-" + nos[0] }), el("small", { text: date ? shortDate(date) : "-" })];
+    return [el("strong", { title: uzTicketList(nos), text: uzTicketList(nos.slice(0, 4)) + (nos.length > 4 ? " …" : "") }),
+      el("small", { text: nos.length + " talep birleştirildi" })];
+  }
+
+  function uzBanner(x, close) {
+    return el("div", { class: "uz-banner" }, icon("headset"), el("div", {}, el("strong", { text: x.source_label + " faturası" }),
+      el("span", { text: "Destek panelinden geldi · " + x.external_id })),
+      el("button", { class: "btn btn-ghost btn-sm", type: "button", onclick: close, "aria-label": "Ayrıntıyı kapat" }, icon("x"), el("span", { text: "Kapat" })));
+  }
+
+  function uzAdjustmentNote(x, a) {
+    if (!a) return null;
+    return el("div", { class: "alert alert-warn uz-adjusted" }, el("div", {},
+      el("strong", { text: "Kalemler Mila'da düzenlendi (" + a.by + ", " + shortTime(a.at) + ")" }),
+      el("div", { text: "Panelin gönderdiği: " + kurusTL(a.panel_net_kurus) + " · Faturada: " + kurusTL(x.net_kurus) + " (KDV hariç)" }),
+      (a.removed_ticket_nos || []).length ? el("div", { text: "Faturadan çıkarılan talepler: " + uzTicketList(a.removed_ticket_nos) }) : null,
+      a.reason ? el("div", { text: "Gerekçe: " + a.reason }) : null));
+  }
+
+  /** "2.500,50", "2500,5", "2500" ve "2.500" (binlik) → kuruş; geçersizse (sıfır, eksi, 2'den fazla ondalık) null. */
+  function uzKurus(text) {
+    let s = String(text || "").replace(/\s|₺|TL/gi, "");
+    if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, "");
+    const n = parseTr(s);
+    if (!(n > 0)) return null;
+    const k = Math.round(n * 100);
+    return Math.abs(n * 100 - k) > 1e-6 ? null : k;
+  }
+
+  /** Onaydan önce kalem düzenleme: açıklama, tutar, çıkarma, birleştirme. Kaydedilene kadar hiçbir şey değişmez. */
+  function renderUzdEditor(d) {
+    const x = d.record, box = clear($("uz-detail"));
+    const original = d.original_lines || [];
+    const panelNet = original.reduce((t, l) => t + l.amount_kurus, 0);
+    const dates = new Map(original.map((l) => [l.ticket_no, l.date]));
+    const row = (nos, title, kurus) => ({ nos: nos.slice(), title, amount: money.format(kurus / 100), selected: false });
+    let rows = (d.lines || []).map((l) => row(l.ticket_nos, l.title, l.amount_kurus));
+    const tbody = el("tbody"), totals = el("dl", { class: "uz-totals" }), out = el("div", {});
+    const reason = el("textarea", { rows: "2", maxlength: "500", placeholder: "Örn. anlaşılan indirim, mükerrer talep",
+      value: d.adjustment && d.adjustment.reason ? d.adjustment.reason : "" });
+    const reasonWrap = el("label", { class: "uz-reason" }, "Gerekçe (tutar değiştiği ya da talep çıkarıldığı için zorunlu; panel bu gerekçeyi görür)", reason);
+
+    const removed = () => {
+      const used = new Set(rows.flatMap((r) => r.nos));
+      return original.map((l) => l.ticket_no).filter((t) => !used.has(t));
+    };
+    const sum = (list) => list.every((r) => uzKurus(r.amount) !== null) ? list.reduce((t, r) => t + uzKurus(r.amount), 0) : null;
+    const needsReason = () => sum(rows) !== panelNet || removed().length > 0;
+
+    const paintTotals = () => {
+      const net = sum(rows), gone = removed();
+      clear(totals).append(
+        el("dt", { text: "Panelin gönderdiği (KDV hariç)" }), el("dd", { text: kurusTL(panelNet) }),
+        el("dt", { class: "grand", text: "Faturada (KDV hariç)" }), el("dd", { class: "grand", text: net === null ? "Tutarları kontrol edin" : kurusTL(net) }));
+      if (net !== null && net !== panelNet)
+        totals.append(el("dt", { text: "Fark" }), el("dd", { class: "uz-diff", text: (net > panelNet ? "+" : "−") + kurusTL(Math.abs(net - panelNet)) }));
+      if (gone.length) totals.append(el("dt", { text: "Çıkarılan talepler" }), el("dd", { class: "uz-diff", text: uzTicketList(gone) }));
+      reasonWrap.hidden = !needsReason();
+    };
+
+    const paintRows = () => {
+      clear(tbody).append(...rows.map((r, i) => {
+        const check = el("input", { type: "checkbox", checked: r.selected, "aria-label": "Birleştirmek için seç" });
+        check.addEventListener("change", () => { r.selected = check.checked; });
+        const title = el("input", { type: "text", maxlength: "250", value: r.title, "aria-label": "Kalem açıklaması" });
+        title.addEventListener("input", () => { r.title = title.value; });
+        const amount = el("input", { type: "text", inputmode: "decimal", value: r.amount, "aria-label": "Tutar (KDV hariç)" });
+        amount.addEventListener("input", () => { r.amount = amount.value; paintTotals(); });
+        return el("tr", {}, el("td", { class: "uz-check" }, check),
+          el("td", {}, uzTickets(r.nos, dates.get(r.nos[0]))), el("td", { class: "uz-title" }, title), el("td", { class: "uz-amount" }, amount),
+          el("td", { class: "actions" }, el("button", { class: "btn btn-ghost btn-sm", type: "button", title: "Kalemi faturadan çıkar", "aria-label": "Kalemi faturadan çıkar",
+            disabled: rows.length === 1 ? "disabled" : null, onclick: () => { rows.splice(i, 1); paintRows(); } }, icon("trash"))));
+      }));
+      paintTotals();
+    };
+
+    const merge = (list) => {
+      clear(out);
+      if (list.length < 2) { alerts(out, ["Birleştirmek için en az iki kalem seçin."], "alert-error"); return; }
+      const total = sum(list);
+      if (total === null) { alerts(out, ["Birleştirmeden önce tutarları düzeltin."], "alert-error"); return; }
+      const merged = row(list.flatMap((r) => r.nos), x.source_label, total);
+      const at = rows.indexOf(list[0]);
+      rows = rows.filter((r) => !list.includes(r));
+      rows.splice(at, 0, merged);
+      paintRows();
+    };
+
+    const save = async () => {
+      if (uz.busy) return;
+      clear(out);
+      const problems = [];
+      rows.forEach((r, i) => {
+        if (!r.title.trim()) problems.push((i + 1) + ". kalemin açıklaması boş.");
+        if (uzKurus(r.amount) === null) problems.push((i + 1) + ". kalemin tutarı geçersiz.");
+      });
+      if (!problems.length && needsReason() && reason.value.trim().length < 3) problems.push("Gerekçe en az 3 karakter olmalı.");
+      if (problems.length) { alerts(out, problems, "alert-error"); return; }
+      const body = {
+        content_hash: d.content_hash,
+        reason: needsReason() ? reason.value.trim() : null,
+        lines: rows.map((r) => ({ ticket_nos: r.nos, title: r.title.trim(), amount_kurus: uzKurus(r.amount) })),
+      };
+      uz.busy = true;
+      for (const b of box.querySelectorAll("button, input, textarea")) b.disabled = true;
+      clear(out).append(el("div", { class: "row muted" }, el("span", { class: "spinner" }), "Kaydediliyor…"));
+      let r;
+      try { r = await api(uzApi(x.external_id, "lines"), { method: "POST", body }); }
+      catch (e) { r = { error_code: "NETWORK", errors: [e.message] }; }
+      uz.busy = false;
+      if (r.error_code) {
+        for (const b of box.querySelectorAll("button, input, textarea")) b.disabled = false;
+        paintRows();
+        clear(out); alerts(out, r.errors && r.errors.length ? r.errors : ["Kaydedilemedi."], "alert-error");
+        return;
+      }
+      await loadUzd();
+      await openUzd(x.external_id, { ok: ["Kalemler kaydedildi. Onaylamadan önce toplamı kontrol edin."] });
+    };
+
+    box.append(uzBanner(x, closeUzd),
+      el("h3", { text: "Kalemleri düzenle" }),
+      el("div", { class: "uz-buttons uz-tools" },
+        el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Seçilenleri birleştir", onclick: () => merge(rows.filter((r) => r.selected)) }),
+        el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Tümünü tek kaleme birleştir", onclick: () => merge(rows.slice()) }),
+        el("button", { class: "btn btn-ghost btn-sm", type: "button", onclick: () => {
+          rows = original.map((l) => row([l.ticket_no], l.title, l.amount_kurus));
+          clear(out); paintRows();
+        } }, icon("refresh"), el("span", { text: "Panel kalemlerine dön" }))),
+      el("div", { class: "table-wrap" }, el("table", { class: "table uz-edit" },
+        el("thead", {}, el("tr", {}, el("th"), el("th", { text: "Talep" }), el("th", { text: "Faturada görünecek kalem" }), el("th", { class: "num", text: "Tutar (KDV hariç)" }), el("th"))),
+        tbody)),
+      totals,
+      el("p", { class: "muted", text: "KDV ve genel toplam kaydedince hesaplanır." }),
+      reasonWrap, out,
+      el("div", { class: "uz-buttons uz-save" },
+        el("button", { class: "btn btn-primary btn-lg", type: "button", onclick: save }, icon("check"), el("span", { text: "Kaydet" })),
+        el("button", { class: "btn btn-ghost btn-lg", type: "button", text: "Vazgeç", onclick: () => openUzd(x.external_id) })));
+    paintRows();
+    box.scrollIntoView({ block: "start", behavior: "smooth" });
+  }
+
   function renderUzdDetail(d, notice) {
     const x = d.record, box = clear($("uz-detail"));
     const [label, cls, ic] = uzState(x);
     const fact = (name, value, sub) => el("div", { class: "uz-fact" }, el("small", { text: name }), el("strong", { text: value }), sub ? el("span", { class: "muted", text: sub }) : null);
-    box.append(
-      el("div", { class: "uz-banner" }, icon("headset"), el("div", {}, el("strong", { text: x.source_label + " faturası" }),
-        el("span", { text: "Destek panelinden geldi · " + x.external_id })),
-        el("button", { class: "btn btn-ghost btn-sm", type: "button", onclick: closeUzd, "aria-label": "Ayrıntıyı kapat" }, icon("x"), el("span", { text: "Kapat" }))),
+    box.append(...[
+      uzBanner(x, closeUzd),
       el("div", { class: "uz-facts" },
         fact("Cari (WOLVOX)", x.customer_name || "Eşleşmedi", x.customer_code),
         fact("Paneldeki firma adı", x.panel_customer_name || "-"),
         fact("Döküm no", x.statement_no || "-", "Sürüm " + x.revision),
         el("div", { class: "uz-fact" }, el("small", { text: "Durum" }), badge(label, cls, ic), x.official_no ? el("strong", { text: x.official_no }) : x.wolvox_no ? el("span", { class: "muted", text: "WOLVOX " + x.wolvox_no }) : null)),
+      uzAdjustmentNote(x, d.adjustment),
       el("div", { class: "table-wrap" }, el("table", { class: "table uz-lines" },
         el("thead", {}, el("tr", {}, el("th", { text: "Talep" }), el("th", { text: "Faturada görünecek kalem" }), el("th", { class: "num", text: "Tutar (KDV hariç)" }))),
         el("tbody", {}, (d.lines || []).map((l) => el("tr", {},
-          el("td", {}, el("strong", { text: "T-" + l.ticket_no }), el("small", { text: l.date ? shortDate(l.date) : "-" })),
+          el("td", {}, uzTickets(l.ticket_nos, l.date)),
           el("td", { text: l.title }), el("td", { class: "num", text: kurusTL(l.amount_kurus) })))))),
       el("dl", { class: "uz-totals" },
         el("dt", { text: "Ara toplam (KDV hariç)" }), el("dd", { text: kurusTL(x.net_kurus) }),
         el("dt", { text: "KDV" + (x.vat_rate !== null && x.vat_rate !== undefined ? " %" + num.format(x.vat_rate) : "") }), el("dd", { text: kurusTL(x.vat_kurus) }),
         el("dt", { class: "grand", text: "Genel toplam" }), el("dd", { class: "grand", text: kurusTL(x.gross_kurus) })),
-      d.invoice_note ? el("p", { class: "muted uz-note", text: "Fatura notu: " + d.invoice_note }) : null);
+      d.invoice_note ? el("p", { class: "muted uz-note", text: "Fatura notu: " + d.invoice_note }) : null,
+    ].filter(Boolean));
     const msgs = el("div", { id: "uz-msgs" });
     box.append(msgs);
     if (notice) { alerts(msgs, notice.ok, "alert-ok"); alerts(msgs, notice.error, "alert-error"); alerts(msgs, notice.warn, "alert-warn"); }
@@ -1660,6 +1806,7 @@
       const buttons = el("div", { class: "uz-buttons" });
       if (x.can_approve) buttons.append(el("button", { class: "btn btn-success btn-lg", type: "button", onclick: askApprove }, icon("check"),
         el("span", { text: x.failure_stage === "write" ? "Yeniden dene" : "Onayla" })));
+      if (d.can_edit) buttons.append(el("button", { class: "btn btn-ghost btn-lg", type: "button", onclick: () => renderUzdEditor(d) }, icon("doc"), el("span", { text: "Kalemleri düzenle" })));
       if (x.can_reject) buttons.append(el("button", { class: "btn btn-ghost btn-lg", type: "button", onclick: askReject }, icon("x"), el("span", { text: "Reddet" })));
       if (x.can_retry_edm) buttons.append(el("button", { class: "btn btn-primary", type: "button", onclick: retryEdm }, icon("refresh"), el("span", { text: "EDM'ye yeniden dene" })));
       if (x.official_no) buttons.append(el("button", { class: "btn btn-ghost", type: "button", onclick: (ev) => previewPdf(x.external_id, x.official_no, ev.currentTarget) }, icon("eye"), el("span", { text: "PDF" })));

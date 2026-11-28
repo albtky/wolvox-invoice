@@ -378,7 +378,7 @@ if ($method === 'POST' && preg_match('#^/invoices/((?:WEB-[0-9a-f]{32})|(?:API-[
 if ($method === 'GET' && $route === '/uzd/summary') {
     forward($gateway, 'GET', $route, $username, $ip);
 }
-if (preg_match('#^/uzd/invoices(?:/(API-UZD-[0-9A-Za-z-]{1,56})(?:/(approve|reject))?)?$#D', $route, $m)) {
+if (preg_match('#^/uzd/invoices(?:/(API-UZD-[0-9A-Za-z-]{1,56})(?:/(approve|reject|lines))?)?$#D', $route, $m)) {
     $action = $m[2] ?? null;
     if ($method === 'GET' && $action === null) {
         limit('uzd:' . strtolower($username), 600, 3600);
@@ -386,7 +386,7 @@ if (preg_match('#^/uzd/invoices(?:/(API-UZD-[0-9A-Za-z-]{1,56})(?:/(approve|reje
     }
     if ($method === 'POST' && $action !== null) {
         limit('ai:' . strtolower($username), 20, 60);
-        [, $raw] = body();
+        [, $raw] = body($action === 'lines' ? 1024 * 1024 : MAX_BODY_BYTES);   // 500 kaleme kadar
         forward($gateway, 'POST', '/uzd/invoices/' . $m[1] . '/' . $action, $username, $ip, null, $raw);
     }
 }

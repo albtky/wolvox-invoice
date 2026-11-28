@@ -38,6 +38,14 @@ public sealed class UzdLine
     public long AmountKurus { get; set; }
 }
 
+/// <summary>Mila'da onaydan önce düzenlenen fatura kalemi: bir ya da (birleştirildiyse) birkaç panel talebi.</summary>
+public sealed class UzdEditLine
+{
+    public List<long> TicketNos { get; set; } = new();
+    public string Title { get; set; } = "";
+    public long AmountKurus { get; set; }
+}
+
 /// <summary>Panel API hata kodları (mevcut <see cref="ErrorCodes"/>'a ek olanlar).</summary>
 public static class UzdErrors
 {
@@ -191,6 +199,71 @@ public static class UzdContract
             ? (UzdErrors.RequestExpired, "X-Sent-At 120 saniyelik pencerenin dışında; yeni zamanla yeniden gönderin ve saat eşitlemesini kontrol edin.")
             : null;
     }
+
+    // ---------------- Mila'da kalem düzenleme (onaydan önce; panel gövdesi değişmez, düzenleme ayrı saklanır) ----------------
+
+    public static List<UzdEditLine> OriginalLines(UzdRequest r) =>
+        r.Lines.Select(l => new UzdEditLine { TicketNos = new List<long> { l.TicketNo }, Title = l.Title.Trim(), AmountKurus = l.AmountKurus }).ToList();
+
+    /// <summary>Düzenlenen kalemlerin kuralları. Her talep panel gövdesinde olmalı ve en fazla bir kalemde yer almalı; yeni talep eklenemez.</summary>
+    public static List<string> EditProblems(UzdRequest body, IReadOnlyList<UzdEditLine>? lines)
+    {
+        var errors = new List<string>();
+        if (lines is null || lines.Count is 0 or > MaxLines) return new List<string> { $"En az 1, en fazla {MaxLines} kalem olmalı." };
+        var known = body.Lines.Select(l => l.TicketNo).ToHashSet();
+        var used = new HashSet<long>();
+        for (var i = 0; i < lines.Count; i++)
+        {
+            var l = lines[i];
+            var p = $"{i + 1}. kalem";
+            if (l?.TicketNos is null || l.TicketNos.Count == 0) { errors.Add($"{p}: bağlı talep yok."); continue; }
+            foreach (var t in l.TicketNos)
+            {
+                if (!known.Contains(t)) errors.Add($"{p}: T-{t} panelden gelen gönderimde yok.");
+                else if (!used.Add(t)) errors.Add($"{p}: T-{t} birden çok kalemde.");
+            }
+            var title = l.Title?.Trim() ?? "";
+            if (title.Length == 0) errors.Add($"{p}: açıklama boş olamaz.");
+            else if (title.Length > InvoiceItem.DescriptionMaxLength || title.Any(char.IsControl))
+                errors.Add($"{p}: açıklama en fazla {InvoiceItem.DescriptionMaxLength} karakter, tek satır olmalı.");
+            else if (!IsWin1254(title)) errors.Add($"{p}: açıklamada WOLVOX'un desteklemediği karakter var.");
+            if (l.AmountKurus <= 0 || l.AmountKurus > MaxAmountKurus) errors.Add($"{p}: tutar 0'dan büyük olmalı.");
+        }
+        if (errors.Count == 0 && lines.Sum(l => l.AmountKurus) > MaxAmountKurus) errors.Add("Toplam tutar çok büyük.");
+        return errors;
+    }
+
+    public static bool SameAsOriginal(UzdRequest body, IReadOnlyList<UzdEditLine> lines) =>
+        lines.Count == body.Lines.Count && lines.Zip(body.Lines).All(x => x.First.TicketNos.Count == 1 && x.First.TicketNos[0] == x.Second.TicketNo
+            && x.First.Title.Trim() == x.Second.Title.Trim() && x.First.AmountKurus == x.Second.AmountKurus);
+
+    /// <summary>Panelin gönderdiği ama hiçbir kalemde yer almayan (faturadan çıkarılan) talepler.</summary>
+    public static List<long> RemovedTickets(UzdRequest body, IReadOnlyList<UzdEditLine> lines)
+    {
+        var used = lines.SelectMany(l => l.TicketNos).ToHashSet();
+        return body.Lines.Select(l => l.TicketNo).Where(t => !used.Contains(t)).ToList();
+    }
+
+    /// <summary>Toplam panelden gelenle farklıysa ya da talep çıkarıldıysa gerekçe zorunlu.</summary>
+    public static bool ReasonRequired(UzdRequest body, IReadOnlyList<UzdEditLine> lines) =>
+        lines.Sum(l => l.AmountKurus) != body.NetTotalKurus || RemovedTickets(body, lines).Count > 0;
+
+    /// <summary>Saklanan fatura isteğinin kalemlerini düzenlenmiş kalemlerle değiştirir (stok, birim, KDV aynı kalır; adet 1).</summary>
+    public static void ApplyLines(InvoiceRequest invoice, IReadOnlyList<UzdEditLine> lines)
+    {
+        var template = invoice.Items[0];
+        invoice.Items = lines.Select(l => new InvoiceItem
+        {
+            StockCode = template.StockCode, Description = l.Title.Trim(), Quantity = 1m, Unit = template.Unit,
+            UnitPrice = Tl(l.AmountKurus), VatRate = template.VatRate,
+        }).ToList();
+    }
+
+    public static List<UzdEditLine> ReadLines(string json) => JsonSerializer.Deserialize<List<UzdEditLine>>(json, InvoiceJson.Options) ?? new();
+
+    /// <summary>Onay ekranının gördüğü içeriğin özeti: kalemler düzenlenince değişir, eski ekrandan onay reddedilir.</summary>
+    public static string ContentHash(string bodyHash, string? editedLinesJson) =>
+        editedLinesJson is null ? bodyHash : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(bodyHash + "|" + editedLinesJson)));
 
     public static decimal Tl(long kurus) => kurus / 100m;
 
