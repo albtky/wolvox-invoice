@@ -1,4 +1,7 @@
+using System.Collections.Concurrent;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using Wolvox.Invoice.Core.Config;
 using Wolvox.Invoice.Core.Customer;
 using Wolvox.Invoice.Core.Idempotency;
@@ -33,8 +36,20 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
     public static readonly TimeSpan EdmFreshFor = TimeSpan.FromMinutes(15);
     public static readonly TimeSpan ForcedRefreshInterval = TimeSpan.FromSeconds(30);
 
+    // Sık yoklama (panel durum sorgusu, Mila ekranlarının otomatik yenilemesi) WOLVOX ve EDM'yi yormasın
+    public static readonly TimeSpan WolvoxPollInterval = TimeSpan.FromSeconds(30);
+    public static readonly TimeSpan EdmRetryAfterFailure = TimeSpan.FromSeconds(60);
+
+    /// <summary>Yeni onaylanıp EDM'den gönderilmesi beklenen fatura daha sık sorulur; <see cref="AwaitingSendWindow"/> sonrası normal aralık.</summary>
+    public static readonly TimeSpan EdmFreshForAwaitingSend = TimeSpan.FromMinutes(2);
+    public static readonly TimeSpan AwaitingSendWindow = TimeSpan.FromHours(24);
+
     /// <summary>Alım, onay ve ret sırayla işlenir: aynı dönemde yarışan iki gönderim ya da kapanırken onaylanan kayıt olmasın.</summary>
     private readonly SemaphoreSlim _gate = new(1, 1);
+
+    private readonly SemaphoreSlim _autoRefresh = new(1, 1);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _wolvoxTriedAt = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _edmFailedAt = new(StringComparer.Ordinal);
 
     private DateTimeOffset Now => clock?.Invoke() ?? DateTimeOffset.Now;
 
@@ -46,6 +61,46 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
     {
         pending = store.UzdList(500).Count(p => UzdStatus.Derive(p, backend.Record(p.ExternalId), Now).State == UzdStates.PendingApproval),
     });
+
+    /// <summary>
+    /// Mila ekranlarının otomatik yenilemesi: bekleyen sayısı ve görünen bilginin damgası (damga değişince ekran yeniden okur).
+    /// Sonucu hâlâ değişebilecek faturalar için WOLVOX/EDM'yi aralıklı tazeler; aynı anda tek tazeleme çalışır.
+    /// </summary>
+    public async Task<UzdResult> ChangesAsync(CancellationToken ct)
+    {
+        if (await _autoRefresh.WaitAsync(0, ct))
+        {
+            try
+            {
+                var live = store.UzdList(500).Where(p =>
+                {
+                    var view = UzdStatus.Derive(p, backend.Record(p.ExternalId), Now);
+                    return view.State != UzdStates.Invoiced && !view.Releasable;
+                }).ToList();
+                await RefreshAsync(live, forceEdm: false, ct, onlyStaleEdm: true, throttle: true);
+            }
+            finally
+            {
+                _autoRefresh.Release();
+            }
+        }
+        var pending = 0;
+        var rows = store.UzdList(500).Select(p =>
+        {
+            var s = backend.Record(p.ExternalId);
+            var view = UzdStatus.Derive(p, s, Now);
+            if (view.State == UzdStates.PendingApproval) pending++;
+            return new
+            {
+                p.ExternalId, p.BodyHash, version = store.UzdAdjustmentOf(p.ExternalId)?.Version, view.State, view.Releasable,
+                view.OfficialNo, view.WolvoxState, view.EdmState, view.Alerts, p.NetKurus, p.GrossKurus, p.CustomerName, p.ApprovalError,
+                rejected = p.RejectedAt, closed = p.ClosedAt, invoice = p.InvoiceGrossKurus, status = s?.Status.ToString(),
+                wolvox_no = s?.WolvoxInvoiceNo,
+            };
+        }).ToList();
+        var stamp = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(InvoiceJson.Serialize(rows))));
+        return new UzdResult(200, new { pending, stamp });
+    }
 
     private static UzdResult Error(int status, string code, params string[] errors) =>
         new(status, new { error_code = code, errors });
@@ -220,7 +275,7 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
         try
         {
             var found = externalIds.Distinct(StringComparer.Ordinal).Select(store.UzdGet).OfType<UzdRecord>().ToList();
-            await RefreshAsync(found, refresh, ct, onlyStaleEdm: true);
+            await RefreshAsync(found, refresh, ct, onlyStaleEdm: true, throttle: !refresh);
             return new UzdResult(200, new { items = externalIds.Select(Item).ToList() });
         }
         catch (Microsoft.Data.Sqlite.SqliteException ex)
@@ -231,35 +286,43 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
     }
 
     /// <summary>
-    /// Yazılmış kayıtların WOLVOX ve EDM görünümünü tazeler (salt okunur). WOLVOX her çağrıda; EDM yalnız yaşı dolduysa
-    /// (ya da zorlandıysa, kayıt başına 30 sn'de bir). Dönen: bu çağrıda sorulamayan kayıtlar.
+    /// Yazılmış kayıtların WOLVOX ve EDM görünümünü tazeler (salt okunur). WOLVOX her çağrıda (sık yoklamada,
+    /// <paramref name="throttle"/>, kayıt başına <see cref="WolvoxPollInterval"/>); EDM yalnız yaşı dolduysa (ya da zorlandıysa,
+    /// kayıt başına 30 sn'de bir). Zorlanmayan sorguda EDM hatası <see cref="EdmRetryAfterFailure"/> dolmadan yeniden denenmez.
+    /// Dönen: bu çağrıda sorulamayan kayıtlar.
     /// </summary>
     private async Task<HashSet<string>> RefreshAsync(IReadOnlyList<UzdRecord> records, bool forceEdm, CancellationToken ct,
-        bool onlyStaleEdm = false)
+        bool onlyStaleEdm = false, bool throttle = false)
     {
         var failed = new HashSet<string>(StringComparer.Ordinal);
         var written = records.Select(p => (Record: p, Submission: backend.Record(p.ExternalId)))
             .Where(x => x.Submission?.WolvoxInvoiceId is not null).ToList();
         if (written.Count == 0) return failed;
 
-        try
+        var read = !throttle ? written
+            : written.Where(x => !_wolvoxTriedAt.TryGetValue(x.Record.ExternalId, out var at) || Now - at >= WolvoxPollInterval).ToList();
+        if (read.Count > 0)
         {
-            var states = await backend.ReadInvoicesAsync(written.Select(x => x.Submission!.WolvoxInvoiceId!.Value).ToList(), ct);
-            foreach (var (p, s) in written)
+            foreach (var (p, _) in read) _wolvoxTriedAt[p.ExternalId] = Now;
+            try
             {
-                var d = states.GetValueOrDefault(s!.WolvoxInvoiceId!.Value);
-                var state = d is null || d.State.Deleted ? UzdWolvox.Deleted : d.State.Cancelled ? UzdWolvox.Cancelled : UzdWolvox.Present;
-                store.UzdSetWolvox(p.ExternalId, state, d?.State.EInvoiceNo, NormalizeGuid(d?.State.EInvoiceGuid), d?.Date,
-                    d?.NetTl is { } n ? UzdContract.Kurus(n) : null, d?.GrossTl is { } g ? UzdContract.Kurus(g) : null, false, Now);
+                var states = await backend.ReadInvoicesAsync(read.Select(x => x.Submission!.WolvoxInvoiceId!.Value).ToList(), ct);
+                foreach (var (p, s) in read)
+                {
+                    var d = states.GetValueOrDefault(s!.WolvoxInvoiceId!.Value);
+                    var state = d is null || d.State.Deleted ? UzdWolvox.Deleted : d.State.Cancelled ? UzdWolvox.Cancelled : UzdWolvox.Present;
+                    store.UzdSetWolvox(p.ExternalId, state, d?.State.EInvoiceNo, NormalizeGuid(d?.State.EInvoiceGuid), d?.Date,
+                        d?.NetTl is { } n ? UzdContract.Kurus(n) : null, d?.GrossTl is { } g ? UzdContract.Kurus(g) : null, false, Now);
+                }
             }
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            log.LogWarning("Panel durum sorgusu: WOLVOX okunamadı ({Error})", ex.GetType().Name);
-            foreach (var (p, _) in written)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                store.UzdSetWolvox(p.ExternalId, null, null, null, null, null, null, true, Now);
-                failed.Add(p.ExternalId);
+                log.LogWarning("Panel durum sorgusu: WOLVOX okunamadı ({Error})", ex.GetType().Name);
+                foreach (var (p, _) in read)
+                {
+                    store.UzdSetWolvox(p.ExternalId, null, null, null, null, null, null, true, Now);
+                    failed.Add(p.ExternalId);
+                }
             }
         }
 
@@ -270,7 +333,9 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
             var uuid = NormalizeGuid(s!.EdmUuid) ?? current.WolvoxEInvoiceGuid;
             if (uuid is null) continue;
             var age = current.EdmCheckedAt is { } at ? Now - at : TimeSpan.MaxValue;
-            var needed = forceEdm ? age >= ForcedRefreshInterval : !onlyStaleEdm || age >= EdmFreshFor;
+            var needed = forceEdm ? age >= ForcedRefreshInterval : !onlyStaleEdm || age >= FreshFor(current, s);
+            if (!forceEdm && _edmFailedAt.TryGetValue(p.ExternalId, out var failedAt) && Now - failedAt < EdmRetryAfterFailure)
+                needed = false;
             if (needed) due.Add((p.ExternalId, uuid, current.EdmCheckedAt));
         }
         if (due.Count > 0)
@@ -280,9 +345,13 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
             foreach (var d in batch)
             {
                 if (statuses.TryGetValue(d.Uuid, out var list))
+                {
+                    _edmFailedAt.TryRemove(d.ExternalId, out _);
                     store.UzdSetEdm(d.ExternalId, UzdEdm.Classify(list), list.Count == 0 ? null : string.Join("; ", list), false, Now);
+                }
                 else
                 {
+                    _edmFailedAt[d.ExternalId] = Now;
                     store.UzdSetEdm(d.ExternalId, null, null, true, Now);
                     failed.Add(d.ExternalId);
                 }
@@ -296,6 +365,11 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
         }
         return failed;
     }
+
+    private TimeSpan FreshFor(UzdRecord p, SubmissionRecord? s) =>
+        p.ApprovalStartedAt is { } at && Now - at < AwaitingSendWindow
+        && UzdStatus.Derive(p, s, Now).State is UzdStates.NumberedNotSent or UzdStates.WrittenNoNumber
+            ? EdmFreshForAwaitingSend : EdmFreshFor;
 
     private static string? NormalizeGuid(string? value) =>
         Guid.TryParse(value?.Trim().Trim('{', '}'), out var g) ? g.ToString().ToUpperInvariant() : null;

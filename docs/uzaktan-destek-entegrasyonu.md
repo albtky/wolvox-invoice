@@ -70,6 +70,19 @@ Yalnız **onay bekleyen** taslakta, **Kalemleri düzenle**: açıklama, tutar, k
 - Panele `adjustment` alanı döner (sözleşme 5.3). **Panel bu alanı işlemeden canlıda tutar değiştirme / talep çıkarma kullanılmamalı.**
 - Doğrulama: .NET 866/867 (kalan eski `ModuleTests` menü testi), PHP 155/155, yalıtılmış PHP sitesi + gerçek servis (`DRY_RUN`, WEB) üzerinde Chrome 21/21. Düzenlenmiş kalemle **gerçek yazım denenmedi** (birim testi sahte yazımla).
 
+## Otomatik yenileme (2026-11-28)
+
+Uzaktan Destek listesi / ayrıntısı, menü sayacı ve Faturalar sayfası sayfa yenilemeden güncellenir.
+
+- Uç: `GET /uzd/changes` → `{pending, stamp}` (web, geçit, PHP). Arayüz görünür sekmede 8 sn'de bir sorar; damga değişince açık ekranı sessizce yeniden okur. Sekme arka plandayken durur; hata olursa aralık 60 sn'ye kadar uzar.
+- Açık düzenleme / onay / ret formu ezilmez: "Bu kayıt siz bakarken değişti" uyarısı çıkar.
+- Yoklama oturumu uzatmaz (PHP `seen_at`, .NET kayan çerez; `X-KF-Auto` başlığı) ve 401'de girişe yönlendirmez. İşlemsizlik süresi dolunca yoklama durur.
+- WOLVOX: sık sorgularda (yoklama ve panelin `refresh:false` durum sorgusu) kayıt başına en sık 30 sn. Elle açılan liste / ayrıntı her zaman okur.
+- EDM: onaydan sonraki 24 saat içinde gönderim bekleyen kayıt 2 dk'da bir, diğerleri 15 dk. EDM hatasında 60 sn beklenir (`refresh:true` beklemez).
+- Mila ekranı yoklaması yalnız sonucu değişebilecek kayıtları tazeler (faturalandı ve serbest kayıtlar hariç; onlar sayfa açılınca ya da panel sorunca güncellenir).
+- Arka planda zamanlayıcı yok: Mila ekranı ve panel kapalıyken WOLVOX / EDM sorulmaz.
+- Doğrulama: .NET 871/872 (kalan eski `ModuleTests` menü testi), PHP 158/158, gerçek servis + web arayüzü (sahte WOLVOX ayarı) üzerinde Chrome 31/31. **Denenmedi:** PHP sitesi üzerinden tarayıcıda uçtan uca, canlı WOLVOX / EDM ile, yazılmış fatura durum değişiminin ekrana yansıması (birim testi sahte WOLVOX / EDM ile).
+
 ## Canlıya almadan önce
 
 1. `tests/real-stack` çalıştırılmalı (PHP yönlendirmesi dahil).

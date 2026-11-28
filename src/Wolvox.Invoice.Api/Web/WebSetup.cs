@@ -116,6 +116,14 @@ public static class WebSetup
             o.SlidingExpiration = true;
             o.Events.OnRedirectToLogin = ctx => { ctx.Response.StatusCode = StatusCodes.Status401Unauthorized; return Task.CompletedTask; };
             o.Events.OnRedirectToAccessDenied = ctx => { ctx.Response.StatusCode = StatusCodes.Status403Forbidden; return Task.CompletedTask; };
+            // Ekranın kendi kendine yaptığı yoklama (X-KF-Auto) işlemsizlik süresini uzatmaz
+            o.Events.OnCheckSlidingExpiration = ctx =>
+            {
+                if (HttpMethods.IsGet(ctx.Request.Method) && (ctx.Request.Headers["X-KF-Auto"] == "1"
+                        || ctx.Request.Path.StartsWithSegments("/web/api/uzd/changes")))
+                    ctx.ShouldRenew = false;
+                return Task.CompletedTask;
+            };
             o.Events.OnValidatePrincipal = async ctx =>
             {
                 // Kullanıcı pasifleşti / şifre ya da 2FA değişti (damga) / 12 saat doldu → oturum düşer

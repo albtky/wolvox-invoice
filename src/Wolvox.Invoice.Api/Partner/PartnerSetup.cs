@@ -181,6 +181,7 @@ public static class PartnerSetup
         Func<HttpContext, string?> ip, Func<RouteHandlerBuilder, RouteHandlerBuilder> post)
     {
         b.MapGet("/uzd/summary", (UzdService svc) => Json(svc.Summary()));
+        b.MapGet("/uzd/changes", async (UzdService svc, CancellationToken ct) => Json(await svc.ChangesAsync(ct)));
         b.MapGet("/uzd/invoices", async (int? limit, UzdService svc, CancellationToken ct) => Json(await svc.ListAsync(limit ?? 200, ct)));
         b.MapGet("/uzd/invoices/{externalId}", async (string externalId, UzdService svc, CancellationToken ct) =>
             Json(await svc.DetailAsync(externalId, ct)));

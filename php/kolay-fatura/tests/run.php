@@ -302,6 +302,16 @@ check('Yönetici şifresi: kilit süresi sonra açılır', $au->confirmPassword(
 $au->setAdmin('kasa', true);
 check('Kullanıcı: yönetici yapılır', (int)$au->find('kasa')['is_admin'] === 1);
 
+// ---- Oturum: otomatik yoklama işlemsizlik süresini uzatmaz ----
+$sc = Config::fromEnv(['GATEWAY_URL' => 'http://localhost:9090', 'GATEWAY_API_KEY' => str_repeat('k', 40)], '/app');
+$row = $au->find('kasa');
+$seen = time() - 100;
+$_SESSION = ['uid' => (int)$row['id'], 'stamp' => (string)$row['security_stamp'], 'login_at' => time(), 'seen_at' => $seen];
+check('Oturum: yoklama kullanıcıyı tanır, süreyi uzatmaz', \KolayFatura\Session::user($sc, $au, false) !== null && $_SESSION['seen_at'] === $seen);
+check('Oturum: kullanıcı isteği süreyi uzatır', \KolayFatura\Session::user($sc, $au) !== null && $_SESSION['seen_at'] > $seen);
+$_SESSION['seen_at'] = time() - $sc->sessionMinutes * 60 - 5;
+check('Oturum: süresi dolmuşsa yoklama da reddedilir', \KolayFatura\Session::user($sc, $au, false) === null && $_SESSION === []);
+
 // ---- .NET zaman biçimi ----
 check('Zaman: .NET 7 hane kesir okunur', UserStore::parseTime('2026-10-03T14:22:11.1234567+03:00') === 1791026531);
 check('Zaman: yazılan biçim geri okunur', UserStore::parseTime(UserStore::formatTime(1791026531)) === 1791026531);

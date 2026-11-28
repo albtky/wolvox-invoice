@@ -46,6 +46,8 @@ public class UzdTests
         public bool EdmDown;
         public bool WriteFails;
         public int Writes;
+        public int WolvoxReads;
+        public int EdmQueries;
         public decimal? WrittenRate;
         public List<InvoiceItem> WrittenItems = new();
         public Dictionary<long, WolvoxWriteContextReader.InvoiceDetail> Invoices = new();
@@ -99,14 +101,18 @@ public class UzdTests
 
         public Task<IReadOnlyDictionary<long, WolvoxWriteContextReader.InvoiceDetail>> ReadInvoicesAsync(IReadOnlyCollection<long> ids, CancellationToken ct)
         {
+            WolvoxReads++;
             if (WolvoxDown) throw new InvalidOperationException("wolvox kapalı");
             return Task.FromResult<IReadOnlyDictionary<long, WolvoxWriteContextReader.InvoiceDetail>>(
                 Invoices.Where(i => ids.Contains(i.Key)).ToDictionary(i => i.Key, i => i.Value));
         }
 
-        public Task<IReadOnlyDictionary<string, IReadOnlyList<string?>>> EdmStatusesAsync(IReadOnlyCollection<string> uuids, CancellationToken ct) =>
-            Task.FromResult<IReadOnlyDictionary<string, IReadOnlyList<string?>>>(
+        public Task<IReadOnlyDictionary<string, IReadOnlyList<string?>>> EdmStatusesAsync(IReadOnlyCollection<string> uuids, CancellationToken ct)
+        {
+            EdmQueries++;
+            return Task.FromResult<IReadOnlyDictionary<string, IReadOnlyList<string?>>>(
                 EdmDown ? new Dictionary<string, IReadOnlyList<string?>>() : Edm.Where(e => uuids.Contains(e.Key)).ToDictionary(e => e.Key, e => e.Value));
+        }
 
         public static WolvoxWriteContextReader.InvoiceDetail Detail(string no, string? eNo, string? guid, bool deleted = false, decimal net = 2500m) =>
             new(new WolvoxWriteContextReader.InvoiceState(no, 1, guid, eNo, deleted), new DateOnly(2026, 12, 2), net, net * 1.2m);
@@ -586,6 +592,129 @@ public class UzdTests
         using var __ = other;
         await other.Service.RejectAsync(otherId, "yanlış", "muhasebe", default);
         Assert.Equal(409, await Edit(other, otherId, null, Line("x", 300_000, 1, 2, 3)));
+    }
+
+    // ---------- otomatik yenileme ----------
+
+    private const string PollGuid = "11111111-2222-3333-4444-555555555555";
+
+    private static async Task<(int Pending, string Stamp)> Poll(Rig rig)
+    {
+        var body = InvoiceJson.Serialize((await rig.Service.ChangesAsync(default)).Body);
+        using var json = System.Text.Json.JsonDocument.Parse(body);
+        return (json.RootElement.GetProperty("pending").GetInt32(), json.RootElement.GetProperty("stamp").GetString()!);
+    }
+
+    private static async Task<(Rig Rig, string Id)> ApprovedInEdm(string edmStatus)
+    {
+        var (rig, id) = await Approved();
+        rig.Backend.Invoices[9001] = FakeBackend.Detail("PBE2026000000001", "PBE2026000000001", PollGuid);
+        rig.Backend.Edm[PollGuid.ToUpperInvariant()] = new[] { edmStatus };
+        return (rig, id);
+    }
+
+    [Fact]
+    public async Task Yoklama_DamgaYalnizGorunenBilgiDegisinceDegisir()
+    {
+        using var rig = new Rig();
+        var empty = await Poll(rig);
+        Assert.Equal(0, empty.Pending);
+        await rig.Service.SubmitAsync(ThreeLines(), default);
+        var id = ThreeLines().ExternalId;
+        var received = await Poll(rig);
+        Assert.Equal(1, received.Pending);
+        Assert.NotEqual(empty.Stamp, received.Stamp);
+        rig.Clock.Now = rig.Clock.Now.AddMinutes(1);
+        Assert.Equal(received.Stamp, (await Poll(rig)).Stamp);
+
+        // Yalnız açıklama değişse de damga değişir (tutar ve kalem sayısı aynı)
+        var renamed = UzdContract.OriginalLines(ThreeLines());
+        renamed[0].Title = "Uzaktan Destek · yeni açıklama";
+        await Edit(rig, id, null, renamed.ToArray());
+        var edited = await Poll(rig);
+        Assert.NotEqual(received.Stamp, edited.Stamp);
+
+        await rig.Service.RejectAsync(id, "yanlış", "muhasebe", default);
+        var rejected = await Poll(rig);
+        Assert.Equal(0, rejected.Pending);
+        Assert.NotEqual(edited.Stamp, rejected.Stamp);
+        Assert.Equal(0, rig.Backend.WolvoxReads);   // yazılmamış kayıt için WOLVOX / EDM sorulmaz
+        Assert.Equal(0, rig.Backend.EdmQueries);
+    }
+
+    [Fact]
+    public async Task Yoklama_WolvoxEnSikOtuzSaniyedeBir_PanelRefreshZorlar()
+    {
+        var (rig, id) = await ApprovedInEdm("LOAD - SUCCEED");
+        using var _ = rig;
+        await Poll(rig);
+        await Poll(rig);
+        await rig.Service.StatusAsync(new[] { id }, false, default);
+        Assert.Equal(1, rig.Backend.WolvoxReads);
+        rig.Clock.Now = rig.Clock.Now.AddSeconds(30);
+        await rig.Service.StatusAsync(new[] { id }, false, default);
+        Assert.Equal(2, rig.Backend.WolvoxReads);
+        await rig.Service.StatusAsync(new[] { id }, true, default);
+        Assert.Equal(3, rig.Backend.WolvoxReads);
+        await rig.Service.ListAsync(10, default);   // elle açılan liste her zaman okur
+        Assert.Equal(4, rig.Backend.WolvoxReads);
+    }
+
+    [Fact]
+    public async Task Yoklama_GonderimBekleyenIkiDakikada_GonderilenArtikSorulmaz()
+    {
+        var (rig, id) = await ApprovedInEdm("LOAD - SUCCEED");
+        using var _ = rig;
+        var before = (await Poll(rig)).Stamp;
+        Assert.Equal(1, rig.Backend.EdmQueries);
+        rig.Clock.Now = rig.Clock.Now.AddMinutes(1);
+        await Poll(rig);
+        Assert.Equal(1, rig.Backend.EdmQueries);
+
+        rig.Backend.Edm[PollGuid.ToUpperInvariant()] = new[] { "SEND - SUCCEED" };
+        rig.Clock.Now = rig.Clock.Now.AddMinutes(1);
+        var after = (await Poll(rig)).Stamp;
+        Assert.Equal(2, rig.Backend.EdmQueries);
+        Assert.Equal(UzdStates.Invoiced, rig.View(id).State);
+        Assert.NotEqual(before, after);
+
+        var reads = rig.Backend.WolvoxReads;
+        rig.Clock.Now = rig.Clock.Now.AddMinutes(20);
+        await Poll(rig);
+        Assert.Equal((2, reads), (rig.Backend.EdmQueries, rig.Backend.WolvoxReads));
+    }
+
+    [Fact]
+    public async Task Yoklama_BirGunSonraNormalEdmAraligi()
+    {
+        var (rig, _) = await ApprovedInEdm("LOAD - SUCCEED");
+        using var __ = rig;
+        rig.Clock.Now = rig.Clock.Now.AddHours(25);
+        await Poll(rig);
+        rig.Clock.Now = rig.Clock.Now.AddMinutes(3);
+        await Poll(rig);
+        Assert.Equal(1, rig.Backend.EdmQueries);
+        rig.Clock.Now = rig.Clock.Now.AddMinutes(13);
+        await Poll(rig);
+        Assert.Equal(2, rig.Backend.EdmQueries);
+    }
+
+    [Fact]
+    public async Task Yoklama_EdmHatasindaBirDakikaBeklenir_ZorlananSorguBeklemez()
+    {
+        var (rig, id) = await ApprovedInEdm("LOAD - SUCCEED");
+        using var _ = rig;
+        rig.Backend.EdmDown = true;
+        await rig.Service.StatusAsync(new[] { id }, false, default);
+        rig.Clock.Now = rig.Clock.Now.AddSeconds(8);
+        await rig.Service.StatusAsync(new[] { id }, false, default);
+        await Poll(rig);
+        Assert.Equal(1, rig.Backend.EdmQueries);
+        await rig.Service.StatusAsync(new[] { id }, true, default);
+        Assert.Equal(2, rig.Backend.EdmQueries);
+        rig.Clock.Now = rig.Clock.Now.AddSeconds(60);
+        await rig.Service.StatusAsync(new[] { id }, false, default);
+        Assert.Equal(3, rig.Backend.EdmQueries);
     }
 
     // ---------- kapı ----------

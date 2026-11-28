@@ -85,10 +85,11 @@ final class Session
     }
 
     /**
-     * Geçerli oturumun kullanıcısı; yoksa null (oturum da kapanır).
+     * Geçerli oturumun kullanıcısı; yoksa null (oturum da kapanır). $touch=false: ekranın kendi kendine yaptığı yoklama;
+     * oturum denetlenir ama işlemsizlik süresi uzatılmaz.
      * @return array<string, mixed>|null
      */
-    public static function user(Config $c, UserStore $users): ?array
+    public static function user(Config $c, UserStore $users, bool $touch = true): ?array
     {
         if (!isset($_SESSION['uid'])) {
             return null;
@@ -101,7 +102,9 @@ final class Session
             self::logout();
             return null;
         }
-        $_SESSION['seen_at'] = $now;
+        if ($touch) {
+            $_SESSION['seen_at'] = $now;
+        }
         return $user;
     }
 }

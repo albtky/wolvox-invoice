@@ -571,6 +571,7 @@ ul.pd-list { margin: .4rem 0 0; padding-left: 1.2rem; display: flex; flex-direct
 .uz-action-area { display: flex; flex-direction: column; gap: .7rem; }
 .uz-buttons { display: flex; flex-wrap: wrap; gap: .6rem; }
 .uz-adjusted { margin-bottom: .8rem; overflow-wrap: anywhere; }
+.uz-changed { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; margin-top: .8rem; }
 /* Kalem düzenleme */
 .uz-tools { margin-bottom: .6rem; }
 .uz-edit td { vertical-align: top; }

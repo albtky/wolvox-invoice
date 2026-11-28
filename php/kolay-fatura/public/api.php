@@ -202,9 +202,14 @@ if ($method === 'POST' && $route === '/login') {
 }
 
 // ---------- oturumlu uçlar ----------
-$user = Session::user($config, $users);
+// Ekranın kendi kendine yaptığı yoklama (yalnız GET): işlemsizlik süresini uzatmaz, oturum kilidini tutmaz
+$auto = $method === 'GET' && (($_SERVER['HTTP_X_KF_AUTO'] ?? '') === '1' || $route === '/uzd/changes');
+$user = Session::user($config, $users, !$auto);
 if ($user === null) {
     Http::error('UNAUTHORIZED', 'Oturum kapandı; yeniden giriş yapın.', 401);
+}
+if ($auto) {
+    session_write_close();   // yavaş bir yoklama kullanıcının diğer isteklerini bekletmesin
 }
 $username = (string)$user['username'];
 limit('web:' . strtolower($username), 300, 60);
@@ -375,7 +380,7 @@ if ($method === 'POST' && preg_match('#^/invoices/((?:WEB-[0-9a-f]{32})|(?:API-[
 
 // Uzaktan Destek (panelden gelen taslaklar): ayrıntı ve onay / ret (CSRF yukarıda POST için zorunlu). Onay WOLVOX'a yazar → sıkı sınır.
 // Gövde olduğu gibi aktarılır; .NET doğrular. Kimlik: API-UZD-<yıl-ay>-<firma>-S<sıra>-R<revizyon>.
-if ($method === 'GET' && $route === '/uzd/summary') {
+if ($method === 'GET' && ($route === '/uzd/summary' || $route === '/uzd/changes')) {
     forward($gateway, 'GET', $route, $username, $ip);
 }
 if (preg_match('#^/uzd/invoices(?:/(API-UZD-[0-9A-Za-z-]{1,56})(?:/(approve|reject|lines))?)?$#D', $route, $m)) {

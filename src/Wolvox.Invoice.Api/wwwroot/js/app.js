@@ -1445,23 +1445,37 @@
     loadInvoices();
   }
 
-  let listSeq = 0;
-  async function loadInvoices() {
-    renderSavedDrafts();
+  let listSeq = 0, listLoading = 0;
+  /** Listede açık sayfa içi onay, süren işlem ya da okunmamış sonuç var: otomatik yenileme bunları silmesin. */
+  const invListBusy = () => !!$("inv-list").querySelector(".send-draft-actions, .send-draft .spinner, .send-draft .alert");
+
+  /** { silent: true }: otomatik yenileme (yükleniyor yazısı yok; hata ya da meşgulse eski liste kalır ve false döner). */
+  async function loadInvoices(opts) {
+    const silent = !!(opts && opts.silent === true);
+    if (silent && (listLoading || invListBusy())) return false;
+    if (!silent) { renderSavedDrafts(); $("f-error").textContent = ""; }
     const from = $("f-from").value, to = $("f-to").value;
-    $("f-error").textContent = "";
-    if (!from || !to) { $("f-error").textContent = "Başlangıç ve bitiş tarihini seçin."; return; }
-    if (from > to) { $("f-error").textContent = "Başlangıç tarihi bitiş tarihinden sonra olamaz."; return; }
-    const seq = ++listSeq;   // hızlı ardışık filtrede eski yanıt yenisinin üzerine yazmasın
-    const list = clear($("inv-list")), head = clear($("inv-summary")), warn = clear($("inv-warnings"));
-    list.append(el("div", { class: "row muted" }, el("span", { class: "spinner" }), "Faturalar yükleniyor…"));
+    if (!from || !to) { if (!silent) $("f-error").textContent = "Başlangıç ve bitiş tarihini seçin."; return true; }
+    if (from > to) { if (!silent) $("f-error").textContent = "Başlangıç tarihi bitiş tarihinden sonra olamaz."; return true; }
+    const seq = silent ? listSeq : ++listSeq;   // hızlı ardışık filtrede eski yanıt yenisinin üzerine yazmasın
+    const list = $("inv-list"), head = $("inv-summary"), warn = $("inv-warnings");
+    const url = "/invoices?from=" + encodeURIComponent(from) + "&to=" + encodeURIComponent(to) + (includeWolvox() ? "&include=wolvox" : "");
     let r;
-    renderWolvoxToggle();
-    try { r = await api("/invoices?from=" + encodeURIComponent(from) + "&to=" + encodeURIComponent(to) + (includeWolvox() ? "&include=wolvox" : "")); }
-    catch (e) { if (seq === listSeq) { clear(list); alerts(warn, [e.message], "alert-error"); } return; }
-    if (seq !== listSeq) return;
-    clear(list);
-    if (r.error_code) { alerts(warn, r.errors, "alert-error"); return; }
+    if (silent) {
+      try { r = await apiAuto(url); } catch { return false; }
+      if (r.error_code || seq !== listSeq || invListBusy()) return false;
+    } else {
+      clear(head); clear(warn);
+      clear(list).append(el("div", { class: "row muted" }, el("span", { class: "spinner" }), "Faturalar yükleniyor…"));
+      renderWolvoxToggle();
+      listLoading++;
+      try { r = await api(url); }
+      catch (e) { if (seq === listSeq) { clear(list); alerts(warn, [e.message], "alert-error"); } return true; }
+      finally { listLoading--; }
+      if (seq !== listSeq) return true;
+    }
+    clear(list); clear(head); clear(warn);
+    if (r.error_code) { alerts(warn, r.errors, "alert-error"); return true; }
     alerts(warn, r.warnings, "alert-warn");
     if (onlyUzd) {
       r.items = r.items.filter((x) => x.source === "UZAKTAN_DESTEK");
@@ -1473,8 +1487,8 @@
         el("span", { class: "muted", text: shortDate(r.from) + " – " + shortDate(r.to) + " · fatura tarihine göre" +
           (onlyUzd ? " · yalnız Uzaktan Destek" : r.include_wolvox ? " · " + (r.wolvox_count || 0) + " tanesi WOLVOX'tan (gönderilen ve gönderilmemiş)" : "") })),
       el("div", { class: "list-total", title: "KDV dahil, TL (WOLVOX'ta silinenler hariç)", text: TL(r.total_tl || 0) }));
-    if (!r.items.length && onlyUzd) { list.append(el("div", { class: "list-empty", text: "Bu aralıkta Uzaktan Destek faturası yok." })); return; }
-    if (!r.items.length) { list.append(el("div", { class: "list-empty", text: r.include_wolvox ? "Bu aralıkta kesilen ya da WOLVOX'tan gönderilen fatura yok." : "Bu aralıkta Kolay Fatura'dan kesilen fatura yok." })); return; }
+    if (!r.items.length && onlyUzd) { list.append(el("div", { class: "list-empty", text: "Bu aralıkta Uzaktan Destek faturası yok." })); return true; }
+    if (!r.items.length) { list.append(el("div", { class: "list-empty", text: r.include_wolvox ? "Bu aralıkta kesilen ya da WOLVOX'tan gönderilen fatura yok." : "Bu aralıkta Kolay Fatura'dan kesilen fatura yok." })); return true; }
     list.append(el("div", { class: "table-wrap" }, el("table", { class: "table inv-table" },
       el("thead", {}, el("tr", {},
         el("th", { text: "Tarih" }), el("th", { text: "Fatura no" }), el("th", { text: "Cari" }),
@@ -1497,12 +1511,13 @@
           el("td", { class: "status" }, badge(label, cls)),
           el("td", { class: "actions" }, pdfButton(x), sendDraftButton(x), trashButton(x)));
       })))));
+    return true;
   }
 
   // ---------- Uzaktan Destek (#uzaktan-destek): panelden gelen taslaklar ----------
   // Onay sayfa içi iki adımlıdır (confirm() gömülü tarayıcıda görünmez). Sunucu her şeyi yeniden doğrular; kullanıcı gördüğü içeriğin
   // özetini (content_hash) gönderir, içerik bu arada değiştiyse onay reddedilir.
-  const uz = { filter: "pending", items: [], open: null, seq: 0, busy: false };
+  const uz = { filter: "pending", items: [], open: null, seq: 0, busy: false, sig: null, dirty: false };   // sig: çizilen ayrıntı; dirty: açık form
   const kurusTL = (k) => k === null || k === undefined ? "-" : TL(k / 100);
   const uzApi = (id, action) => "/uzd/invoices" + (id ? "/" + encodeURIComponent(id) : "") + (action ? "/" + action : "");
 
@@ -1590,6 +1605,7 @@
 
   async function openUzd(id, notice) {
     uz.open = id;
+    uz.sig = null; uz.dirty = false;
     renderUzdList();
     const box = clear($("uz-detail"));
     box.hidden = false;
@@ -1607,6 +1623,7 @@
 
   function closeUzd() {
     uz.open = null;
+    uz.sig = null; uz.dirty = false;
     $("uz-detail").hidden = true;
     renderUzdList();
   }
@@ -1647,6 +1664,7 @@
   /** Onaydan önce kalem düzenleme: açıklama, tutar, çıkarma, birleştirme. Kaydedilene kadar hiçbir şey değişmez. */
   function renderUzdEditor(d) {
     const x = d.record, box = clear($("uz-detail"));
+    uz.dirty = true;
     const original = d.original_lines || [];
     const panelNet = original.reduce((t, l) => t + l.amount_kurus, 0);
     const dates = new Map(original.map((l) => [l.ticket_no, l.date]));
@@ -1759,6 +1777,7 @@
 
   function renderUzdDetail(d, notice) {
     const x = d.record, box = clear($("uz-detail"));
+    uz.sig = JSON.stringify(d); uz.dirty = false;
     const [label, cls, ic] = uzState(x);
     const fact = (name, value, sub) => el("div", { class: "uz-fact" }, el("small", { text: name }), el("strong", { text: value }), sub ? el("span", { class: "muted", text: sub }) : null);
     box.append(...[
@@ -1803,6 +1822,8 @@
 
     const idle = () => {
       clear(out);
+      uz.dirty = false;
+      if ($("uz-changed")) uzLive.uzStale = true;   // form kapandı: güncel hal bir sonraki yoklamada çizilir
       const buttons = el("div", { class: "uz-buttons" });
       if (x.can_approve) buttons.append(el("button", { class: "btn btn-success btn-lg", type: "button", onclick: askApprove }, icon("check"),
         el("span", { text: x.failure_stage === "write" ? "Yeniden dene" : "Onayla" })));
@@ -1815,6 +1836,7 @@
 
     const askApprove = () => {
       clear(out);
+      uz.dirty = true;
       let value = null;
       if (x.rate_required) {
         const suggested = state.rate > 0 ? state.rate : tcmbSell();
@@ -1859,6 +1881,7 @@
 
     const askReject = () => {
       clear(out);
+      uz.dirty = true;
       const reason = el("textarea", { rows: "3", maxlength: "500", placeholder: "Neyin düzeltilmesi gerekiyor? Panel bu gerekçeyi görür." });
       clear(area).append(el("label", {}, "Ret gerekçesi", reason),
         el("div", { class: "uz-buttons" },
@@ -1901,6 +1924,73 @@
     wrap.append(area, out);
     idle();
     return wrap;
+  }
+
+  // ---------- Uzaktan Destek: ekranların sayfa yenilemeden güncellenmesi ----------
+  // Görünür sekmede 8 sn'de bir ucuz "değişti mi" sorgusu; damga değişince açık ekran sessizce yeniden okunur. Yoklama oturumu uzatmaz,
+  // girişe yönlendirmez; açık düzenleme / onay / ret formu ezilmez (uyarı gösterilir). Sekme arka plandayken durur.
+  const UZ_POLL_MS = 8000, UZ_POLL_MAX_MS = 60000;
+  const uzLive = { timer: null, stamp: null, delay: UZ_POLL_MS, running: false, uzStale: false, invStale: false };
+
+  /** Otomatik GET: oturum süresini uzatmaz (X-KF-Auto); 401'de girişe yönlendirmez (yarım form kaybolmasın). */
+  async function apiAuto(path) {
+    const r = await fetch(apiUrl(path), { credentials: "same-origin", headers: withCompany({ "X-KF-Auto": "1" }) });
+    if (r.status === 401) return { error_code: "UNAUTHORIZED" };
+    const j = await r.json().catch(() => null);
+    if (!j || (!r.ok && !j.error_code)) throw new Error("Sunucu hatası (" + r.status + ").");
+    return j;
+  }
+
+  async function uzPoll() {
+    clearTimeout(uzLive.timer);
+    if (uzLive.running || document.hidden || !state.me || !state.me.uzd || !moduleOn("uzaktan-destek")) return;
+    uzLive.running = true;
+    let again = true;
+    try {
+      const r = await apiAuto("/uzd/changes");
+      if (r.error_code === "UNAUTHORIZED") { again = false; return; }   // oturum kapanmış: sekmeye dönünce yeniden denenir
+      if (r.error_code || !r.stamp) throw new Error("yoklama");
+      setUzdCount(r.pending || 0);
+      if (uzLive.stamp !== null && r.stamp !== uzLive.stamp) uzLive.uzStale = uzLive.invStale = true;
+      uzLive.stamp = r.stamp;
+      if (uzLive.uzStale && !$("uzd-view").hidden && await refreshUzdSilently()) uzLive.uzStale = false;
+      if (uzLive.invStale && !$("invoices-view").hidden && await loadInvoices({ silent: true })) uzLive.invStale = false;
+      uzLive.delay = UZ_POLL_MS;
+    } catch { uzLive.delay = Math.min(uzLive.delay * 2, UZ_POLL_MAX_MS); }
+    finally {
+      uzLive.running = false;
+      if (again) uzLive.timer = setTimeout(uzPoll, uzLive.delay);
+    }
+  }
+
+  /** Listeyi ve açık ayrıntıyı yerinde günceller. false: şimdi uygun değil, sonraki yoklamada yeniden. */
+  async function refreshUzdSilently() {
+    if (uz.busy) return false;
+    const seq = uz.seq;
+    const r = await apiAuto(uzApi());
+    if (r.error_code || seq !== uz.seq || uz.busy) return false;
+    uz.items = r.items || [];
+    setUzdCount(uz.items.filter((x) => x.state === "pending_approval").length);
+    renderUzdList();
+    const id = uz.open;
+    if (!id) return true;
+    if (uz.sig === null) return true;   // ayrıntı açılıyor (güncel hali kendisi okur) ya da açılamadı
+    const d = await apiAuto(uzApi(id));
+    if (d.error_code || uz.open !== id || uz.busy) return false;
+    if (JSON.stringify(d) === uz.sig) return true;
+    if (uz.dirty) { showUzChanged(id); return true; }
+    if (d.record.rate_required && d.record.can_approve) await ensureRate();
+    if (uz.open !== id || uz.busy || uz.dirty) return false;
+    renderUzdDetail(d, { warn: ["Bu kayıt güncellendi."] });
+    return true;
+  }
+
+  function showUzChanged(id) {
+    if ($("uz-changed")) return;
+    $("uz-detail").append(el("div", { id: "uz-changed", class: "alert alert-warn uz-changed", role: "status" },
+      el("div", {}, el("strong", { text: "Bu kayıt siz bakarken değişti." }),
+        el("div", { text: "Yazdıklarınız duruyor. Güncel hali açarsanız yazdıklarınız silinir." })),
+      el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Güncel hali göster", onclick: () => openUzd(id) })));
   }
 
   // ---------- Gelen faturalar (#gelen-faturalar; EDM gelen kutusu, yalnızca okuma) ----------
@@ -6636,7 +6726,7 @@
     $("nav-invoices").classList.toggle("active", view === "invoices-view");
     $("nav-incoming").classList.toggle("active", view === "incoming-view");
     $("nav-uzd").classList.toggle("active", view === "uzd-view");
-    if (view === "uzd-view") { uz.open = null; $("uz-detail").hidden = true; loadUzd(); }   // her gelişte güncel liste
+    if (view === "uzd-view") { uz.open = null; uz.sig = null; uz.dirty = false; $("uz-detail").hidden = true; loadUzd(); }   // her gelişte güncel liste
     $("nav-report").classList.toggle("active", view === "report-view");
     $("nav-recurring").classList.toggle("active", view === "recurring-view");
     $("nav-count").classList.toggle("active", view === "count-view" || view === "count-deleted-view");
@@ -6694,6 +6784,7 @@
       else loadInvoices();   // sayfaya her gelişte güncel liste (yeni kesilen fatura görünsün)
     }
     window.scrollTo({ top: 0 });
+    uzPoll();   // panel bağlantılı şirkette otomatik yenileme (hemen bir denetim; zamanlayıcı yeniden kurulur)
   }
 
   // ---------- olaylar ----------
@@ -6776,6 +6867,7 @@
   $("pdf-dl-btn").addEventListener("click", (e) => state.lastInvoice && downloadPdf(state.lastInvoice.externalId, state.lastInvoice.name, e.currentTarget));
   $("pdf-dialog-close").addEventListener("click", closePdf);
   window.addEventListener("hashchange", () => { if (state.me) route(); });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) clearTimeout(uzLive.timer); else uzPoll(); });
   $("inv-filter").addEventListener("submit", (e) => { e.preventDefault(); markPreset(); loadInvoices(); });
   $("f-wolvox").addEventListener("click", toggleWolvox);
   $("f-uzd").addEventListener("click", toggleOnlyUzd);
