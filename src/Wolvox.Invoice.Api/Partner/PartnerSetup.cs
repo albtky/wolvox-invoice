@@ -9,10 +9,11 @@ using Wolvox.Invoice.Core.Partner;
 namespace Wolvox.Invoice.Api.Partner;
 
 /// <summary>
-/// Panel kapısı (Uzaktan Destek paneli): ayrı port, ayrı anahtar, tek şirket. Dışarıya yalnız tünelle açılır.
+/// Panel kapısı (Uzaktan Destek paneli): ayrı port, ayrı anahtar. Dışarıya yalnız tünelle açılır.
 ///   - PARTNER_ENABLED (varsayılan false), PARTNER_URLS (varsayılan http://localhost:9092; yalnız localhost),
 ///   - PARTNER_API_KEY: en az 32 karakter, API_KEY ve GATEWAY_API_KEY'den farklı,
-///   - PARTNER_COMPANY: panelin faturalarının kesileceği şirket (boşsa varsayılan). Panel şirket seçemez.
+///   - PARTNER_COMPANY: panelin varsayılan şirketi (boşsa servisin varsayılan şirketi),
+///   - PARTNER_COMPANIES: panelin gönderimde seçebileceği şirketler (ör. 001,007). Boşsa panel şirket seçemez.
 /// Bu porttan yalnızca /partner/* hizmet verir; panel onaylayamaz, silemez.
 /// </summary>
 public sealed record PartnerOptions(bool Enabled, IReadOnlyList<string> Urls, string? Key, string? Company)
@@ -29,7 +30,23 @@ public sealed record PartnerOptions(bool Enabled, IReadOnlyList<string> Urls, st
         env.GetValueOrDefault("PARTNER_ENABLED")?.Trim().ToLowerInvariant() is "true" or "1",
         WebOptions.SplitUrls(env.GetValueOrDefault("PARTNER_URLS") is { Length: > 0 } u ? u : "http://localhost:9092"),
         env.GetValueOrDefault("PARTNER_API_KEY") is { Length: > 0 } k ? k : null,
-        env.GetValueOrDefault("PARTNER_COMPANY")?.Trim() is { Length: > 0 } c ? c : null);
+        env.GetValueOrDefault("PARTNER_COMPANY")?.Trim() is { Length: > 0 } c ? c : null)
+    {
+        Companies = (env.GetValueOrDefault("PARTNER_COMPANIES") ?? "")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(x => x.ToUpperInvariant()).Distinct(StringComparer.Ordinal).ToList(),
+    };
+
+    /// <summary>PARTNER_COMPANIES (büyük harf); boşsa panel yalnız varsayılan şirkete gönderir.</summary>
+    public IReadOnlyList<string> Companies { get; init; } = Array.Empty<string>();
+
+    /// <summary>"company" belirtilmeyen gönderimin şirketi.</summary>
+    public string DefaultCompany(string catalogDefault) => Company?.ToUpperInvariant() ?? catalogDefault;
+
+    /// <summary>Panel bu şirkete gönderebilir mi (varsayılan şirket her zaman izinli).</summary>
+    public bool Allows(string code, string catalogDefault) => Enabled
+        && (string.Equals(code, DefaultCompany(catalogDefault), StringComparison.OrdinalIgnoreCase)
+            || Companies.Contains(code, StringComparer.OrdinalIgnoreCase));
 
     public IReadOnlyList<int> Ports => Urls.Select(u => WebOptions.ParseUrl(u).Port).Distinct().ToList();
 
@@ -57,7 +74,8 @@ public sealed record PartnerOptions(bool Enabled, IReadOnlyList<string> Urls, st
             throw new InvalidOperationException($"PARTNER_COMPANY bilinmiyor: {Company}");
     }
 
-    public override string ToString() => !Enabled ? "kapalı" : $"{string.Join(";", Urls)}, şirket: {Company ?? "varsayılan"}";
+    public override string ToString() => !Enabled ? "kapalı"
+        : $"{string.Join(";", Urls)}, şirket: {Company ?? "varsayılan"}, seçilebilir: {(Companies.Count == 0 ? "yok" : string.Join(",", Companies))}";
 }
 
 /// <summary>Yapılandırma denetimi için şirket kodu sorgusu.</summary>
@@ -155,7 +173,10 @@ public static class PartnerSetup
         if (!partner.Enabled) return;
         var g = app.MapGroup("/partner/v1/uzd");
 
-        g.MapPost("/invoices", async (HttpRequest http, UzdService svc, CancellationToken ct) =>
+        // PARTNER_COMPANIES yoksa 404: panel "şirket seçimi yok" sayar ve company göndermez
+        g.MapGet("/companies", (UzdHub hub) => hub.Selectable ? Results.Json(hub.Companies()) : Results.NotFound());
+
+        g.MapPost("/invoices", async (HttpRequest http, UzdHub hub, CancellationToken ct) =>
         {
             if (UzdContract.CheckSentAt(http.Headers[PartnerOptions.SentAtHeader].ToString(), DateTimeOffset.UtcNow) is { } late)
                 return Bad(late.Code, late.Message);
@@ -163,16 +184,16 @@ public static class PartnerSetup
             var (request, error) = UzdContract.Parse(json);
             if (request is null) return Bad(ErrorCodes.ValidationError, error!);
             // İstemci bağlantıyı kesse de alım tamamlanır (yarım kayıt kalmasın)
-            return Json(await svc.SubmitAsync(request, CancellationToken.None));
+            return Json(await hub.SubmitAsync(request, CancellationToken.None));
         });
 
-        g.MapPost("/invoices/status", async (HttpRequest http, UzdService svc, CancellationToken ct) =>
+        g.MapPost("/invoices/status", async (HttpRequest http, UzdHub hub, CancellationToken ct) =>
         {
             if (await ReadBodyAsync(http, ct) is not { } json) return Bad(ErrorCodes.ValidationError, "Gövde 1 MB'den büyük.");
             UzdStatusRequest? body;
             try { body = JsonSerializer.Deserialize<UzdStatusRequest>(json, InvoiceJson.Options); }
             catch (JsonException ex) { return Bad(ErrorCodes.ValidationError, $"JSON: {ex.Message.Split('\n')[0]}"); }
-            return body is null ? Bad(ErrorCodes.ValidationError, "Boş gövde.") : Json(await svc.StatusAsync(body.ExternalIds, body.Refresh, ct));
+            return body is null ? Bad(ErrorCodes.ValidationError, "Boş gövde.") : Json(await hub.StatusAsync(body.ExternalIds, body.Refresh, ct));
         });
     }
 

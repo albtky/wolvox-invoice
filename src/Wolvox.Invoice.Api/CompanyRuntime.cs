@@ -138,7 +138,8 @@ public sealed class CompanyRuntime : IDisposable
         s.AddSingleton(sp => new Partner.UzdService(sp.GetRequiredService<SubmissionStore>(), sp.GetRequiredService<Partner.IUzdBackend>(),
             Partner.UzdSettings.FromEnv(env), options, sp.GetRequiredService<ILogger<Partner.UzdService>>())
         {
-            PanelConnected = partner.Enabled && string.Equals(partner.Company, company.Code, StringComparison.OrdinalIgnoreCase),
+            PanelConnected = partner.Allows(company.Code, Catalog.Default.Code),
+            CompanyCode = company.Code,
         });
         // Ortak (şirketten bağımsız) servisler ana DI'dan
         s.AddSingleton(_ => _root.GetRequiredService<ILoggerFactory>());
@@ -175,18 +176,17 @@ public static class CompanySetup
     /// servis sağlayıcısıyla çalışır. Bilinmeyen kod → 400, yapılandırması bozuk şirket → 503. İşlem kaydına şirket kodu yazılır.
     /// Şirket listesi uçları (<c>/companies</c>) şirketten bağımsızdır.
     /// </summary>
-    /// <param name="partnerCompany">Panel kapısının (/partner) bağlı olduğu şirket; panel X-Company ile değiştiremez. Null: varsayılan.</param>
-    public static void UseCompany(this WebApplication app, string? partnerCompany = null)
+    /// <remarks>Panel kapısı (/partner) buradan geçmez: şirketi gövdeye göre <see cref="Partner.UzdHub"/> seçer; X-Company yok sayılır.</remarks>
+    public static void UseCompany(this WebApplication app)
     {
         var rt = app.Services.GetRequiredService<CompanyRuntime>();
         app.Use(async (ctx, next) =>
         {
             var path = ctx.Request.Path;
-            var partnerPath = path.StartsWithSegments("/partner");
-            var apiPath = partnerPath || path.StartsWithSegments("/api") || path.StartsWithSegments("/web/api") || path.StartsWithSegments("/gateway");
+            var apiPath = path.StartsWithSegments("/api") || path.StartsWithSegments("/web/api") || path.StartsWithSegments("/gateway");
             if (!apiPath || path.Value!.EndsWith("/companies", StringComparison.Ordinal)) { await next(); return; }
 
-            var asked = partnerPath ? partnerCompany ?? "" : ctx.Request.Headers[CompanyRuntime.Header].ToString().Trim();
+            var asked = ctx.Request.Headers[CompanyRuntime.Header].ToString().Trim();
             var company = asked.Length == 0 ? rt.Catalog.Default : rt.Catalog.Find(asked);
             if (company is null)
             {
@@ -219,6 +219,27 @@ public static class CompanySetup
     private sealed class FallbackServiceProvider(IServiceProvider primary, IServiceProvider fallback) : IServiceProvider
     {
         public object? GetService(Type serviceType) => primary.GetService(serviceType) ?? fallback.GetService(serviceType);
+    }
+
+    /// <summary>Panel kapısının şirket koordinatörü: katalogdaki her şirket, izin ve şirket servisi.</summary>
+    public static Partner.UzdHub PartnerHub(IServiceProvider root, Partner.PartnerOptions partner)
+    {
+        var rt = root.GetRequiredService<CompanyRuntime>();
+        var log = root.GetRequiredService<ILoggerFactory>().CreateLogger("Partner");
+        var main = partner.DefaultCompany(rt.Catalog.Default.Code);
+        var companies = rt.Catalog.Companies.Select(c => new Partner.UzdCompany(c.Code, c.Name, partner.Allows(c.Code, rt.Catalog.Default.Code),
+            string.Equals(c.Code, main, StringComparison.OrdinalIgnoreCase), rt.Catalog.IsMulti ? c.Code : null, () =>
+            {
+                try { return (rt.ProviderOf(c) ?? root).GetRequiredService<Partner.UzdService>(); }
+                catch (CompanyUnavailableException ex)
+                {
+                    log.LogError("Panel kapısı: şirket {Company} kullanılamıyor: {Reason}", c.Code, ex.Message);
+                    return null;
+                }
+            })).ToList();
+        foreach (var code in partner.Companies.Where(code => rt.Catalog.Find(code) is null))
+            log.LogWarning("PARTNER_COMPANIES: bilinmeyen şirket kodu yok sayıldı: {Code}", code);
+        return new Partner.UzdHub(companies, partner.Companies.Count > 0, log);
     }
 
     /// <summary>Şirket listesi (şirket seçici): kod, ad, varsayılan mı, yazma açık mı, kullanılabilir mi.</summary>

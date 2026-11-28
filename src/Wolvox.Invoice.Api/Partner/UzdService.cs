@@ -56,6 +56,15 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
     /// <summary>Panel bu şirkete bağlı mı (arayüzde "Uzaktan Destek" sayfası yalnız o zaman görünür).</summary>
     public bool PanelConnected { get; init; }
 
+    /// <summary>Bu servisin şirketi; panele "company" alanıyla döner.</summary>
+    public string? CompanyCode { get; init; }
+
+    /// <summary>Hizmet stok kartı ve KDV tanımlı mı (şirket listesindeki "ready").</summary>
+    public bool Ready => settings.StockCode is not null && settings.VatRate is { } v && options.AllowedVatRates.Contains(v);
+
+    /// <summary>Bu şirketin deposunda kayıt var mı (dış sorgu yapmaz).</summary>
+    public bool Holds(string externalId) => store.UzdGet(externalId) is not null;
+
     /// <summary>Menü rozeti: onay bekleyen sayısı (WOLVOX / EDM sorulmaz).</summary>
     public UzdResult Summary() => new(200, new
     {
@@ -110,7 +119,10 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
 
     // ---------------- taslak alma ----------------
 
-    public async Task<UzdResult> SubmitAsync(UzdRequest request, CancellationToken ct)
+    /// <param name="otherCompanies">Panel birden çok şirkete bağlıyken (<see cref="UzdHub"/>): diğer şirketlerde dönem koruması.
+    /// Engel varsa kayıt açılmaz; dönen "kapat" işlemi yeni revizyon kabul edilince çalışır.</param>
+    public async Task<UzdResult> SubmitAsync(UzdRequest request, CancellationToken ct,
+        Func<CancellationToken, Task<(UzdResult? Block, Action? Close)>>? otherCompanies = null)
     {
         var identity = UzdContract.IdentityProblems(request);
         if (identity.Count > 0) return Error(400, ErrorCodes.ValidationError, identity);
@@ -127,23 +139,19 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
                     : Error(409, ErrorCodes.DuplicateRequest, "Bu kimlik farklı içerikle daha önce alındı.");
 
             // Dönem koruması (kayıt açılmadan): aynı firma-dönem-sırada serbest olmayan başka kayıt varsa yeni revizyon alınmaz
-            var others = store.UzdSamePeriod(request.Period, request.PanelCustomerId, request.Sequence)
-                .Where(o => o.ExternalId != id && o.ClosedAt is null).ToList();
-            var unchecked_ = await RefreshAsync(others, forceEdm: true, ct);
-            var releasable = new List<string>();
-            foreach (var other in others)
+            var (blocked, releasable) = await CheckPeriodAsync(request, ct);
+            if (blocked is not null) return blocked;
+            Action? closeElsewhere = null;
+            if (otherCompanies is not null)
             {
-                var current = store.UzdGet(other.ExternalId)!;
-                var view = UzdStatus.Derive(current, backend.Record(current.ExternalId), Now);
-                if (view.Releasable) { releasable.Add(current.ExternalId); continue; }
-                return unchecked_.Contains(current.ExternalId)
-                    ? Error(503, ErrorCodes.WolvoxUnavailable, "Önceki gönderimin WOLVOX/EDM durumu şu an sorulamıyor; biraz sonra yeniden deneyin.")
-                    : Error(409, UzdErrors.PeriodAlreadyActive, $"Bu dönem için açık bir gönderim var: {current.ExternalId} ({view.State}).");
+                var (block, close) = await otherCompanies(ct);
+                if (block is not null) return block;
+                closeElsewhere = close;
             }
 
             // İş doğrulamasından ÖNCE kaydet: süren alım durum sorgusunda görünsün
             store.UzdBeginIntake(request, hash, InvoiceJson.Serialize(request), Now);
-            return await EvaluateAsync(request, releasable, ct);
+            return await EvaluateAsync(request, releasable, closeElsewhere, ct);
         }
         finally
         {
@@ -151,12 +159,37 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
         }
     }
 
+    /// <summary>
+    /// Dönem koruması: bu şirkette aynı firma-dönem-sırada serbest olmayan başka kayıt varsa engel döner; serbest kayıtlar yeni
+    /// revizyon kabul edilince <see cref="CloseReleased"/> ile kapatılmak üzere listelenir.
+    /// </summary>
+    public async Task<(UzdResult? Block, List<string> Releasable)> CheckPeriodAsync(UzdRequest request, CancellationToken ct)
+    {
+        var others = store.UzdSamePeriod(request.Period, request.PanelCustomerId, request.Sequence)
+            .Where(o => o.ExternalId != request.ExternalId && o.ClosedAt is null).ToList();
+        var unchecked_ = await RefreshAsync(others, forceEdm: true, ct);
+        var releasable = new List<string>();
+        var where = CompanyCode is null ? "" : $", şirket {CompanyCode}";
+        foreach (var other in others)
+        {
+            var current = store.UzdGet(other.ExternalId)!;
+            var view = UzdStatus.Derive(current, backend.Record(current.ExternalId), Now);
+            if (view.Releasable) { releasable.Add(current.ExternalId); continue; }
+            return (unchecked_.Contains(current.ExternalId)
+                ? Error(503, ErrorCodes.WolvoxUnavailable, $"Önceki gönderimin WOLVOX/EDM durumu şu an sorulamıyor ({current.ExternalId}{where}); biraz sonra yeniden deneyin.")
+                : Error(409, UzdErrors.PeriodAlreadyActive, $"Bu dönem için açık bir gönderim var: {current.ExternalId} ({view.State}{where})."), releasable);
+        }
+        return (null, releasable);
+    }
+
+    public void CloseReleased(IReadOnlyCollection<string> externalIds) => store.UzdClose(externalIds, Now);
+
     /// <summary>Yalnız alım aşamasında kalmış (başarısız ya da yarıda), kapatılmamış, reddedilmemiş, onayı hiç denenmemiş kayıt yeniden değerlendirilir.</summary>
     private bool CanReevaluate(UzdRecord p) =>
         p.ClosedAt is null && p.RejectedAt is null && p.ApprovalStartedAt is null && backend.Record(p.ExternalId)?.WolvoxInvoiceId is null
         && (p.Intake == "failed" || (p.Intake == "processing" && Now - p.IntakeStartedAt > UzdContract.IntakeStaleAfter));
 
-    private async Task<UzdResult> EvaluateAsync(UzdRequest request, List<string> releasable, CancellationToken ct)
+    private async Task<UzdResult> EvaluateAsync(UzdRequest request, List<string> releasable, Action? closeElsewhere, CancellationToken ct)
     {
         var id = request.ExternalId;
         UzdResult Fail(int status, string code, IReadOnlyList<string> errors)
@@ -208,6 +241,7 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
                 .Distinct().ToList();
 
             if (releasable.Count > 0) store.UzdClose(releasable, Now);
+            closeElsewhere?.Invoke();
             store.UzdAcceptIntake(id, facts.Code, facts.Name, facts.CurrencySymbol, request.NetTotalKurus, UzdContract.Kurus(calc.VatTotal),
                 UzdContract.Kurus(calc.GrandTotal), vat, warnings,
                 request.Lines.Select((l, i) => new UzdLineMap(l.TicketNo, i + 1, null)).ToList(), Now);
@@ -256,6 +290,7 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
         return new UzdResult(replayed ? 200 : 202, new
         {
             external_id = p.ExternalId,
+            company = CompanyCode,
             replayed,
             state = view.State,
             customer = p.CustomerCode is null ? null : new { wolvox_code = p.CustomerCode, name = p.CustomerName },
@@ -267,16 +302,28 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
 
     // ---------------- durum ----------------
 
+    public static UzdResult? StatusRequestProblem(IReadOnlyList<string>? externalIds) =>
+        externalIds is null || externalIds.Count is 0 or > MaxStatusIds
+            || externalIds.Any(i => string.IsNullOrWhiteSpace(i) || i.Length > 64)
+            ? Error(400, ErrorCodes.ValidationError, $"external_ids: 1-{MaxStatusIds} kimlik olmalı.")
+            : null;
+
+    /// <summary>Kimlik başına durum öğesi (gerekirse WOLVOX/EDM görünümünü tazeler).</summary>
+    public async Task<IReadOnlyDictionary<string, object>> StatusItemsAsync(IReadOnlyList<string> externalIds, bool refresh, CancellationToken ct)
+    {
+        var distinct = externalIds.Distinct(StringComparer.Ordinal).ToList();
+        var found = distinct.Select(store.UzdGet).OfType<UzdRecord>().ToList();
+        await RefreshAsync(found, refresh, ct, onlyStaleEdm: true, throttle: !refresh);
+        return distinct.ToDictionary(i => i, Item, StringComparer.Ordinal);
+    }
+
     public async Task<UzdResult> StatusAsync(IReadOnlyList<string>? externalIds, bool refresh, CancellationToken ct)
     {
-        if (externalIds is null || externalIds.Count is 0 or > MaxStatusIds
-            || externalIds.Any(i => string.IsNullOrWhiteSpace(i) || i.Length > 64))
-            return Error(400, ErrorCodes.ValidationError, $"external_ids: 1-{MaxStatusIds} kimlik olmalı.");
+        if (StatusRequestProblem(externalIds) is { } problem) return problem;
         try
         {
-            var found = externalIds.Distinct(StringComparer.Ordinal).Select(store.UzdGet).OfType<UzdRecord>().ToList();
-            await RefreshAsync(found, refresh, ct, onlyStaleEdm: true, throttle: !refresh);
-            return new UzdResult(200, new { items = externalIds.Select(Item).ToList() });
+            var items = await StatusItemsAsync(externalIds!, refresh, ct);
+            return new UzdResult(200, new { items = externalIds!.Select(i => items[i]).ToList() });
         }
         catch (Microsoft.Data.Sqlite.SqliteException ex)
         {
@@ -384,6 +431,7 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
         return new
         {
             external_id = externalId,
+            company = CompanyCode,
             found = true,
             state = view.State,
             releasable = view.Releasable,

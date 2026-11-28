@@ -33,6 +33,8 @@ public sealed class CompanyCatalog
         "ALLOW_DIRECT_DB_WRITE", "DRY_RUN", "AUTO_INVOICE", "SUBMISSION_DB_PATH",
         // EDM seri kodları şirkete özeldir (007: YZA/YZC …): 001'in PBA'sı 007'ye sızıp 007 faturasını yanlış seriden istemesin
         "EDM_EARSIV_BACKDATE_SERIES", "EDM_EFATURA_BACKDATE_SERIES",
+        // Uzaktan Destek hizmet stok kartı ve KDV'si şirkete özeldir: aynı kod diğer şirkette başka bir kart olabilir
+        "PARTNER_UZD_STOCK_CODE", "PARTNER_UZD_VAT_RATE",
     };
 
     public IReadOnlyList<CompanyDefinition> Companies { get; }

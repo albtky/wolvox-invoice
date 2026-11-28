@@ -1636,8 +1636,13 @@
       el("small", { text: nos.length + " talep birleştirildi" })];
   }
 
+  /** Çok şirketli kurulumda faturanın kesileceği şirket ("007 · Ad"); tek şirkette null. */
+  const uzCompany = () => state.me && state.me.company && document.body.classList.contains("multi-company")
+    ? state.me.company.code + " · " + state.me.company.name : null;
+
   function uzBanner(x, close) {
     return el("div", { class: "uz-banner" }, icon("headset"), el("div", {}, el("strong", { text: x.source_label + " faturası" }),
+      uzCompany() ? el("span", { class: "uz-company", text: "Şirket: " + uzCompany() }) : null,
       el("span", { text: "Destek panelinden geldi · " + x.external_id })),
       el("button", { class: "btn btn-ghost btn-sm", type: "button", onclick: close, "aria-label": "Ayrıntıyı kapat" }, icon("x"), el("span", { text: "Kapat" })));
   }
@@ -1855,7 +1860,7 @@
         confirmBox = el("label", { class: "check-line" }, checked, el("span", { text: "WOLVOX'ta bu faturanın oluşmadığını kontrol ettim." }));
       }
       clear(area).append(...[value, confirmBox,
-        el("div", { class: "alert alert-info" }, el("div", { text: effect })),
+        el("div", { class: "alert alert-info" }, el("div", { text: (uzCompany() ? "Fatura " + uzCompany() + " şirketine kesilecek. " : "") + effect })),
         el("div", { class: "uz-buttons" },
           el("button", { class: "btn btn-success btn-lg", type: "button", onclick: approve }, icon("check"), el("span", { text: writes ? "Evet, onayla" : "Evet, prova et" })),
           el("button", { class: "btn btn-ghost btn-lg", type: "button", onclick: idle, text: "Vazgeç" }))].filter(Boolean));

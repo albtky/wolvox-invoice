@@ -125,11 +125,14 @@ public class UzdTests
         public readonly Clock Clock = new();
         public readonly UzdService Service;
 
-        public Rig(UzdSettings? settings = null)
+        public Rig(UzdSettings? settings = null, string? company = null)
         {
             Backend = new FakeBackend(Store);
             Service = new UzdService(Store, Backend, settings ?? new UzdSettings(StockCode, 20m), new IntegrationOptions(),
-                NullLogger<UzdService>.Instance, () => Clock.Now);
+                NullLogger<UzdService>.Instance, () => Clock.Now)
+            {
+                CompanyCode = company,
+            };
         }
 
         public UzdView View(string id) => UzdStatus.Derive(Store.UzdGet(id)!, Store.Get(id), Clock.Now);
@@ -715,6 +718,213 @@ public class UzdTests
         rig.Clock.Now = rig.Clock.Now.AddSeconds(60);
         await rig.Service.StatusAsync(new[] { id }, false, default);
         Assert.Equal(3, rig.Backend.EdmQueries);
+    }
+
+    // ---------- şirket seçimi (001 / 007) ----------
+
+    private sealed class TwoCompanies : IDisposable
+    {
+        public readonly Rig A = new(company: "001");
+        public readonly Rig B = new(company: "007");
+        public bool BDown;
+        public bool BAllowed = true;
+
+        public UzdHub Hub(bool selectable = true) => new(new[]
+        {
+            new UzdCompany("001", "Birinci", true, true, "001", () => A.Service),
+            new UzdCompany("007", "İkinci", BAllowed, false, "007", () => BDown ? null : B.Service),
+        }, selectable, NullLogger<UzdHub>.Instance);
+
+        public void Dispose() { A.Dispose(); B.Dispose(); }
+    }
+
+    private static UzdRequest For(string? company, int revision = 1)
+    {
+        var body = Body(revision);
+        body.Company = company;
+        return body;
+    }
+
+    private static string Json(object value) => InvoiceJson.Serialize(value);
+
+    [Fact]
+    public void Sirket_ListesiVarsayilanBasta_HazirDegilseBildirilir_IzinsizGorunmez()
+    {
+        using var two = new TwoCompanies();
+        using var bare = new Rig(new UzdSettings(null, null), "007");
+        var list = Json(two.Hub().Companies());
+        Assert.True(list.IndexOf("\"001\"", StringComparison.Ordinal) < list.IndexOf("\"007\"", StringComparison.Ordinal));
+        Assert.Contains("\"default\": true", list);
+        Assert.DoesNotContain("\"ready\": false", list);
+        Assert.False(bare.Service.Ready);
+        two.BDown = true;
+        Assert.Contains("\"ready\": false", Json(two.Hub().Companies()));
+        two.BAllowed = false;
+        Assert.DoesNotContain("\"007\"", Json(two.Hub().Companies()));
+        Assert.False(two.Hub(selectable: false).Selectable);
+    }
+
+    [Fact]
+    public async Task Sirket_GonderimSecilenSirketeGider_DurumSirketiBildirir()
+    {
+        using var two = new TwoCompanies();
+        var hub = two.Hub();
+        var id = Body().ExternalId;
+        var sent = await hub.SubmitAsync(For("007"), default);
+        Assert.Equal(202, sent.Status);
+        Assert.Contains("\"company\": \"007\"", Json(sent.Body));
+        Assert.True(two.B.Service.Holds(id));
+        Assert.False(two.A.Service.Holds(id));
+
+        var replay = await hub.SubmitAsync(For("007"), default);
+        Assert.Equal(200, replay.Status);
+        var status = Json((await hub.StatusAsync(new[] { id, "API-UZD-2026-11-0099-S1-R1" }, false, default)).Body);
+        Assert.Contains("\"company\": \"007\"", status);
+        Assert.Contains("\"found\": false", status);
+        Assert.True(status.IndexOf(id, StringComparison.Ordinal) < status.IndexOf("0099", StringComparison.Ordinal));
+        Assert.Equal(400, (await hub.StatusAsync(Array.Empty<string>(), false, default)).Status);
+    }
+
+    [Fact]
+    public async Task Sirket_BelirtilmezseVarsayilan_AcikVarsayilanAyniIcerikSayilir()
+    {
+        using var two = new TwoCompanies();
+        var hub = two.Hub();
+        Assert.Equal(202, (await hub.SubmitAsync(For(null), default)).Status);
+        Assert.True(two.A.Service.Holds(Body().ExternalId));
+        Assert.Equal(200, (await hub.SubmitAsync(For("001"), default)).Status);
+        Assert.Equal(200, (await hub.SubmitAsync(For(" "), default)).Status);
+        Assert.Equal(UzdContract.BodyHash(For(null)), UzdContract.BodyHash(For("007")));
+        var (parsed, _) = UzdContract.Parse(Json(For("007")));
+        Assert.Equal("007", parsed!.Company);
+        Assert.DoesNotContain("company", Json(For(null)));
+    }
+
+    [Theory]
+    [InlineData("009")]
+    [InlineData("007")]
+    public async Task Sirket_IzinsizKod422_KayitAcilmaz(string company)
+    {
+        using var two = new TwoCompanies { BAllowed = false };
+        var result = await two.Hub().SubmitAsync(For(company), default);
+        Assert.Equal(422, result.Status);
+        Assert.Contains(UzdErrors.CompanyNotAllowed, Json(result.Body));
+        Assert.False(two.A.Service.Holds(Body().ExternalId));
+        Assert.False(two.B.Service.Holds(Body().ExternalId));
+    }
+
+    [Fact]
+    public async Task Sirket_AyniKimlikBaskaSirkete409()
+    {
+        using var two = new TwoCompanies();
+        var hub = two.Hub();
+        await hub.SubmitAsync(For("007"), default);
+        foreach (var other in new[] { "001", null })
+        {
+            var result = await hub.SubmitAsync(For(other), default);
+            Assert.Equal(409, result.Status);
+            Assert.Contains(ErrorCodes.DuplicateRequest, Json(result.Body));
+        }
+        Assert.False(two.A.Service.Holds(Body().ExternalId));
+    }
+
+    [Fact]
+    public async Task Sirket_AyniDonemIkiSirketeAlinmaz_ReddedilinceDigerineAlinirVeEskiKapanir()
+    {
+        using var two = new TwoCompanies();
+        var hub = two.Hub();
+        await hub.SubmitAsync(For("007"), default);
+        var blocked = await hub.SubmitAsync(For("001", 2), default);
+        Assert.Equal(409, blocked.Status);
+        Assert.Contains(UzdErrors.PeriodAlreadyActive, Json(blocked.Body));
+        Assert.False(two.A.Service.Holds(For("001", 2).ExternalId));
+
+        await two.B.Service.RejectAsync(Body().ExternalId, "yanlış şirket", "muhasebe", default);
+        Assert.Equal(202, (await hub.SubmitAsync(For("001", 2), default)).Status);
+        Assert.NotNull(two.B.Store.UzdGet(Body().ExternalId)!.ClosedAt);
+    }
+
+    [Fact]
+    public async Task Sirket_BasarisizAlimDigerSirketteYeniSurumuEngellemez_Kapanir()
+    {
+        using var two = new TwoCompanies();
+        var hub = two.Hub();
+        two.B.Backend.Customers.Records.Clear();
+        Assert.Equal(422, (await hub.SubmitAsync(For("007"), default)).Status);
+        Assert.Equal(202, (await hub.SubmitAsync(For("001", 2), default)).Status);
+        Assert.NotNull(two.B.Store.UzdGet(Body().ExternalId)!.ClosedAt);
+    }
+
+    [Fact]
+    public async Task Sirket_DigerSirketteYazilmisFaturaSorulamazsa503()
+    {
+        using var two = new TwoCompanies();
+        var hub = two.Hub();
+        await hub.SubmitAsync(For("007"), default);
+        var id = Body().ExternalId;
+        await two.B.Service.ApproveAsync(id, two.B.Store.UzdGet(id)!.BodyHash, false, null, default);
+        Assert.Equal(409, (await hub.SubmitAsync(For("001", 2), default)).Status);
+        two.B.Backend.WolvoxDown = true;
+        Assert.Equal(503, (await hub.SubmitAsync(For("001", 2), default)).Status);
+        Assert.False(two.A.Service.Holds(For("001", 2).ExternalId));
+    }
+
+    [Fact]
+    public async Task Sirket_IzinliSirketKullanilamazsaAlimVeBulunamayanDurum503()
+    {
+        using var two = new TwoCompanies();
+        var hub = two.Hub();
+        await hub.SubmitAsync(For(null), default);
+        two.BDown = true;
+        var submit = await hub.SubmitAsync(For(null, 2), default);
+        Assert.Equal(503, submit.Status);
+        Assert.Contains(UzdErrors.CompanyUnavailable, Json(submit.Body));
+        // Kaydı bulunan kimlik cevaplanır; bulunamayan "yok" sayılmaz
+        Assert.Equal(200, (await hub.StatusAsync(new[] { Body().ExternalId }, false, default)).Status);
+        Assert.Equal(503, (await hub.StatusAsync(new[] { Body().ExternalId, For(null, 2).ExternalId }, false, default)).Status);
+        two.BAllowed = false;   // panelle ilgisi olmayan bozuk şirket gönderimi engellemez
+        var other = Body();
+        other.PanelCustomerId = 8;
+        other.ExternalId = UzdContract.ExternalId(other.Period, 8, 1, 1);
+        Assert.Equal(202, (await two.Hub().SubmitAsync(other, default)).Status);
+    }
+
+    [Fact]
+    public async Task Sirket_EsZamanliIkiSirketGonderimindeBiriAlinir()
+    {
+        using var two = new TwoCompanies();
+        var hub = two.Hub();
+        var results = await Task.WhenAll(Task.Run(() => hub.SubmitAsync(For("001"), default)),
+            Task.Run(() => hub.SubmitAsync(For("007", 2), default)));
+        Assert.Equal(new[] { 202, 409 }, results.Select(r => r.Status).OrderBy(s => s));
+    }
+
+    [Fact]
+    public void Sirket_AyarlarVeStokKoduMirasAlinmaz()
+    {
+        var env = new Dictionary<string, string>
+        {
+            ["COMPANIES"] = "001,007", ["DEFAULT_COMPANY"] = "001", ["PARTNER_ENABLED"] = "true",
+            ["PARTNER_COMPANIES"] = " 001, 007 ", ["PARTNER_UZD_STOCK_CODE"] = "ST-BIR", ["PARTNER_UZD_VAT_RATE"] = "20",
+        };
+        var catalog = CompanyCatalog.FromEnv(env, Path.GetTempPath());
+        var second = UzdSettings.FromEnv(catalog.Find("007")!.Env);
+        Assert.Null(second.StockCode);
+        Assert.Null(second.VatRate);
+        Assert.Equal("ST-BIR", UzdSettings.FromEnv(catalog.Default.Env).StockCode);
+        env["COMPANY_007_PARTNER_UZD_STOCK_CODE"] = "ST-YEDI";
+        Assert.Equal("ST-YEDI", UzdSettings.FromEnv(CompanyCatalog.FromEnv(env, Path.GetTempPath()).Find("007")!.Env).StockCode);
+
+        var partner = PartnerOptions.FromEnv(catalog.Default.Env);
+        Assert.True(partner.Allows("001", "001"));
+        Assert.True(partner.Allows("007", "001"));
+        Assert.False(partner.Allows("009", "001"));
+        env.Remove("PARTNER_COMPANIES");
+        var single = PartnerOptions.FromEnv(CompanyCatalog.FromEnv(env, Path.GetTempPath()).Default.Env);
+        Assert.Empty(single.Companies);
+        Assert.True(single.Allows("001", "001"));
+        Assert.False(single.Allows("007", "001"));
+        Assert.False(PartnerOptions.Disabled.Allows("001", "001"));
     }
 
     // ---------- kapı ----------

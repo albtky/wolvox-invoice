@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Wolvox.Invoice.Core.Invoice;
 using Wolvox.Invoice.Core.Validation;
 
@@ -21,6 +22,10 @@ public sealed class UzdRequest
     public UzdCustomer Customer { get; set; } = new();
     public List<UzdLine> Lines { get; set; } = new();
     public long NetTotalKurus { get; set; }
+
+    /// <summary>Faturayı kesecek şirket kodu; yoksa panel kapısının varsayılan şirketi. İçerik özetine girmez.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Company { get; set; }
 }
 
 public sealed class UzdCustomer
@@ -54,6 +59,7 @@ public static class UzdErrors
     public const string RateLimited = "RATE_LIMITED";
     public const string RequestExpired = "REQUEST_EXPIRED";
     public const string CompanyUnavailable = "COMPANY_UNAVAILABLE";
+    public const string CompanyNotAllowed = "COMPANY_NOT_ALLOWED";
 }
 
 public static class UzdContract
@@ -102,8 +108,14 @@ public static class UzdContract
     public static string InvoiceNote(UzdRequest r) => $"{Label} · {PeriodName(r.Period)} · {r.StatementNo.Trim()}";
 
     /// <summary>Gövdenin ayrıştırılmış halinin özeti: boşluk ve anahtar sırası önemsiz, kalem sırası ve tüm alanlar önemli.</summary>
-    public static string BodyHash(UzdRequest r) =>
-        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(InvoiceJson.Serialize(r))));
+    public static string BodyHash(UzdRequest r)
+    {
+        // Şirket özet dışında: kayıt zaten ilk gittiği şirkete bağlı; "company" yok / varsayılan aynı içeriktir
+        var company = r.Company;
+        r.Company = null;
+        try { return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(InvoiceJson.Serialize(r)))); }
+        finally { r.Company = company; }
+    }
 
     /// <summary>JSON → gövde. Tanınmayan alan, yanlış tip ve null nesneler hata (400).</summary>
     public static (UzdRequest? Request, string? Error) Parse(string json)

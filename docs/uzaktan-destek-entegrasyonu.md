@@ -29,9 +29,21 @@ Sözleşmenin tamamı panel deposundadır: `plan/mila-sozlesme_v1_2026-11-27.md`
 | `PARTNER_ENABLED` | `true` olmadıkça kapı kapalı (varsayılan) |
 | `PARTNER_URLS` | Varsayılan `http://localhost:9092`; yalnız localhost, dışarıya tünelle |
 | `PARTNER_API_KEY` | En az 32 karakter; `API_KEY` ve `GATEWAY_API_KEY`'den farklı |
-| `PARTNER_COMPANY` | Faturayı kesecek şirket; boşsa varsayılan |
-| `PARTNER_UZD_STOCK_CODE` | "Uzaktan Destek" hizmet stok kartının kodu (şirket başına; diğer şirkette `COMPANY_<kod>_` önekiyle) |
-| `PARTNER_UZD_VAT_RATE` | KDV oranı (şirket başına) |
+| `PARTNER_COMPANY` | Panelin varsayılan şirketi; boşsa servisin varsayılan şirketi |
+| `PARTNER_COMPANIES` | Panelin seçebileceği şirketler (`001,007`). Boşsa şirket seçimi yok |
+| `PARTNER_UZD_STOCK_CODE` | "Uzaktan Destek" hizmet stok kartının kodu (şirket başına; diğer şirkette `COMPANY_<kod>_` önekiyle, **miras alınmaz**) |
+| `PARTNER_UZD_VAT_RATE` | KDV oranı (şirket başına, miras alınmaz) |
+
+## Şirket seçimi (2026-11-28)
+
+- `GET /partner/v1/uzd/companies` → `[{code,name,default,ready}]` (varsayılan başta; `ready`: şirket açılabiliyor ve stok kodu + KDV tanımlı). `PARTNER_COMPANIES` yoksa **404** (panel seçimi gizler).
+- Taslak gövdesinde isteğe bağlı `company`; yoksa varsayılan şirket. İzinsiz kod 422 `COMPANY_NOT_ALLOWED`. `company` içerik özetine girmez.
+- `external_id` ilk gittiği şirkete kalıcı: başka şirkete aynı kimlik 409 `DUPLICATE_REQUEST`.
+- Dönem koruması tüm şirketlerde (`UzdHub`): herhangi birinde serbest olmayan kayıt varsa 409; izinli bir şirket sorulamıyorsa 503. Yeni sürüm kabul edilince diğer şirketteki serbest eski kayıtlar da kapanır.
+- Durum sorgusunda şirket gerekmez; cevap öğelerinde ve alım cevabında `company` döner. İzinli bir şirket sorulamazken bulunamayan kimlik için `found:false` yerine 503.
+- İzinli şirketlerin hepsinde **Uzaktan Destek** ekranı açılır (sağ üstten şirket seçilir); ayrıntı bandında ve onay kutusunda şirket adı yazar. Onay o şirketin WOLVOX / EDM ayarlarıyla yapılır.
+- Bir şirket listeden çıkarılırken onda açık taslak bırakılmamalı.
+- Doğrulama: .NET 883/884 (kalan eski `ModuleTests` menü testi); gerçek servis, iki şirket, sahte WOLVOX ayarı: panel uçları ve 007 ekranı (tarayıcı). **007'de gerçek yazım hiç denenmedi**; ilk canlı 007 onayı birlikte yapılmalı.
 
 Stok kodu ya da KDV tanımsızsa alım `PARTNER_NOT_CONFIGURED` ile durur.
 

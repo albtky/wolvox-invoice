@@ -71,8 +71,10 @@ builder.Services.AddSingleton<IUzdBackend, UzdBackend>();
 builder.Services.AddSingleton(sp => new UzdService(sp.GetRequiredService<SubmissionStore>(), sp.GetRequiredService<IUzdBackend>(),
     UzdSettings.FromEnv(env), options, sp.GetRequiredService<ILogger<UzdService>>())
 {
-    PanelConnected = partner.Enabled && (partner.Company is null || string.Equals(partner.Company, companies.Default.Code, StringComparison.OrdinalIgnoreCase)),
+    PanelConnected = partner.Allows(companies.Default.Code, companies.Default.Code),
+    CompanyCode = companies.Default.Code,
 });
+builder.Services.AddSingleton(sp => CompanySetup.PartnerHub(sp, partner));   // panel istekleri: şirket seçimi + şirketler arası koruma
 if (web.Enabled || gateway.Enabled) builder.AddWolvoxWeb(web, gateway, env, root);
 
 var app = builder.Build();
@@ -104,7 +106,7 @@ app.Use(async (ctx, next) =>
 });
 
 // ---- Şirket seçimi (X-Company; yoksa varsayılan şirket) ----
-app.UseCompany(partner.Company);
+app.UseCompany();
 
 // "API-UZD-" kimlikleri yalnız panel kapısına ayrılmıştır: /api/v1 bu kayıtları açamaz, değiştiremez, onaylayamaz
 app.Use(async (ctx, next) =>

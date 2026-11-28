@@ -559,6 +559,7 @@ ul.pd-list { margin: .4rem 0 0; padding-left: 1.2rem; display: flex; flex-direct
 .uz-banner > div { display: flex; flex-direction: column; min-width: 0; margin-right: auto; }
 .uz-banner strong { font-size: 1.1rem; }
 .uz-banner span { color: var(--muted); font-size: .84rem; overflow-wrap: anywhere; }
+.uz-banner span.uz-company { color: inherit; font-size: .95rem; font-weight: 700; }
 .uz-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: .8rem; margin-bottom: 1rem; }
 .uz-fact { display: flex; flex-direction: column; align-items: flex-start; gap: .15rem; min-width: 0; overflow-wrap: anywhere; }
 .uz-fact small { color: var(--muted); font-weight: 700; font-size: .74rem; text-transform: uppercase; letter-spacing: .05em; }
