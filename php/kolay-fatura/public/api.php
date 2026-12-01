@@ -383,7 +383,7 @@ if ($method === 'POST' && preg_match('#^/invoices/((?:WEB-[0-9a-f]{32})|(?:API-[
 if ($method === 'GET' && ($route === '/uzd/summary' || $route === '/uzd/changes')) {
     forward($gateway, 'GET', $route, $username, $ip);
 }
-if (preg_match('#^/uzd/invoices(?:/(API-UZD-[0-9A-Za-z-]{1,56})(?:/(approve|reject|lines))?)?$#D', $route, $m)) {
+if (preg_match('#^/uzd/invoices(?:/(API-UZD-[0-9A-Za-z-]{1,56})(?:/(approve|reject|lines|recheck|customer))?)?$#D', $route, $m)) {
     $action = $m[2] ?? null;
     if ($method === 'GET' && $action === null) {
         limit('uzd:' . strtolower($username), 600, 3600);

@@ -69,17 +69,21 @@ public sealed class CardWriteService(WolvoxReadOnlyDb db)
         catch (Exception ex) when (ex is not OperationCanceledException) { return null; }
     }
 
-    /// <summary>Aynı VKN / TCKN ile silinmemiş cari kartları (kod, ad).</summary>
-    public Task<List<(string Code, string Name)>> FindCustomersAsync(string? taxNumber, string? tcNumber, CancellationToken ct = default)
+    /// <summary>
+    /// Aynı VKN / TCKN ile silinmemiş cari kartları (pasifler dahil). Numara iki alanda da aranır (şahıs carilerinde TCKN bazen
+    /// VERGI_NO'da durur) ve kayıttaki boşluklar yok sayılır; yoksa aynı müşteriye ikinci kart açılabiliyordu.
+    /// </summary>
+    public Task<List<(string Code, string Name, bool Active)>> FindCustomersAsync(string? taxNumber, string? tcNumber, CancellationToken ct = default)
     {
-        var column = taxNumber is not null ? "VERGI_NO" : "TC_KIMLIK_NO";
-        return db.QueryAsync($"""
-            SELECT CARIKODU, COALESCE(NULLIF(TRIM(TICARI_UNVANI), ''), TRIM(COALESCE(ADI, '') || ' ' || COALESCE(SOYADI, '')))
-            FROM CARI WHERE {column} = @v AND COALESCE(SILINDI, 0) = 0
-            """, p => p.Add("@v", taxNumber ?? tcNumber ?? throw new ArgumentException("VKN ya da TCKN gerekli.")), async r =>
+        var number = taxNumber ?? tcNumber ?? throw new ArgumentException("VKN ya da TCKN gerekli.");
+        return db.QueryAsync("""
+            SELECT CARIKODU, COALESCE(NULLIF(TRIM(TICARI_UNVANI), ''), TRIM(COALESCE(ADI, '') || ' ' || COALESCE(SOYADI, ''))), AKTIF
+            FROM CARI WHERE (REPLACE(VERGI_NO, ' ', '') = @v1 OR REPLACE(TC_KIMLIK_NO, ' ', '') = @v2) AND COALESCE(SILINDI, 0) = 0
+            ORDER BY BLKODU
+            """, p => { p.Add("@v1", number); p.Add("@v2", number); }, async r =>
         {
-            var list = new List<(string, string)>();
-            while (await r.ReadAsync(ct)) list.Add((GetString(r, 0)?.Trim() ?? "", GetString(r, 1)?.Trim() ?? ""));
+            var list = new List<(string, string, bool)>();
+            while (await r.ReadAsync(ct)) list.Add((GetString(r, 0)?.Trim() ?? "", GetString(r, 1)?.Trim() ?? "", (GetInt(r, 2) ?? 1) != 0));
             return list;
         }, ct);
     }
@@ -121,8 +125,9 @@ public sealed class CardWriteService(WolvoxReadOnlyDb db)
             warnings.Add(gibLive == false
                 ? "Vergi numarası GİB'de e-Fatura mükellefi görünmüyor (EDM canlı sorgu); e-Fatura seçtiniz. Emin değilseniz e-Arşiv seçin."
                 : "Vergi numarası WOLVOX'taki GİB e-Fatura listesinde yok; e-Fatura seçtiniz (liste eksik olabilir). Emin değilseniz e-Arşiv seçin.");
-        foreach (var (code, name) in await FindCustomersAsync(card.TaxNumber, card.TcNumber, ct))
-            errors.Add($"Bu vergi numarasıyla cari zaten var: {code} {name}");
+        foreach (var (code, name, active) in await FindCustomersAsync(card.TaxNumber, card.TcNumber, ct))
+            errors.Add($"Bu vergi numarasıyla cari zaten var: {code} {name}"
+                + (active ? "" : " (pasif; yeni kart yerine Cari listesinden aktife alın)"));
 
         var plan = CardPlanBuilder.Customer(new CardPlanBuilder.CustomerInput(card, usage, settings, counter, now, user));
         return new CardPlan(plan, counter, await NextCodeAsync(counter, ct), errors, warnings, usage, listed);

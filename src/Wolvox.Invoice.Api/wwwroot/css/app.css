@@ -568,6 +568,7 @@ ul.pd-list { margin: .4rem 0 0; padding-left: 1.2rem; display: flex; flex-direct
 .uz-totals dd { margin: 0; text-align: right; }
 .uz-totals .grand { font-weight: 700; font-size: 1.1rem; }
 .uz-note { overflow-wrap: anywhere; }
+.uz-new-customer { margin: .8rem 0; min-width: 0; }
 .uz-actions { margin-top: 1rem; }
 .uz-action-area { display: flex; flex-direction: column; gap: .7rem; }
 .uz-buttons { display: flex; flex-wrap: wrap; gap: .6rem; }

@@ -119,6 +119,20 @@ Toplu listenin yerini alır: panel yalnız bildiği vergi / T.C. numaralarının
 - Açma (sunucuda `scripts\panel-cari-sorgu-ayari.ps1`): `.env` `PARTNER_CARI_LOOKUP_COMPANIES=001,007` (kodlar `PARTNER_COMPANIES` içinde olmalı); boşsa uç yok (404). İsteğe bağlı `PARTNER_CARI_LOOKUP_DAILY_LIMIT`.
 - Geçiş sırası: bu uç yayınlanır → panel sorguya geçip sakladığı listeyi temizler → sunucuda `scripts\panel-cari-ayari.ps1 -Kapat` → `X-Partner-Key` ve Cloudflare Access service token yenilenir (öneri: Access'te panel sunucusu IP kısıtı). Güvenlik amacı ancak son iki adımdan sonra sağlanır.
 
+## Yeni cariler (2026-12-02)
+
+Panelden gelen firmanın WOLVOX'ta kartı yoksa taslak "cari bekliyor" durumunda Mila'daki Uzaktan Destek → **Yeni cariler** sekmesine düşer. Kullanıcı kararları (2026-12-01/02): sayfa Mila'nın Uzaktan Destek bölümünde; kart, personel eksikleri tamamlayıp **Kaydet** deyince otomatik açılır (ayrı "Cari aç" / onay adımı yok); döviz Mila'daki mevcut kart ayarı (dolar takipli, onayda kur zorunlu). Panel ek alan göndermez: mevcut `customer {tax_id, name, wolvox_code}` yeter.
+
+- Alım: kart yok + `wolvox_code` boş → 422 `CUSTOMER_NOT_FOUND` + `customer_pending: true`. Durumda `state=failed`, `releasable=false`, `customer_pending=true` (dönem kilitli; yeni revizyon 409). Depoda ayrı işaret `CUSTOMER_PENDING` (yalnız Mila içi): bu sürümden önce "cari bulunamadı" ile kalmış eski kayıtlar bekleyen sayılmaz, serbest kalır.
+- Numarada pasif kart: 422 `CUSTOMER_PASSIVE`; kart var ama eşleşmiyor: 422 `CUSTOMER_MISMATCH`; ikisi de serbest (kart Mila'dan aktife alınır ya da numara düzeltilir, panel yeniden gönderir).
+- Mila: `POST /uzd/invoices/{id}/customer` (personel; web + PHP geçidi). Gövde: `name, tax_office, address, city, district, phone?, email?`; numara kayıttan gelir, formdan değiştirilemez. Kart "Cari ekle" ile **aynı** servisten açılır (doğrulama, GİB canlı e-Fatura / e-Arşiv ayrımı, `WOLVOX_ALLOW_CARD_WRITE` + `WriteGuard`, DRY_RUN'da prova). Ardından saklanan taslak yeniden değerlendirilir → `pending_approval`. Kart açıldı ama taslak düşmediyse cevapta `invoice` altında neden yazar.
+- `POST /uzd/invoices/{id}/recheck`: kart WOLVOX'ta elle açıldıysa taslağı yeniden değerlendirir; kart hâlâ yoksa ya da WOLVOX sorulamıyorsa taslak bekler durumda kalır.
+- Cari bekleyen taslak Mila'da **reddedilebilir** (rejected + serbest; panel yeni revizyon gönderir). Menü rozeti onay + cari bekleyenleri sayar.
+- Mükerrer koruması (aynı iş): "Cari ekle" kontrolü artık VKN / TCKN'yi hem `VERGI_NO` hem `TC_KIMLIK_NO`'da arar, boşlukları yok sayar ve pasif kartı da görür (001'de 215 kartta TC numarası yalnız `VERGI_NO`'da; eskiden ikinci kart açılabiliyordu). Eşleştirmedeki "birden çok cari" iletisi kart kodu + ünvan yazar.
+- WOLVOX gerçekleri (001, salt okunur): `CARI`'de yalnız `BLKODU` ve `CARIKODU` zorunlu; vergi dairesi / adres / il / ilçe zorunluluğu Mila formunun kuralıdır (e-belge alıcı adresi gönderim anındaki karttan alınır, 2025'ten beri il / ilçesi boş cariye gönderilmiş e-belge yok).
+- Sunucuda gerekli: `WOLVOX_ALLOW_CARD_WRITE=true` (şirket başına `COMPANY_<kod>_`). Kapalıysa form hata verir, kart açılmaz.
+- Testler: `UzdTests` (YeniCari_*, MukerrerCari_*). Gerçek yazım henüz denenmedi: ilk kart yedek + açık onayla.
+
 ## Canlıya almadan önce
 
 1. `tests/real-stack` çalıştırılmalı (PHP yönlendirmesi dahil).

@@ -63,7 +63,7 @@ public sealed class CustomerMatcher(ICustomerLookup lookup)
             return new(null, ErrorCodes.CustomerNotFound, $"{by} ile aktif cari bulunamadı.", by);
         if (candidates.Count > 1)
             return new(null, ErrorCodes.DuplicateCustomer,
-                $"{by} ile {candidates.Count} aktif cari bulundu (BLKODU: {string.Join(", ", candidates.Select(c => c.Id))}).", by);
+                $"{by} ile {candidates.Count} aktif cari bulundu: {string.Join(", ", candidates.Select(c => $"{c.Code} {c.Name}".Trim()))}.", by);
 
         var match = candidates[0];
 

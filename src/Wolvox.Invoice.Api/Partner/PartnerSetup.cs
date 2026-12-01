@@ -154,6 +154,18 @@ public sealed class UzdRejectRequest
     public string? Reason { get; set; }
 }
 
+/// <summary>Cari bekleyen taslak için personelin tamamladığı cari bilgisi (vergi / TC numarası kayıttan gelir, formdan alınmaz).</summary>
+public sealed class UzdCustomerForm
+{
+    public string? Name { get; set; }
+    public string? TaxOffice { get; set; }
+    public string? Address { get; set; }
+    public string? City { get; set; }
+    public string? District { get; set; }
+    public string? Phone { get; set; }
+    public string? Email { get; set; }
+}
+
 public sealed class UzdLinesRequest
 {
     public string? ContentHash { get; set; }
@@ -289,6 +301,38 @@ public static class PartnerSetup
             {
                 var result = await svc.EditLinesAsync(externalId, body.ContentHash, body.Lines, body.Reason, user(ctx), ct);
                 users.Audit(auditUser(ctx), "uzd_edit", result.Status == 200 ? "OK" : $"HTTP_{result.Status}", externalId, ip(ctx));
+                return Json(result);
+            }));
+        // Cari bekleyen taslak: personel eksikleri tamamlar -> cari WOLVOX'ta açılır (Cari ekle ile aynı kontroller ve izinler) -> taslak onaya düşer
+        post(b.MapPost("/uzd/invoices/{externalId}/customer",
+            async (string externalId, UzdCustomerForm body, HttpContext ctx, UzdService svc, WebCardService cards, WebUserStore users) =>
+            {
+                static IResult Refuse(string code, IEnumerable<string> errors, IEnumerable<string>? warnings = null) =>
+                    Results.Json(new { error_code = code, errors, warnings = warnings ?? Array.Empty<string>() }, statusCode: 422);
+                var (error, taxId, _) = svc.PendingCustomer(externalId);
+                if (error is not null) return Json(error);
+                var card = UzdContract.CardRequestFor(taxId, body.Name, body.TaxOffice, body.Address, body.City, body.District, body.Phone, body.Email);
+                if (UzdContract.CharsetProblem(card) is { } charset) return Refuse(ErrorCodes.ValidationError, new[] { charset });
+
+                // Yazım başladıktan sonra tarayıcı bağlantısı kopsa da tamamlanır (kart yarım kalmaz, taslak yeniden kontrol edilir)
+                var made = await cards.CreateCustomerAsync(card, auditUser(ctx), ip(ctx), CancellationToken.None);
+                users.Audit(auditUser(ctx), "uzd_customer", made.Written ? "CREATED" : made.ErrorCode ?? (made.DryRun ? "DRY_RUN" : "NOT_WRITTEN"),
+                    externalId, ip(ctx));
+                if (made.ErrorCode is not null) return Refuse(made.ErrorCode, made.Errors, made.Warnings);
+                if (!made.Written)
+                    return Results.Json(new { ok = true, dry_run = true, card_code = made.Code, warnings = made.Warnings });
+                var again = await svc.RecheckAsync(externalId, CancellationToken.None);
+                return Results.Json(new
+                {
+                    ok = true, dry_run = false, card_code = made.Code, warnings = made.Warnings,
+                    invoice_status = again.Status, invoice = again.Body,
+                });
+            }));
+        post(b.MapPost("/uzd/invoices/{externalId}/recheck",
+            async (string externalId, HttpContext ctx, UzdService svc, WebUserStore users, CancellationToken ct) =>
+            {
+                var result = await svc.RecheckAsync(externalId, ct);
+                users.Audit(auditUser(ctx), "uzd_recheck", result.Status is 200 or 202 ? "OK" : $"HTTP_{result.Status}", externalId, ip(ctx));
                 return Json(result);
             }));
         post(b.MapPost("/uzd/invoices/{externalId}/reject",

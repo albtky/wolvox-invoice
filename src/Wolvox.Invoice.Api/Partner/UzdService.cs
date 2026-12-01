@@ -68,7 +68,7 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
     /// <summary>Menü rozeti: onay bekleyen sayısı (WOLVOX / EDM sorulmaz).</summary>
     public UzdResult Summary() => new(200, new
     {
-        pending = store.UzdList(500).Count(p => UzdStatus.Derive(p, backend.Record(p.ExternalId), Now).State == UzdStates.PendingApproval),
+        pending = store.UzdList(500).Count(p => Waiting(UzdStatus.Derive(p, backend.Record(p.ExternalId), Now))),
     });
 
     /// <summary>
@@ -98,7 +98,7 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
         {
             var s = backend.Record(p.ExternalId);
             var view = UzdStatus.Derive(p, s, Now);
-            if (view.State == UzdStates.PendingApproval) pending++;
+            if (Waiting(view)) pending++;
             return new
             {
                 p.ExternalId, p.BodyHash, version = store.UzdAdjustmentOf(p.ExternalId)?.Version, view.State, view.Releasable,
@@ -110,6 +110,9 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
         var stamp = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(InvoiceJson.Serialize(rows))));
         return new UzdResult(200, new { pending, stamp });
     }
+
+    /// <summary>Mila'da personelin işlem yapmasını bekleyen: onay ya da cari açma.</summary>
+    private static bool Waiting(UzdView view) => view.State == UzdStates.PendingApproval || view.CustomerPending;
 
     private static UzdResult Error(int status, string code, params string[] errors) =>
         new(status, new { error_code = code, errors });
@@ -177,7 +180,8 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
             if (view.Releasable) { releasable.Add(current.ExternalId); continue; }
             return (unchecked_.Contains(current.ExternalId)
                 ? Error(503, ErrorCodes.WolvoxUnavailable, $"Önceki gönderimin WOLVOX/EDM durumu şu an sorulamıyor ({current.ExternalId}{where}); biraz sonra yeniden deneyin.")
-                : Error(409, UzdErrors.PeriodAlreadyActive, $"Bu dönem için açık bir gönderim var: {current.ExternalId} ({view.State}{where})."), releasable);
+                : Error(409, UzdErrors.PeriodAlreadyActive,
+                    $"Bu dönem için açık bir gönderim var: {current.ExternalId} ({(view.CustomerPending ? "cari açılması bekleniyor" : view.State)}{where})."), releasable);
         }
         return (null, releasable);
     }
@@ -209,6 +213,13 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
                     $"Mila'da {UzdSettings.StockCodeKey} / {UzdSettings.VatRateKey} tanımlı değil ya da KDV oranı desteklenmiyor.");
 
             var (match, failure) = await MatchAsync(request, ct);
+            if (failure is { Code: ErrorCodes.CustomerNotFound } && string.IsNullOrWhiteSpace(request.Customer.WolvoxCode))
+            {
+                if (await NewCustomerBlockAsync(request, ct) is { } block) return Fail(422, block.Code, block.Errors);
+                var wait = new[] { "Bu firmanın WOLVOX'ta cari kartı yok; Mila'da cari açılması bekleniyor." };
+                store.UzdFailIntake(id, UzdErrors.CustomerPendingMarker, wait, Now);
+                return new UzdResult(422, new { error_code = ErrorCodes.CustomerNotFound, errors = wait, customer_pending = true });
+            }
             if (failure is not null) return Fail1(failure.Value.Status, failure.Value.Code, failure.Value.Message);
 
             var facts = await backend.CustomerFactsAsync(match!.Id, ct);
@@ -266,13 +277,27 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
         if (!m.Success)
         {
             var error = m.ErrorCode ?? ErrorCodes.CustomerNotFound;
-            return (null, (error == ErrorCodes.DuplicateCustomer ? 409 : 422, error, m.Message ?? "Cari eşleşmedi."));
+            var message = m.Message ?? "Cari eşleşmedi.";
+            if (error == ErrorCodes.DuplicateCustomer)
+                message += " Panelde firma sayfasından doğru kartı seçip yeniden gönderin ya da kullanılmayan kartı pasife alın.";
+            return (null, (error == ErrorCodes.DuplicateCustomer ? 409 : 422, error, message));
         }
         // Kodla eşleşmede vergi numarası da tutmalı (TCKN bazı şahıs carilerinde VERGI_NO alanında)
         var c = m.Customer!;
         if (c.TaxNumber?.Trim() != tax && c.TcNumber?.Trim() != tax)
             return (null, (422, ErrorCodes.CustomerMismatch, "Bulunan carinin vergi / TC numarası panelden gelenle uyuşmuyor."));
         return (c, null);
+    }
+
+    /// <summary>"Cari bulunamadı" derken yeni kart açılabilir mi: numarada (pasif dahil) kart olmamalı.</summary>
+    private async Task<(string Code, IReadOnlyList<string> Errors)?> NewCustomerBlockAsync(UzdRequest request, CancellationToken ct)
+    {
+        var cards = await backend.CardsWithNumberAsync(request.Customer.TaxId.Trim(), ct);
+        if (cards.Count == 0) return null;
+        var list = string.Join(", ", cards.Select(c => $"{c.Code} {c.Name}".Trim() + (c.Active ? "" : " (pasif)")));
+        return cards.All(c => !c.Active)
+            ? (UzdErrors.CustomerPassive, new[] { $"Bu numarada pasif cari kartı var: {list}. Yeni kart açılmaz; kartı Mila'da aktife alıp yeniden gönderin." })
+            : (ErrorCodes.CustomerMismatch, new[] { $"Bu numarada cari kartı var ama eşleşmiyor: {list}. Kartın vergi / TC numarasını WOLVOX'ta kontrol edin." });
     }
 
     /// <summary>
@@ -435,6 +460,7 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
             found = true,
             state = view.State,
             releasable = view.Releasable,
+            customer_pending = view.CustomerPending,
             rejection = p.RejectedAt is { } at ? new { reason = p.RejectReason, at = at.ToLocalTime() } : null,
             error = ErrorOf(p, view),
             invoice = !written ? null : new
@@ -486,7 +512,8 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
             ? new { error_code = ErrorCodes.WolvoxUnavailable, errors = (IReadOnlyList<string>)new[] { p.ApprovalError ?? "WOLVOX yazımı başarısız." } }
             : new
             {
-                error_code = p.IntakeErrorCode ?? ErrorCodes.WolvoxUnavailable,
+                error_code = p.IntakeErrorCode == UzdErrors.CustomerPendingMarker ? ErrorCodes.CustomerNotFound
+                    : p.IntakeErrorCode ?? ErrorCodes.WolvoxUnavailable,
                 errors = p.IntakeErrors.Count > 0 ? p.IntakeErrors : new[] { "Alım yarıda kaldı." },
             };
 
@@ -514,6 +541,8 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
         {
             source = UzdContract.Label,
             record = Summary(p),
+            customer_form = body is not null && UzdContract.IsCustomerPending(p) && p.ClosedAt is null && p.RejectedAt is null
+                ? new { name = body.Customer.Name?.Trim(), tax_number = body.Customer.TaxId.Trim() } : null,
             content_hash = UzdContract.ContentHash(p.BodyHash, adjustment?.LinesJson),
             can_edit = CanEdit(p, UzdStatus.Derive(p, backend.Record(externalId), Now)),
             invoice_note = body is null ? null : UzdContract.InvoiceNote(body),
@@ -537,6 +566,11 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
             },
         });
     }
+
+    /// <summary>Onay bekleyen / yazımı başarısız kayıt ya da cari bekleyen kayıt (yoksa dönem kilitli kalırdı).</summary>
+    private static bool CanReject(UzdRecord p, SubmissionRecord? s, UzdView view) =>
+        p.ClosedAt is null && p.RejectedAt is null && s?.WolvoxInvoiceId is null
+        && (view.CustomerPending || (p.Intake == "accepted" && view.State is UzdStates.PendingApproval or UzdStates.Failed));
 
     private static bool CanEdit(UzdRecord p, UzdView view) =>
         p.ClosedAt is null && p.Intake == "accepted" && view.State == UzdStates.PendingApproval;
@@ -606,6 +640,7 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
             customer_code = p.CustomerCode,
             customer_name = p.CustomerName,
             panel_customer_name = body?.Customer.Name,
+            panel_tax_id = body?.Customer.TaxId,
             line_count = lines.Count,
             net_kurus = p.NetKurus,
             vat_kurus = p.VatKurus,
@@ -615,10 +650,10 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
             rate_required = p.CurrencySymbol is not null,   // true: onayda exchange_rate zorunlu (öneri /rate ucunda)
             state = view.State,
             failure_stage = view.FailureStage,
+            customer_pending = view.CustomerPending,
             can_approve = p.ClosedAt is null && p.Intake == "accepted"
                           && (view.State == UzdStates.PendingApproval || view.FailureStage == UzdStatus.StageWrite),
-            can_reject = p.ClosedAt is null && p.RejectedAt is null && s?.WolvoxInvoiceId is null && p.Intake == "accepted"
-                         && view.State is UzdStates.PendingApproval or UzdStates.Failed,
+            can_reject = CanReject(p, s, view),
             closed = p.ClosedAt is not null,
             edm_state = view.EdmState,
             // EDM adımı yarıda kalmış fatura: mevcut "EDM'ye yeniden dene" (aynı ETTN; çift belge yok)
@@ -711,6 +746,56 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
         }
     }
 
+    /// <summary>Cari bekleyen kaydın kartının numarası ve paneldeki ad (form ön doldurma). Kayıt cari beklemiyorsa hata.</summary>
+    public (UzdResult? Error, string TaxId, string Name) PendingCustomer(string externalId)
+    {
+        var p = store.UzdGet(externalId);
+        if (p is null) return (Error(404, ErrorCodes.NotFound, "Kayıt bulunamadı."), "", "");
+        var view = UzdStatus.Derive(p, backend.Record(externalId), Now);
+        var (body, _) = UzdContract.Parse(p.BodyJson);
+        if (!view.CustomerPending || body is null)
+            return (Error(409, ErrorCodes.RevisionNotAllowed, $"Bu kayıt cari beklemiyor (durum: {view.State})."), "", "");
+        return (null, body.Customer.TaxId.Trim(), body.Customer.Name?.Trim() ?? "");
+    }
+
+    /// <summary>
+    /// Cari bekleyen kaydı yeniden değerlendirir (kart Mila'da ya da WOLVOX'ta açıldıktan sonra). Kart hâlâ yoksa ya da WOLVOX
+    /// sorulamıyorsa kayıt cari bekler durumda kalır. Yalnız depoya yazar.
+    /// </summary>
+    public async Task<UzdResult> RecheckAsync(string externalId, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var p = store.UzdGet(externalId);
+            if (p is null) return Error(404, ErrorCodes.NotFound, "Kayıt bulunamadı.");
+            var view = UzdStatus.Derive(p, backend.Record(externalId), Now);
+            var (body, _) = UzdContract.Parse(p.BodyJson);
+            if (!view.CustomerPending || body is null)
+                return Error(409, ErrorCodes.RevisionNotAllowed, $"Bu kayıt cari beklemiyor (durum: {view.State}).");
+            var (_, failure) = await MatchAsync(body, ct);
+            if (failure is { } f)
+                return Error(f.Status, f.Code, f.Code == ErrorCodes.CustomerNotFound ? "Bu numarayla aktif cari kartı hâlâ yok." : f.Message);
+            var (blocked, releasable) = await CheckPeriodAsync(body, ct);
+            if (blocked is not null) return blocked;
+
+            store.UzdBeginIntake(body, p.BodyHash, p.BodyJson, Now);
+            var result = await EvaluateAsync(body, releasable, null, ct);
+            // Geçici erişim sorunu kaydı serbest bırakmasın: cari bekler durumda kalsın
+            if (result.Status == 503) store.UzdFailIntake(externalId, UzdErrors.CustomerPendingMarker, p.IntakeErrors, Now);
+            return result;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log.LogError("Panel cari kontrolü başarısız: {ExternalId} ({Error})", externalId, ex.GetType().Name);
+            return Error(503, ErrorCodes.WolvoxUnavailable, "WOLVOX ya da işlem kaydı şu an erişilemiyor; biraz sonra yeniden deneyin.");
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public async Task<UzdResult> RejectAsync(string externalId, string? reason, string user, CancellationToken ct)
     {
         var text = reason?.Trim() ?? "";
@@ -721,9 +806,9 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
         {
             var p = store.UzdGet(externalId);
             if (p is null) return Error(404, ErrorCodes.NotFound, "Kayıt bulunamadı.");
-            var view = UzdStatus.Derive(p, backend.Record(externalId), Now);
-            if (p.Intake != "accepted" || view.State is not (UzdStates.PendingApproval or UzdStates.Failed)
-                || !store.UzdReject(externalId, user, text, Now))
+            var s = backend.Record(externalId);
+            var view = UzdStatus.Derive(p, s, Now);
+            if (!CanReject(p, s, view) || !store.UzdReject(externalId, user, text, Now))
                 return Error(409, ErrorCodes.RevisionNotAllowed, $"Bu kayıt reddedilemez (durum: {view.State}).");
             store.Audit(Guid.NewGuid().ToString("N"), externalId, "uzd_reject", "REJECTED");
             return new UzdResult(200, new { ok = true, external_id = externalId, state = UzdStates.Rejected });

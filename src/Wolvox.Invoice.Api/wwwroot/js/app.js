@@ -1536,7 +1536,8 @@
       case "pending_approval": return ["Onay bekliyor", "badge-warn", "clock"];
       case "processing": return ["İşleniyor", "badge-info", "clock"];
       case "rejected": return ["Reddedildi", "badge-danger", "x"];
-      case "failed": return [x.closed ? "Yerine yeni sürüm geldi" : x.failure_stage === "write" ? "Yazım başarısız" : "Alınamadı", x.closed ? "" : "badge-danger", "alert"];
+      case "failed": return x.customer_pending ? ["Cari bekliyor", "badge-warn", "clock"]
+        : [x.closed ? "Yerine yeni sürüm geldi" : x.failure_stage === "write" ? "Yazım başarısız" : "Alınamadı", x.closed ? "" : "badge-danger", "alert"];
       case "written_no_number": return ["WOLVOX'a yazıldı · numara yok", "badge-warn", "alert"];
       case "numbered_not_sent": return removed ? ["EDM taslağı silinmiş", "badge-danger", "alert"]
         : x.edm_state === "draft" ? ["EDM'de taslak · gönderilmedi", "badge-info", "doc"] : ["Gönderim doğrulanmadı", "badge-warn", "alert"];
@@ -1546,6 +1547,8 @@
     }
   }
   const uzNeedsAttention = (x) => !x.closed && ((x.alerts || []).length > 0 || ["failed", "written_no_number", "voided", "processing"].includes(x.state));
+  /** Personelin işlemini bekleyen: onay ya da cari açma. */
+  const uzWaiting = (x) => x.state === "pending_approval" || !!x.customer_pending;
 
   function setUzdCount(n) {
     const b = $("nav-uzd-count");
@@ -1574,32 +1577,36 @@
     if (seq !== uz.seq) return;
     if (r.error_code) { clear($("uz-list")); alerts($("uz-warnings"), r.errors, "alert-error"); return; }
     uz.items = r.items || [];
-    setUzdCount(uz.items.filter((x) => x.state === "pending_approval").length);
+    setUzdCount(uz.items.filter(uzWaiting).length);
     renderUzdList();
   }
 
   function renderUzdList() {
     const list = clear($("uz-list")), head = clear($("uz-summary"));
-    const items = uz.items.filter((x) => uz.filter === "all" ? true : uz.filter === "attention" ? uzNeedsAttention(x) : x.state === "pending_approval");
+    const items = uz.items.filter((x) => uz.filter === "all" ? true : uz.filter === "attention" ? uzNeedsAttention(x)
+      : uz.filter === "customers" ? !!x.customer_pending : uzWaiting(x));
     head.append(el("div", {}, el("h2", { text: items.length + " kayıt" }),
-      el("span", { class: "muted", text: uz.items.filter((x) => x.state === "pending_approval").length + " onay bekliyor · " + uz.items.filter(uzNeedsAttention).length + " dikkat gerektiriyor" })),
+      el("span", { class: "muted", text: uz.items.filter((x) => x.state === "pending_approval").length + " onay bekliyor · "
+        + (uz.items.some((x) => x.customer_pending) ? uz.items.filter((x) => x.customer_pending).length + " cari bekliyor · " : "")
+        + uz.items.filter(uzNeedsAttention).length + " dikkat gerektiriyor" })),
       el("div", { class: "list-total", title: "Listelenen kayıtların KDV dahil toplamı", text: kurusTL(items.reduce((t, x) => t + (x.gross_kurus || 0), 0)) }));
     if (!items.length) {
-      list.append(el("div", { class: "list-empty", text: uz.filter === "pending" ? "Onay bekleyen taslak yok." : uz.filter === "attention" ? "Dikkat gerektiren kayıt yok." : "Panelden henüz taslak gelmedi." }));
+      list.append(el("div", { class: "list-empty", text: uz.filter === "pending" ? "Onay bekleyen taslak yok." : uz.filter === "customers" ? "Cari bekleyen yeni firma yok." : uz.filter === "attention" ? "Dikkat gerektiren kayıt yok." : "Panelden henüz taslak gelmedi." }));
       return;
     }
     list.append(el("div", { class: "table-wrap" }, el("table", { class: "table uz-table" },
       el("thead", {}, el("tr", {}, el("th", { text: "Kaynak / dönem" }), el("th", { text: "Cari" }), el("th", { class: "num", text: "Tutar (KDV dahil)" }), el("th", { text: "Durum" }), el("th"))),
       el("tbody", {}, items.map((x) => {
         const [label, cls, ic] = uzState(x);
+        const act = x.can_approve || x.customer_pending;
         return el("tr", { class: uz.open === x.external_id ? "selected" : null },
           el("td", {}, badge(x.source_label, "badge-info src-uzd", "headset"), el("small", { text: (x.statement_no || "-") + " · " + (x.line_count || 0) + " kalem" + (x.adjusted ? " · düzenlendi" : "") }),
             el("small", { text: "Geldi " + shortTime(x.created_at) })),
-          el("td", { class: "cust" }, el("strong", { text: x.customer_name || x.panel_customer_name || "-" }), el("small", { text: x.customer_code || "Cari eşleşmedi" })),
+          el("td", { class: "cust" }, el("strong", { text: x.customer_name || x.panel_customer_name || "-" }), el("small", { text: x.customer_code || (x.customer_pending ? "Yeni cari · " + (x.panel_tax_id || "") : "Cari eşleşmedi") })),
           el("td", { class: "num amount" }, el("strong", { text: kurusTL(x.gross_kurus) })),
           el("td", { class: "status" }, badge(label, cls, ic), x.official_no ? el("small", { text: x.official_no }) : x.wolvox_no ? el("small", { text: "WOLVOX " + x.wolvox_no }) : null),
-          el("td", { class: "actions" }, el("button", { class: "btn btn-sm " + (x.can_approve ? "btn-primary" : "btn-ghost"), type: "button",
-            onclick: () => openUzd(x.external_id) }, icon("eye"), el("span", { text: x.can_approve ? "İncele" : "Ayrıntı" }))));
+          el("td", { class: "actions" }, el("button", { class: "btn btn-sm " + (act ? "btn-primary" : "btn-ghost"), type: "button",
+            onclick: () => openUzd(x.external_id) }, icon("eye"), el("span", { text: act ? "İncele" : "Ayrıntı" }))));
       })))));
   }
 
@@ -1798,20 +1805,92 @@
         el("tbody", {}, (d.lines || []).map((l) => el("tr", {},
           el("td", {}, uzTickets(l.ticket_nos, l.date)),
           el("td", { text: l.title }), el("td", { class: "num", text: kurusTL(l.amount_kurus) })))))),
-      el("dl", { class: "uz-totals" },
-        el("dt", { text: "Ara toplam (KDV hariç)" }), el("dd", { text: kurusTL(x.net_kurus) }),
-        el("dt", { text: "KDV" + (x.vat_rate !== null && x.vat_rate !== undefined ? " %" + num.format(x.vat_rate) : "") }), el("dd", { text: kurusTL(x.vat_kurus) }),
-        el("dt", { class: "grand", text: "Genel toplam" }), el("dd", { class: "grand", text: kurusTL(x.gross_kurus) })),
+      x.customer_pending
+        ? el("dl", { class: "uz-totals" }, el("dt", { class: "grand", text: "Toplam (KDV hariç)" }),
+          el("dd", { class: "grand", text: kurusTL((d.lines || []).reduce((t, l) => t + l.amount_kurus, 0)) }))
+        : el("dl", { class: "uz-totals" },
+          el("dt", { text: "Ara toplam (KDV hariç)" }), el("dd", { text: kurusTL(x.net_kurus) }),
+          el("dt", { text: "KDV" + (x.vat_rate !== null && x.vat_rate !== undefined ? " %" + num.format(x.vat_rate) : "") }), el("dd", { text: kurusTL(x.vat_kurus) }),
+          el("dt", { class: "grand", text: "Genel toplam" }), el("dd", { class: "grand", text: kurusTL(x.gross_kurus) })),
+      uzCustomerForm(d),
       d.invoice_note ? el("p", { class: "muted uz-note", text: "Fatura notu: " + d.invoice_note }) : null,
     ].filter(Boolean));
     const msgs = el("div", { id: "uz-msgs" });
     box.append(msgs);
     if (notice) { alerts(msgs, notice.ok, "alert-ok"); alerts(msgs, notice.error, "alert-error"); alerts(msgs, notice.warn, "alert-warn"); }
     alerts(msgs, (x.alerts || []).map((a) => UZ_ALERT[a] || a), "alert-warn");
-    if (x.error && x.state === "failed") alerts(msgs, x.error.errors, "alert-error");
+    if (x.error && x.state === "failed") alerts(msgs, x.error.errors, x.customer_pending ? "alert-warn" : "alert-error");
     if (x.rejection) alerts(msgs, ["Reddedildi (" + (x.rejection.by || "-") + ", " + shortTime(x.rejection.at) + "): " + x.rejection.reason], "alert-info");
     if (x.can_approve || x.state === "pending_approval") alerts(msgs, x.warnings, "alert-info");
     box.append(uzActions(d));
+  }
+
+  /**
+   * "Yeni cariler": panelden gelen firmanın WOLVOX'ta kartı yok. Panelin gönderdiği ünvan ve numara hazır gelir; personel eksikleri
+   * (vergi dairesi, adres, il, ilçe) tamamlayıp kaydeder → kart "Cari ekle" ile aynı kontrol ve izinlerle açılır → taslak onaya düşer.
+   */
+  function uzCustomerForm(d) {
+    const f = d.customer_form;
+    if (!f || !d.record.customer_pending) return null;
+    const id = d.record.external_id;
+    const field = (label, input, req, wide) => el("label", { class: wide ? "span2" : null },
+      el("span", { class: "lbl" }, label, req ? el("span", { class: "req", "aria-hidden": "true", text: " *" }) : null), input);
+    const inp = {
+      name: el("input", { maxlength: "250", value: f.name || "", placeholder: "Şahısta ad soyad" }),
+      tax: el("input", { value: f.tax_number }),
+      office: el("input", { maxlength: "250" }),
+      address: el("textarea", { rows: "2", maxlength: "250" }),
+      city: el("input", { maxlength: "25" }),
+      district: el("input", { maxlength: "25" }),
+      phone: el("input", { type: "tel", inputmode: "tel", maxlength: "20", placeholder: "0262 123 45 67" }),
+      email: el("input", { type: "email", inputmode: "email", maxlength: "60", placeholder: "ornek@firma.com" }),
+    };
+    inp.tax.disabled = true;   // numara panelden gelir; değiştirilemez
+    const grid = el("div", { class: "form-grid" },
+      field("Firma ünvanı", inp.name, true, true), field("Vergi / TC numarası", inp.tax, true),
+      field("Vergi dairesi", inp.office, true), field("Adres", inp.address, true, true),
+      field("İl", inp.city, true), field("İlçe", inp.district, true),
+      field("Telefon", inp.phone), field("E-posta", inp.email));
+    grid.addEventListener("input", () => { uz.dirty = true; });   // yazılanlar yoklamayla ezilmesin
+    const out = el("div", {});
+    const writes = !!state.me.card_write;
+    const save = el("button", { class: "btn btn-success btn-lg", type: "button" }, icon("check"),
+      el("span", { text: writes ? "Kaydet ve cariyi aç" : "Kaydet (prova)" }));
+    let busy = false;
+    save.addEventListener("click", async () => {
+      if (busy) return;
+      busy = true; save.disabled = true;
+      clear(out).append(el("div", { class: "row muted" }, el("span", { class: "spinner" }), "Cari WOLVOX'ta açılıyor…"));
+      let r;
+      try {
+        r = await api(uzApi(id, "customer"), { method: "POST", body: {
+          name: inp.name.value.trim(), tax_office: inp.office.value.trim(), address: inp.address.value.trim(), city: inp.city.value.trim(),
+          district: inp.district.value.trim(), phone: inp.phone.value.trim() || null, email: inp.email.value.trim() || null } });
+      } catch (e) {
+        // Yanıt alınamadı: kart açılmış olabilir → güncel durum yeniden okunur
+        busy = false; uz.dirty = false;
+        await loadUzd();
+        await openUzd(id, { error: [e.message + " Cari açılmış olabilir; aşağıdaki durumdan kontrol edin."] });
+        return;
+      }
+      busy = false;
+      if (r.error_code && !r.ok) {
+        save.disabled = false;
+        clear(out); alerts(out, r.errors && r.errors.length ? r.errors : ["Cari açılamadı."], "alert-error"); alerts(out, r.warnings, "alert-warn");
+        return;
+      }
+      uz.dirty = false;
+      await loadUzd();
+      const inv = r.invoice || {};
+      const notice = r.dry_run ? { warn: ["Prova modu: cari WOLVOX'ta açılmadı. " + (r.warnings || []).join(" ")] }
+        : inv.error_code ? { ok: ["Cari açıldı: " + r.card_code + "."], warn: ["Taslak henüz onaya düşmedi: " + (inv.errors || []).join(" ")] }
+        : { ok: ["Cari açıldı: " + r.card_code + ". Taslak onay bekliyor."], warn: r.warnings || [] };
+      await openUzd(id, notice);
+    });
+    return el("section", { class: "uz-new-customer" },
+      el("strong", { text: "Yeni cari: bilgileri tamamlayın" }),
+      el("p", { class: "muted", text: "Ünvan ve numara panelden geldi. Eksikleri tamamlayıp kaydedin: cari WOLVOX'ta açılır ve taslak onaya düşer. e-Fatura / e-Arşiv türü GİB'den otomatik belirlenir." }),
+      grid, out, el("div", { class: "form-actions" }, save));
   }
 
   function uzActions(d) {
@@ -1832,6 +1911,9 @@
       const buttons = el("div", { class: "uz-buttons" });
       if (x.can_approve) buttons.append(el("button", { class: "btn btn-success btn-lg", type: "button", onclick: askApprove }, icon("check"),
         el("span", { text: x.failure_stage === "write" ? "Yeniden dene" : "Onayla" })));
+      // Cari WOLVOX'tan elle açıldıysa: taslağı yeniden değerlendir
+      if (x.customer_pending) buttons.append(el("button", { class: "btn btn-ghost btn-lg", type: "button", onclick: recheck },
+        icon("refresh"), el("span", { text: "Cari açıldı, yeniden kontrol et" })));
       if (d.can_edit) buttons.append(el("button", { class: "btn btn-ghost btn-lg", type: "button", onclick: () => renderUzdEditor(d) }, icon("doc"), el("span", { text: "Kalemleri düzenle" })));
       if (x.can_reject) buttons.append(el("button", { class: "btn btn-ghost btn-lg", type: "button", onclick: askReject }, icon("x"), el("span", { text: "Reddet" })));
       if (x.can_retry_edm) buttons.append(el("button", { class: "btn btn-primary", type: "button", onclick: retryEdm }, icon("refresh"), el("span", { text: "EDM'ye yeniden dene" })));
@@ -1896,6 +1978,10 @@
           } }),
           el("button", { class: "btn btn-ghost", type: "button", text: "Vazgeç", onclick: idle })));
     };
+
+    const recheck = () => run("WOLVOX'ta cari aranıyor…", uzApi(x.external_id, "recheck"), {}, (r) => ({
+      ok: r.error_code ? [] : ["Cari bulundu; taslak onay bekliyor."], error: r.errors || [], warn: r.warnings || [],
+    }));
 
     const retryEdm = () => run("EDM'ye yükleniyor…", "/invoices/" + encodeURIComponent(x.external_id) + "/edm-retry", {}, (r) => ({
       ok: r.e_invoice && r.e_invoice.invoice_no ? ["EDM'ye taslak yüklendi: " + r.e_invoice.invoice_no] : [], error: r.errors || [], warn: r.warnings || [],
@@ -1975,7 +2061,7 @@
     const r = await apiAuto(uzApi());
     if (r.error_code || seq !== uz.seq || uz.busy) return false;
     uz.items = r.items || [];
-    setUzdCount(uz.items.filter((x) => x.state === "pending_approval").length);
+    setUzdCount(uz.items.filter(uzWaiting).length);
     renderUzdList();
     const id = uz.open;
     if (!id) return true;

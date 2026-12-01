@@ -60,6 +60,9 @@ public class UzdTests
         }
 
         public Task<UzdCustomerFacts> CustomerFactsAsync(long customerId, CancellationToken ct) => Task.FromResult(Facts);
+        public List<(string Code, string Name, bool Active)> Cards = new();
+        public Task<IReadOnlyList<(string Code, string Name, bool Active)>> CardsWithNumberAsync(string number, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<(string Code, string Name, bool Active)>>(Cards);
         public Task<StockRecord?> StockAsync(string code, CancellationToken ct) => Task.FromResult(Stocks.Records.GetValueOrDefault(code));
         public SubmissionRecord? Record(string externalId) => store.Get(externalId);
 
@@ -236,12 +239,13 @@ public class UzdTests
     public async Task Alim_HataliKayitSerbest_DuzeltilipAyniKimlikleAlinir()
     {
         using var rig = new Rig();
-        rig.Backend.Customers.Records.RemoveAll(c => c.TaxNumber == TestData.ValidVkn);
+        // Dolar dışı döviz takipli cari: alım açık hatayla biter ve serbesttir (cari yokluğu ise "cari bekliyor"dur)
+        rig.Backend.Facts = new UzdCustomerFacts("PBE0500", "ORNEK AS", "€", false);
         var body = Body();
         Assert.Equal(422, (await rig.Service.SubmitAsync(body, default)).Status);
         var view = rig.View(body.ExternalId);
         Assert.Equal((UzdStates.Failed, true), (view.State, view.Releasable));
-        rig.Backend.Customers.Records.Add(new CustomerRecord(500, "PBE0500", "ORNEK AS", TestData.ValidVkn, null, 2));
+        rig.Backend.Facts = new UzdCustomerFacts("PBE0500", "ORNEK AS", null, false);
         Assert.Equal(202, (await rig.Service.SubmitAsync(Body(), default)).Status);
     }
 
@@ -289,6 +293,164 @@ public class UzdTests
         // Reddedilen ve kapanan eski gönderim tekrar gelirse yalnız mevcut hali döner
         Assert.Equal(200, (await rig.Service.SubmitAsync(Body(1), default)).Status);
         Assert.Equal(UzdStates.Rejected, rig.View(Body(1).ExternalId).State);
+    }
+
+    // ---------- WOLVOX'ta kartı olmayan firma ("Yeni cariler") ----------
+
+    private static UzdRequest NewFirm(int revision = 1) => Body(revision);
+
+    private static Rig WithoutCustomer()
+    {
+        var rig = new Rig();
+        rig.Backend.Customers.Records.RemoveAll(c => c.TaxNumber == TestData.ValidVkn);
+        return rig;
+    }
+
+    private static void AddCard(Rig rig) =>
+        rig.Backend.Customers.Records.Add(new CustomerRecord(500, "PBE0500", "ORNEK AS", TestData.ValidVkn, null, 2));
+
+    [Fact]
+    public void YeniCari_PanelEkAlanGondermez_EskiAlanReddedilir()
+    {
+        Assert.DoesNotContain("new_customer", InvoiceJson.Serialize(Body()));
+        var extra = InvoiceJson.Serialize(Body()).Replace("\"tax_id\"", "\"new_customer\": {}, \"tax_id\"");
+        Assert.NotNull(UzdContract.Parse(extra).Error);
+    }
+
+    [Fact]
+    public async Task YeniCari_KartYoksaBekler_DonemKilitli_PanelCariBulunamadiGorur()
+    {
+        using var rig = WithoutCustomer();
+        var id = NewFirm().ExternalId;
+        var result = await rig.Service.SubmitAsync(NewFirm(), default);
+        Assert.Equal(422, result.Status);
+        var json = InvoiceJson.Serialize(result.Body);
+        Assert.Contains("\"customer_pending\": true", json);
+        Assert.Contains("CUSTOMER_NOT_FOUND", json);
+        var view = rig.View(id);
+        Assert.Equal((UzdStates.Failed, false, true), (view.State, view.Releasable, view.CustomerPending));
+        Assert.Null(rig.Store.Get(id));
+        Assert.Contains("\"pending\": 1", InvoiceJson.Serialize(rig.Service.Summary().Body));
+        var status = InvoiceJson.Serialize((await rig.Service.StatusAsync(new[] { id }, false, default)).Body);
+        Assert.Contains("\"customer_pending\": true", status);
+        Assert.Contains("\"releasable\": false", status);
+        Assert.Contains("CUSTOMER_NOT_FOUND", status);
+        Assert.DoesNotContain("CUSTOMER_PENDING", status);
+        var detail = InvoiceJson.Serialize((await rig.Service.DetailAsync(id, default)).Body);
+        Assert.Contains("\"customer_form\"", detail);
+        Assert.Contains("\"can_reject\": true", detail);
+        Assert.Contains("\"can_approve\": false", detail);
+        // Aynı dönemde yeni revizyon alınmaz; aynı kimlikle yeniden gönderim yine bekler
+        Assert.Equal(409, (await rig.Service.SubmitAsync(NewFirm(2), default)).Status);
+        Assert.Equal(422, (await rig.Service.SubmitAsync(NewFirm(), default)).Status);
+        Assert.True(rig.View(id).CustomerPending);
+        Assert.Equal(0, rig.Backend.Writes);
+    }
+
+    [Fact]
+    public async Task YeniCari_EskiCariBulunamadiKaydi_BekleyenSayilmaz()
+    {
+        // Bu sürümden önce "cari bulunamadı" ile kalmış kayıt panelde serbest: sonradan kilitlenmemeli
+        using var rig = WithoutCustomer();
+        var body = Body();
+        rig.Store.UzdBeginIntake(body, UzdContract.BodyHash(body), InvoiceJson.Serialize(body), rig.Clock.Now);
+        rig.Store.UzdFailIntake(body.ExternalId, ErrorCodes.CustomerNotFound, new[] { "tax_number ile aktif cari bulunamadı." }, rig.Clock.Now);
+        var view = rig.View(body.ExternalId);
+        Assert.Equal((UzdStates.Failed, true, false), (view.State, view.Releasable, view.CustomerPending));
+        Assert.Equal(409, (await rig.Service.RecheckAsync(body.ExternalId, default)).Status);
+    }
+
+    [Fact]
+    public async Task YeniCari_FormBilgisi_OnayaDuserKartAcilincaYenidenKontrolle()
+    {
+        using var rig = WithoutCustomer();
+        var id = NewFirm().ExternalId;
+        await rig.Service.SubmitAsync(NewFirm(), default);
+        var (error, tax, name) = rig.Service.PendingCustomer(id);
+        Assert.Null(error);
+        Assert.Equal((TestData.ValidVkn, "Örnek A.Ş."), (tax, name));
+        Assert.Equal(404, rig.Service.PendingCustomer("API-UZD-yok").Error!.Status);
+
+        Assert.Equal(422, (await rig.Service.RecheckAsync(id, default)).Status);
+        Assert.True(rig.View(id).CustomerPending);
+
+        rig.Backend.WolvoxDown = true;
+        Assert.Equal(503, (await rig.Service.RecheckAsync(id, default)).Status);
+        Assert.True(rig.View(id).CustomerPending);
+        rig.Backend.WolvoxDown = false;
+
+        AddCard(rig);
+        Assert.Equal(202, (await rig.Service.RecheckAsync(id, default)).Status);
+        Assert.Equal(UzdStates.PendingApproval, rig.View(id).State);
+        Assert.False(rig.View(id).CustomerPending);
+        Assert.Equal(409, (await rig.Service.RecheckAsync(id, default)).Status);
+        Assert.Equal(409, rig.Service.PendingCustomer(id).Error!.Status);
+        // Panel aynı gövdeyi yeniden gönderirse mevcut kayıt döner
+        Assert.Equal(200, (await rig.Service.SubmitAsync(NewFirm(), default)).Status);
+        Assert.Equal(0, rig.Backend.Writes);
+    }
+
+    [Fact]
+    public async Task YeniCari_BekleyenKayitReddedilir_YeniRevizyonAlinir()
+    {
+        using var rig = WithoutCustomer();
+        var id = NewFirm().ExternalId;
+        await rig.Service.SubmitAsync(NewFirm(), default);
+        Assert.Equal(200, (await rig.Service.RejectAsync(id, "Bilgi eksik", "muhasebe", default)).Status);
+        var view = rig.View(id);
+        Assert.Equal((UzdStates.Rejected, true, false), (view.State, view.Releasable, view.CustomerPending));
+        Assert.Equal(409, (await rig.Service.RecheckAsync(id, default)).Status);
+        AddCard(rig);
+        Assert.Equal(202, (await rig.Service.SubmitAsync(NewFirm(2), default)).Status);
+    }
+
+    [Fact]
+    public async Task YeniCari_PasifYaDaUyumsuzKart_Beklemez()
+    {
+        using var rig = WithoutCustomer();
+        var id = NewFirm().ExternalId;
+        rig.Backend.Cards = new() { ("PBE0001", "ESKI KART", false) };
+        Assert.Equal(422, (await rig.Service.SubmitAsync(NewFirm(), default)).Status);
+        Assert.Equal(UzdErrors.CustomerPassive, rig.Store.UzdGet(id)!.IntakeErrorCode);
+        Assert.Contains("PBE0001", rig.Store.UzdGet(id)!.IntakeErrors[0]);
+        Assert.Equal((true, false), (rig.View(id).Releasable, rig.View(id).CustomerPending));
+
+        rig.Backend.Cards = new() { ("PBE0002", "BOSLUKLU", true) };
+        Assert.Equal(422, (await rig.Service.SubmitAsync(NewFirm(), default)).Status);
+        Assert.Equal(ErrorCodes.CustomerMismatch, rig.Store.UzdGet(id)!.IntakeErrorCode);
+        Assert.False(rig.View(id).CustomerPending);
+    }
+
+    [Fact]
+    public async Task YeniCari_BagliKodVarsaBeklemez()
+    {
+        using var rig = WithoutCustomer();
+        var linked = NewFirm();
+        linked.Customer.WolvoxCode = "PBE9999";
+        Assert.Equal(422, (await rig.Service.SubmitAsync(linked, default)).Status);
+        Assert.Equal((true, false), (rig.View(linked.ExternalId).Releasable, rig.View(linked.ExternalId).CustomerPending));
+    }
+
+    [Fact]
+    public void YeniCari_FormIstegi_NumaraKayittanGelir_KarakterKumesiDenetlenir()
+    {
+        var card = UzdContract.CardRequestFor(" " + TestData.ValidVkn + " ", "Yeni Ltd.", "Gebze", "Sanayi 1", "Kocaeli", "Gebze", null, null);
+        Assert.Equal(TestData.ValidVkn, card.TaxNumber);
+        Assert.Null(UzdContract.CharsetProblem(card));
+        card.Name = "Yeni 🙂 Ltd.";
+        Assert.NotNull(UzdContract.CharsetProblem(card));
+    }
+
+    [Fact]
+    public async Task MukerrerCari_HataKodVeAdYazar()
+    {
+        using var rig = new Rig();
+        rig.Backend.Customers.Records.Add(new CustomerRecord(501, "PBE0501", "ORNEK IKINCI", TestData.ValidVkn, null, 2));
+        Assert.Equal(409, (await rig.Service.SubmitAsync(Body(), default)).Status);
+        var error = rig.Store.UzdGet(Body().ExternalId)!.IntakeErrors[0];
+        Assert.Contains("PBE0500 ORNEK AS", error);
+        Assert.Contains("PBE0501 ORNEK IKINCI", error);
+        Assert.Contains("kartı seçip", error);
     }
 
     // ---------- onay ve durum ----------
@@ -849,7 +1011,7 @@ public class UzdTests
     {
         using var two = new TwoCompanies();
         var hub = two.Hub();
-        two.B.Backend.Customers.Records.Clear();
+        two.B.Backend.Facts = new UzdCustomerFacts("PBE0500", "ORNEK AS", "€", false);   // açık hatayla biten (serbest) alım
         Assert.Equal(422, (await hub.SubmitAsync(For("007"), default)).Status);
         Assert.Equal(202, (await hub.SubmitAsync(For("001", 2), default)).Status);
         Assert.NotNull(two.B.Store.UzdGet(Body().ExternalId)!.ClosedAt);

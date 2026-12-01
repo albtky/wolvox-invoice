@@ -124,7 +124,8 @@ public sealed record UzdRecord
 }
 
 public sealed record UzdView(
-    string State, string? FailureStage, bool Releasable, string? OfficialNo, string WolvoxState, string EdmState, IReadOnlyList<string> Alerts);
+    string State, string? FailureStage, bool Releasable, string? OfficialNo, string WolvoxState, string EdmState, IReadOnlyList<string> Alerts,
+    bool CustomerPending = false);
 
 /// <summary>Durum ve "serbest" kuralı (sözleşme 5.1). Kaydedilmez, her seferinde türetilir.</summary>
 public static partial class UzdStatus
@@ -145,6 +146,8 @@ public static partial class UzdStatus
             if (p.RejectedAt is not null) return Plain(UzdStates.Rejected, null, true);
             // Daha yeni revizyonla kapatılan kayıt bir daha fatura olamaz
             if (p.ClosedAt is not null) return Plain(UzdStates.Failed, StageIntake, true);
+            // Cari bekleyen kayıt serbest DEĞİL: cari açılınca aynı kayıt onaya düşer; vazgeçilecekse Mila'da reddedilir
+            if (UzdContract.IsCustomerPending(p)) return Plain(UzdStates.Failed, StageIntake, false) with { CustomerPending = true };
             if (p.Intake == "failed") return Plain(UzdStates.Failed, StageIntake, true);
             if (p.Intake == "processing")
                 return now - p.IntakeStartedAt > UzdContract.IntakeStaleAfter

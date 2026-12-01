@@ -17,6 +17,9 @@ public interface IUzdBackend
 {
     Task<CustomerMatchResult> MatchCustomerAsync(CustomerInfo info, CancellationToken ct);
     Task<UzdCustomerFacts> CustomerFactsAsync(long customerId, CancellationToken ct);
+
+    /// <summary>Bu VKN / TCKN'li silinmemiş cari kartları (pasifler dahil).</summary>
+    Task<IReadOnlyList<(string Code, string Name, bool Active)>> CardsWithNumberAsync(string number, CancellationToken ct);
     Task<StockRecord?> StockAsync(string code, CancellationToken ct);
     SubmissionRecord? Record(string externalId);
     Task<ProcessingResult> SubmitAsync(InvoiceRequest request, bool revise, CancellationToken ct);
@@ -54,6 +57,9 @@ public sealed class UzdBackend(InvoiceApiService api, WolvoxReadOnlyDb db, IRead
         var symbol = c.CurrencyTracking && !string.IsNullOrWhiteSpace(c.CurrencySymbol) ? c.CurrencySymbol!.Trim() : null;
         return new UzdCustomerFacts(c.Code.Trim(), name, symbol, c.PublicInstitution);
     }
+
+    public async Task<IReadOnlyList<(string Code, string Name, bool Active)>> CardsWithNumberAsync(string number, CancellationToken ct) =>
+        await new CardWriteService(db).FindCustomersAsync(number.Length == 10 ? number : null, number.Length == 11 ? number : null, ct);
 
     public async Task<StockRecord?> StockAsync(string code, CancellationToken ct) =>
         (await new FirebirdStockLookup(db).FindByCodesAsync(new[] { code }, ct)).GetValueOrDefault(code);

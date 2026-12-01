@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Wolvox.Invoice.Core.Cards;
 using Wolvox.Invoice.Core.Invoice;
 using Wolvox.Invoice.Core.Validation;
 
@@ -60,6 +61,13 @@ public static class UzdErrors
     public const string RequestExpired = "REQUEST_EXPIRED";
     public const string CompanyUnavailable = "COMPANY_UNAVAILABLE";
     public const string CompanyNotAllowed = "COMPANY_NOT_ALLOWED";
+    public const string CustomerPassive = "CUSTOMER_PASSIVE";
+
+    /// <summary>
+    /// YALNIZ depoda: "cari bekliyor" işareti (yeni alımlarda). Panele hep CUSTOMER_NOT_FOUND + customer_pending olarak gider; böylece bu
+    /// sürümden önce "cari bulunamadı" ile kalmış eski kayıtlar bekleyen sayılmaz (panel onları serbest bildi).
+    /// </summary>
+    public const string CustomerPendingMarker = "CUSTOMER_PENDING";
 }
 
 public static class UzdContract
@@ -106,6 +114,24 @@ public static class UzdContract
         TryParsePeriod(period, out var y, out var m) ? $"{Months[m - 1]} {y}" : period;
 
     public static string InvoiceNote(UzdRequest r) => $"{Label} · {PeriodName(r.Period)} · {r.StatementNo.Trim()}";
+
+    // ---------------- WOLVOX'ta kartı olmayan firma ----------------
+
+    /// <summary>Cari açılmasını bekleyen kayıt (Mila'da "Yeni cariler"): alım "cari yok" ile kaldı ve işaretlendi.</summary>
+    public static bool IsCustomerPending(UzdRecord p) => p.Intake == "failed" && p.IntakeErrorCode == UzdErrors.CustomerPendingMarker;
+
+    /// <summary>Personelin tamamladığı form → Mila "Cari ekle" isteği; numara kayıttan gelir (formdan değiştirilemez), e-belge türünü GİB belirler.</summary>
+    public static CustomerCardRequest CardRequestFor(string taxId, string? name, string? taxOffice, string? address, string? city, string? district,
+        string? phone, string? email) => new()
+    {
+        Name = name ?? "", TaxNumber = taxId.Trim(), TaxOffice = taxOffice, Address = address, City = city, District = district,
+        Phone = phone, Email = email,
+    };
+
+    /// <summary>WOLVOX'un desteklemediği karakter (kart yazımı sonradan patlamasın). Yoksa null.</summary>
+    public static string? CharsetProblem(CustomerCardRequest c) =>
+        new[] { c.Name, c.TaxOffice, c.Address, c.City, c.District, c.Email }.Any(t => !IsWin1254(CardValidator.Clean(t)))
+            ? "WOLVOX'un desteklemediği karakter içeriyor (emoji, özel simge vb.)." : null;
 
     /// <summary>Gövdenin ayrıştırılmış halinin özeti: boşluk ve anahtar sırası önemsiz, kalem sırası ve tüm alanlar önemli.</summary>
     public static string BodyHash(UzdRequest r)
