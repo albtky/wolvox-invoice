@@ -245,9 +245,23 @@ public static class CompanySetup
     /// <summary>Panel kapısının cari eşitleme servisi: şirket başına WOLVOX salt okunur bağlantısı.</summary>
     public static Partner.CariSnapshotService PartnerCari(IServiceProvider root, Partner.PartnerOptions partner)
     {
+        var (companies, log) = CariCompaniesOf(root, "PARTNER_CARI_COMPANIES", partner.CariCompanies, partner.AllowsCari);
+        return new Partner.CariSnapshotService(companies, partner.CariCompanies.Count > 0, log);
+    }
+
+    /// <summary>Panel kapısının numarayla cari sorgu servisi (aynı salt okunur kaynak).</summary>
+    public static Partner.CariLookupService PartnerCariLookup(IServiceProvider root, Partner.PartnerOptions partner)
+    {
+        var (companies, log) = CariCompaniesOf(root, "PARTNER_CARI_LOOKUP_COMPANIES", partner.CariLookupCompanies, partner.AllowsCariLookup);
+        return new Partner.CariLookupService(companies, partner.CariLookupCompanies.Count > 0, partner.CariLookupDailyLimit, log);
+    }
+
+    private static (List<Partner.CariCompany> Companies, ILogger Log) CariCompaniesOf(IServiceProvider root, string key,
+        IReadOnlyList<string> listed, Func<string, string, bool> allows)
+    {
         var rt = root.GetRequiredService<CompanyRuntime>();
         var log = root.GetRequiredService<ILoggerFactory>().CreateLogger("Partner");
-        var companies = rt.Catalog.Companies.Select(c => new Partner.CariCompany(c.Code, partner.AllowsCari(c.Code, rt.Catalog.Default.Code),
+        var companies = rt.Catalog.Companies.Select(c => new Partner.CariCompany(c.Code, allows(c.Code, rt.Catalog.Default.Code),
             rt.Catalog.IsMulti ? c.Code : null, () =>
             {
                 try
@@ -258,14 +272,14 @@ public static class CompanySetup
                 }
                 catch (CompanyUnavailableException ex)
                 {
-                    log.LogError("Cari eşitlemesi: şirket {Company} kullanılamıyor: {Reason}", c.Code, ex.Message);
+                    log.LogError("Panel cari ucu: şirket {Company} kullanılamıyor: {Reason}", c.Code, ex.Message);
                     return null;
                 }
             })).ToList();
         // Yanlış ayar fatura işini durdurmasın: yalnız o şirketin cari ucu kapalı kalır
-        foreach (var code in partner.CariCompanies.Where(code => rt.Catalog.Find(code) is null || !partner.AllowsCari(code, rt.Catalog.Default.Code)))
-            log.LogWarning("PARTNER_CARI_COMPANIES: {Code} panel şirketleri arasında değil (PARTNER_COMPANIES); cari eşitlemesi bu şirket için kapalı.", code);
-        return new Partner.CariSnapshotService(companies, partner.CariCompanies.Count > 0, log);
+        foreach (var code in listed.Where(code => rt.Catalog.Find(code) is null || !allows(code, rt.Catalog.Default.Code)))
+            log.LogWarning("{Key}: {Code} panel şirketleri arasında değil (PARTNER_COMPANIES); bu şirket için uç kapalı.", key, code);
+        return (companies, log);
     }
 
     /// <summary>Şirket listesi (şirket seçici): kod, ad, varsayılan mı, yazma açık mı, kullanılabilir mi.</summary>

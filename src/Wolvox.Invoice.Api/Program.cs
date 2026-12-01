@@ -76,6 +76,7 @@ builder.Services.AddSingleton(sp => new UzdService(sp.GetRequiredService<Submiss
 });
 builder.Services.AddSingleton(sp => CompanySetup.PartnerHub(sp, partner));   // panel istekleri: şirket seçimi + şirketler arası koruma
 builder.Services.AddSingleton(sp => CompanySetup.PartnerCari(sp, partner));   // panel cari eşitlemesi (salt okunur)
+builder.Services.AddSingleton(sp => CompanySetup.PartnerCariLookup(sp, partner));   // panel numarayla cari sorgusu (salt okunur)
 if (web.Enabled || gateway.Enabled) builder.AddWolvoxWeb(web, gateway, env, root);
 
 var app = builder.Build();
@@ -93,6 +94,7 @@ if (partner.Enabled)
 {
     app.Logger.LogInformation("Panel kapısı (Uzaktan Destek): {Partner}", partner);
     app.Services.GetRequiredService<CariSnapshotService>();   // yanlış cari ayarı açılışta günlüğe yazılsın
+    app.Services.GetRequiredService<CariLookupService>();
 }
 
 // ---- API anahtarı (X-Api-Key), sabit zamanlı karşılaştırma. /api/health anahtarsız ama ayrıntı vermez. ----

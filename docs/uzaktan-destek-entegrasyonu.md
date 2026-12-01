@@ -107,6 +107,18 @@ Panel, WOLVOX carilerinin tamamını Mila'dan çeker. Yön tek: WOLVOX → panel
 - Panel anahtarı bu uçla iki şirketin tüm cari listesini (şahıslarda TC kimlik no dahil) okuyabilir. Günlüğe yalnız sayı yazılır.
 - Doğrulama: .NET 895/896 (kalan eski `ModuleTests` menü testi); canlı WOLVOX'ta salt okunur çalıştırma (001: 7061 kart, 007: 7042; 8'er sayfa, en büyük sayfa 142 KB, geliştirici bilgisayarından ilk okuma 3-9 sn; sunucuda ölçülmedi); gerçek serviste HTTP davranışı (sahte WOLVOX ayarı).
 
+## Numarayla cari sorgusu (2026-12-01)
+
+Toplu listenin yerini alır: panel yalnız bildiği vergi / T.C. numaralarının kartlarını alır; panel sunucusu ele geçirilse de liste toplu çekilemez. Sözleşme: panel deposunda `plan\mila-cari-sorgu-istegi_v1_2026-11-30.md` + aşağıdaki Mila önerileri (panel kabul etti).
+
+- `POST /partner/v1/cari/lookup` (panel kapısı; `X-Partner-Key`, `X-Sent-At` zorunlu). İstek: `{company, numbers}`; 1-50 farklı, kontrol basamağı geçerli VKN (10) / TCKN (11). Biri geçersizse 400 ve sonuç yok; hata metni numarayı yazmaz (`numbers[2]`).
+- Cevap: `{company, source_id, taken_at, results:[{number, truncated, items:[{id, code, name, tax_number, tc_number, active, deleted}]}]}`; istek sırasıyla her numara bir kez. Eşleşme `VERGI_NO` ya da `TC_KIMLIK_NO`'nun rakamları tam eşitse. Pasif / silinmiş kartlar dahil, silinmemiş + aktifler önde; 50'den fazlası kesilir (`truncated`).
+- Numara SQL'e girmez: `CARI` salt okunur tam okunur, bellekte süzülür. Boş tablo 503 (kart yok sayılmaz). `source_id` toplu liste ucuyla aynı.
+- Sınırlar: dakikada 30 istek (ortak 60'ın içinden), 429 `RATE_LIMITED`; son 24 saatte 2000 **farklı** (şirket, numara) çifti, tekrar sorgu düşmez, aşan istek bütünüyle 429 `QUOTA_EXCEEDED`; ikisinde de `Retry-After`. Sayaç bellekte (servis yeniden başlayınca sıfırlanır). Hatalı / okunamayan istek kotadan düşmez.
+- Günlük: şirket, sorulan ve kartı bulunan numara sayısı; numara ve ad yazılmaz. Kota dolunca `UYARI cari sorgu kotası doldu` satırı (saatte en çok bir). Ekranda uyarı yok (kullanıcı kararı).
+- Açma (sunucuda `scripts\panel-cari-sorgu-ayari.ps1`): `.env` `PARTNER_CARI_LOOKUP_COMPANIES=001,007` (kodlar `PARTNER_COMPANIES` içinde olmalı); boşsa uç yok (404). İsteğe bağlı `PARTNER_CARI_LOOKUP_DAILY_LIMIT`.
+- Geçiş sırası: bu uç yayınlanır → panel sorguya geçip sakladığı listeyi temizler → sunucuda `scripts\panel-cari-ayari.ps1 -Kapat` → `X-Partner-Key` ve Cloudflare Access service token yenilenir (öneri: Access'te panel sunucusu IP kısıtı). Güvenlik amacı ancak son iki adımdan sonra sağlanır.
+
 ## Canlıya almadan önce
 
 1. `tests/real-stack` çalıştırılmalı (PHP yönlendirmesi dahil).

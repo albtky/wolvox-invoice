@@ -34,6 +34,9 @@ public sealed record PartnerOptions(bool Enabled, IReadOnlyList<string> Urls, st
     {
         Companies = Codes(env, "PARTNER_COMPANIES"),
         CariCompanies = Codes(env, "PARTNER_CARI_COMPANIES"),
+        CariLookupCompanies = Codes(env, "PARTNER_CARI_LOOKUP_COMPANIES"),
+        CariLookupDailyLimit = int.TryParse(env.GetValueOrDefault("PARTNER_CARI_LOOKUP_DAILY_LIMIT"), out var daily) && daily > 0
+            ? daily : CariLookupQuota.DefaultLimit,
     };
 
     private static IReadOnlyList<string> Codes(IReadOnlyDictionary<string, string> env, string key) =>
@@ -49,6 +52,16 @@ public sealed record PartnerOptions(bool Enabled, IReadOnlyList<string> Urls, st
     /// <summary>Panel bu şirketin cari listesini okuyabilir mi: cari listesinde VE panel gönderimine izinli.</summary>
     public bool AllowsCari(string code, string catalogDefault) =>
         CariCompanies.Contains(code, StringComparer.OrdinalIgnoreCase) && Allows(code, catalogDefault);
+
+    /// <summary>PARTNER_CARI_LOOKUP_COMPANIES (büyük harf); boşsa numarayla cari sorgu ucu kapalı.</summary>
+    public IReadOnlyList<string> CariLookupCompanies { get; init; } = Array.Empty<string>();
+
+    /// <summary>PARTNER_CARI_LOOKUP_DAILY_LIMIT: son 24 saatte sorulabilecek farklı (şirket, numara) sayısı.</summary>
+    public int CariLookupDailyLimit { get; init; } = CariLookupQuota.DefaultLimit;
+
+    /// <summary>Panel bu şirkette numarayla cari sorabilir mi: sorgu listesinde VE panel gönderimine izinli.</summary>
+    public bool AllowsCariLookup(string code, string catalogDefault) =>
+        CariLookupCompanies.Contains(code, StringComparer.OrdinalIgnoreCase) && Allows(code, catalogDefault);
 
     /// <summary>"company" belirtilmeyen gönderimin şirketi.</summary>
     public string DefaultCompany(string catalogDefault) => Company?.ToUpperInvariant() ?? catalogDefault;
@@ -86,7 +99,8 @@ public sealed record PartnerOptions(bool Enabled, IReadOnlyList<string> Urls, st
 
     public override string ToString() => !Enabled ? "kapalı"
         : $"{string.Join(";", Urls)}, şirket: {Company ?? "varsayılan"}, seçilebilir: {(Companies.Count == 0 ? "yok" : string.Join(",", Companies))}, "
-          + $"cari eşitleme: {(CariCompanies.Count == 0 ? "kapalı" : string.Join(",", CariCompanies))}";
+          + $"cari eşitleme: {(CariCompanies.Count == 0 ? "kapalı" : string.Join(",", CariCompanies))}, "
+          + $"cari sorgu: {(CariLookupCompanies.Count == 0 ? "kapalı" : $"{string.Join(",", CariLookupCompanies)} (günde {CariLookupDailyLimit} numara)")}";
 }
 
 /// <summary>Yapılandırma denetimi için şirket kodu sorgusu.</summary>
@@ -106,6 +120,16 @@ public sealed class PartnerRateLimit(int perMinute, Func<DateTimeOffset>? clock 
             var now = clock?.Invoke() ?? DateTimeOffset.UtcNow;
             if (now - _windowStart >= TimeSpan.FromMinutes(1)) { _windowStart = now; _count = 0; }
             return ++_count <= perMinute;
+        }
+    }
+
+    /// <summary>İçinde bulunulan dakikalık pencerenin bitmesine kalan saniye (en az 1).</summary>
+    public int RetryAfterSeconds()
+    {
+        lock (_gate)
+        {
+            var left = _windowStart + TimeSpan.FromMinutes(1) - (clock?.Invoke() ?? DateTimeOffset.UtcNow);
+            return Math.Max(1, (int)Math.Ceiling(left.TotalSeconds));
         }
     }
 }
@@ -154,6 +178,7 @@ public static class PartnerSetup
         if (!limit.Allow())
         {
             ctx.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+            ctx.Response.Headers.RetryAfter = limit.RetryAfterSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture);
             await ctx.Response.WriteAsJsonAsync(new { error_code = UzdErrors.RateLimited });
             return false;
         }
@@ -195,6 +220,26 @@ public static class PartnerSetup
             try { body = JsonSerializer.Deserialize<CariSnapshotRequest>(json, InvoiceJson.Options); }
             catch (JsonException ex) { return Bad(ErrorCodes.ValidationError, $"JSON: {ex.Message.Split('\n')[0]}"); }
             return body is null ? Bad(ErrorCodes.ValidationError, "Boş gövde.") : Json(await cari.PageAsync(body, ct));
+        });
+
+        // Numarayla cari sorgusu (salt okunur). PARTNER_CARI_LOOKUP_COMPANIES yoksa 404.
+        app.MapPost("/partner/v1/cari/lookup", async (HttpContext ctx, CariLookupService cari, CancellationToken ct) =>
+        {
+            IResult Reply(CariLookupResult r)
+            {
+                if (r.RetryAfterSeconds is { } seconds)
+                    ctx.Response.Headers.RetryAfter = seconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                return Json(r.Result);
+            }
+            if (!cari.Enabled) return Results.NotFound();
+            if (cari.Throttle() is { } busy) return Reply(busy);
+            if (UzdContract.CheckSentAt(ctx.Request.Headers[PartnerOptions.SentAtHeader].ToString(), DateTimeOffset.UtcNow) is { } late)
+                return Bad(late.Code, late.Message);
+            if (await ReadBodyAsync(ctx.Request, ct) is not { } json) return Bad(ErrorCodes.ValidationError, "Gövde 1 MB'den büyük.");
+            CariLookupRequest? body;
+            try { body = JsonSerializer.Deserialize<CariLookupRequest>(json, InvoiceJson.Options); }
+            catch (JsonException) { return Bad(ErrorCodes.ValidationError, "JSON okunamadı: yalnız company (metin) ve numbers (metin listesi)."); }
+            return body is null ? Bad(ErrorCodes.ValidationError, "Boş gövde.") : Reply(await cari.LookupAsync(body, ct));
         });
 
         // PARTNER_COMPANIES yoksa 404: panel "şirket seçimi yok" sayar ve company göndermez
