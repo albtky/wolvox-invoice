@@ -357,6 +357,8 @@
       <form id="inv-filter" class="filter-form" novalidate>
         <label>Başlangıç<input id="f-from" type="date" required></label>
         <label>Bitiş<input id="f-to" type="date" required></label>
+        <label class="f-search">Ara<input id="f-q" type="search" placeholder="Cari, fatura no, kesen, not…" autocomplete="off" maxlength="80"
+          title="Listelenen faturaları ve taslakları süzer (Türkçe harf farkı gözetilmez)"></label>
         <button class="btn btn-primary" type="submit"><svg class="i"><use href="#i-search"/></svg><span>Listele</span></button>
         <!-- WOLVOX'tan EDM'ye gönderilen faturaları da listeye ekler (salt okunur; seçim tarayıcıda hatırlanır) -->
         <button id="f-wolvox" class="btn btn-soft toggle-btn" type="button" aria-pressed="false"

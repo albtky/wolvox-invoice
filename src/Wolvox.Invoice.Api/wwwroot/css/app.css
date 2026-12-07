@@ -1434,3 +1434,8 @@ ul.pd-list { margin: .4rem 0 0; padding-left: 1.2rem; display: flex; flex-direct
 .linklike { background: none; border: 0; padding: 0; color: var(--accent, #166534); font-weight: 600; cursor: pointer; text-decoration: underline; }
 .row-late td { background: rgba(220, 38, 38, .05); }
 .text-danger { color: #b91c1c; }
+
+/* Faturalar: arama kutusu (listelenmiş taslak ve faturaları süzer) */
+.filter-form .f-search { flex: 1 1 240px; min-width: 200px; }
+.filter-form .f-search input { width: 100%; box-sizing: border-box; min-height: 2.6rem; }
+

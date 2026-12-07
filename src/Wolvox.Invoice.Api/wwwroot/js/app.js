@@ -603,21 +603,47 @@
     if (state.step === 4) loadPreview();
   }
 
+  // Arama: Türkçe harf / büyük-küçük farkı gözetilmez (İ, ı, ş, ç, ğ, ö, ü); birden çok sözcükse hepsi geçmeli
+  const fold = (s) => String(s || "").toLocaleLowerCase("tr").normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/ı/g, "i");
+  const searchWords = () => fold($("f-q").value).split(/\s+/).filter(Boolean);
+  const wordsMatch = (hay, qw) => { const h = fold(hay); return qw.every((w) => h.includes(w)); };
+  const DRAFTS_OPEN_KEY = "kf-drafts-open";
+  const draftsOpen = () => { try { return localStorage.getItem(DRAFTS_OPEN_KEY) !== "0"; } catch { return true; } };
+  const setDraftsOpen = (on) => { try { localStorage.setItem(DRAFTS_OPEN_KEY, on ? "1" : "0"); } catch { /* gizli pencere */ } };
+  let draftsServer = true;
+
   async function renderSavedDrafts() {
     const seq = ++draftsSeq;
     const { list: drafts, server } = await loadSavedDrafts();
     if (seq !== draftsSeq) return;   // daha yeni bir çağrı var
-    shownDrafts = drafts;
+    shownDrafts = drafts; draftsServer = server;
+    drawSavedDrafts();
+  }
+
+  /** Taslak kartını çizer (arama kutusu ve Gizle / Göster burada uygulanır; sunucuya gitmez). */
+  function drawSavedDrafts() {
+    const all = shownDrafts, server = draftsServer, qw = searchWords();
+    const drafts = qw.length
+      ? all.filter((d) => wordsMatch([d.customer && d.customer.name, d.customer && d.customer.code, d.note, d.saved_by,
+        ...(d.lines || []).map((l) => [l.stock && l.stock.name, l.stock && l.stock.code, l.description].join(" "))].join(" "), qw))
+      : all;
     const card = clear($("inv-drafts-card"));
-    card.hidden = !drafts.length;
-    if (!drafts.length) return;
-    const localCount = drafts.filter((d) => d.local).length;
+    card.hidden = !all.length;
+    if (!all.length) return;
+    const open = draftsOpen();
+    const localCount = all.filter((d) => d.local).length;
     card.append(
       el("div", { class: "list-head" },
-        el("div", {}, el("h2", { text: `${drafts.length} taslak fatura` }),
+        el("div", {}, el("h2", { text: `${qw.length ? drafts.length + " / " + all.length : all.length} taslak fatura` }),
           el("span", { class: "muted", text: !server ? "Bu cihazda saklanıyor (sunucuya ulaşılamıyor); düzenleyip faturayı kesebilirsiniz."
-            : localCount ? `${localCount} taslak yalnızca bu cihazda; bağlantı düzelince sunucuya taşınır.` : "Henüz kesilmedi; her cihazdan düzenleyip faturayı kesebilirsiniz." }))
-      ),
+            : localCount ? `${localCount} taslak yalnızca bu cihazda; bağlantı düzelince sunucuya taşınır.` : "Henüz kesilmedi; her cihazdan düzenleyip faturayı kesebilirsiniz." })),
+        el("button", { class: "btn btn-ghost btn-sm", type: "button", "aria-expanded": String(open), text: open ? "Gizle" : "Göster",
+          onclick: () => { setDraftsOpen(!open); drawSavedDrafts(); } })
+      )
+    );
+    if (!open) return;
+    if (!drafts.length) { card.append(el("div", { class: "list-empty", text: "Aramaya uyan taslak yok." })); return; }
+    card.append(
       el("div", { class: "table-wrap" }, el("table", { class: "table inv-table" },
         el("thead", {}, el("tr", {},
           el("th", { text: "Kayıt" }), el("th", { text: "Cari" }), el("th", { text: "Kalem / Not" }),
@@ -1546,7 +1572,7 @@
       try { r = await apiAuto(url); } catch { return false; }
       if (r.error_code || seq !== listSeq || invListBusy()) return false;
     } else {
-      clear(head); clear(warn);
+      clear(head); clear(warn); lastInvoices = null;
       clear(list).append(el("div", { class: "row muted" }, el("span", { class: "spinner" }), "Faturalar yükleniyor…"));
       renderWolvoxToggle();
       listLoading++;
@@ -1563,18 +1589,33 @@
       r.count = r.items.length;
       r.total_tl = r.items.filter((x) => x.in_wolvox !== false && !x.cancelled).reduce((t, x) => t + (x.total || 0), 0);
     }
+    lastInvoices = r;
+    drawInvoices(r);
+    return true;
+  }
+
+  let lastInvoices = null;
+  const invoiceHay = (x) => [x.invoice_no, x.edm_no, x.wolvox_no, x.customer_name, x.customer_code, x.username,
+    x.source === "UZAKTAN_DESTEK" ? "uzaktan destek" : "", x.source === "WOLVOX" || x.source === "WOLVOX_UNSENT" ? "wolvox" : ""].join(" ");
+  /** Fatura listesini çizer; arama kutusu (cari, fatura no, kesen) burada uygulanır, sunucuya gitmez. */
+  function drawInvoices(r) {
+    const list = clear($("inv-list")), head = clear($("inv-summary"));
+    const qw = searchWords();
+    const items = qw.length ? r.items.filter((x) => wordsMatch(invoiceHay(x), qw)) : r.items;
+    const total = qw.length ? items.filter((x) => x.in_wolvox !== false && !x.cancelled).reduce((t, x) => t + (x.total || 0), 0) : (r.total_tl || 0);
     head.append(
-      el("div", {}, el("h2", { text: r.count + " fatura" }),
+      el("div", {}, el("h2", { text: (qw.length ? items.length + " / " + r.count : r.count) + " fatura" }),
         el("span", { class: "muted", text: shortDate(r.from) + " – " + shortDate(r.to) + " · fatura tarihine göre" +
           (onlyUzd ? " · yalnız Uzaktan Destek" : r.include_wolvox ? " · " + (r.wolvox_count || 0) + " tanesi WOLVOX'tan (gönderilen ve gönderilmemiş)" : "") })),
-      el("div", { class: "list-total", title: "KDV dahil, TL (WOLVOX'ta silinenler hariç)", text: TL(r.total_tl || 0) }));
-    if (!r.items.length && onlyUzd) { list.append(el("div", { class: "list-empty", text: "Bu aralıkta Uzaktan Destek faturası yok." })); return true; }
-    if (!r.items.length) { list.append(el("div", { class: "list-empty", text: r.include_wolvox ? "Bu aralıkta kesilen ya da WOLVOX'tan gönderilen fatura yok." : "Bu aralıkta Kolay Fatura'dan kesilen fatura yok." })); return true; }
+      el("div", { class: "list-total", title: "KDV dahil, TL (WOLVOX'ta silinenler hariç)", text: TL(total) }));
+    if (qw.length && !items.length) { list.append(el("div", { class: "list-empty", text: "Aramaya uyan fatura yok." })); return; }
+    if (!r.items.length && onlyUzd) { list.append(el("div", { class: "list-empty", text: "Bu aralıkta Uzaktan Destek faturası yok." })); return; }
+    if (!r.items.length) { list.append(el("div", { class: "list-empty", text: r.include_wolvox ? "Bu aralıkta kesilen ya da WOLVOX'tan gönderilen fatura yok." : "Bu aralıkta Kolay Fatura'dan kesilen fatura yok." })); return; }
     list.append(el("div", { class: "table-wrap" }, el("table", { class: "table inv-table" },
       el("thead", {}, el("tr", {},
         el("th", { text: "Tarih" }), el("th", { text: "Fatura no" }), el("th", { text: "Cari" }),
         el("th", { class: "num", text: "Tutar (KDV dahil)" }), el("th", { text: "Durum" }), el("th"))),
-      el("tbody", {}, r.items.map((x) => {
+      el("tbody", {}, items.map((x) => {
         const [label, cls] = invoiceStatus(x);
         const unsent = x.source === "WOLVOX_UNSENT";
         const fromWolvox = x.source === "WOLVOX" || unsent;
@@ -1592,7 +1633,6 @@
           el("td", { class: "status" }, badge(label, cls)),
           el("td", { class: "actions" }, pdfButton(x), sendDraftButton(x), trashButton(x)));
       })))));
-    return true;
   }
 
   // ---------- Uzaktan Destek (#uzaktan-destek): panelden gelen taslaklar ----------
@@ -7149,6 +7189,11 @@
   window.addEventListener("hashchange", () => { if (state.me) route(); });
   document.addEventListener("visibilitychange", () => { if (document.hidden) clearTimeout(uzLive.timer); else uzPoll(); });
   $("inv-filter").addEventListener("submit", (e) => { e.preventDefault(); markPreset(); loadInvoices(); });
+  let searchTimer = null;
+  $("f-q").addEventListener("input", () => {   // arama: sunucuya gitmez, listelenmiş taslak ve faturaları süzer
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { drawSavedDrafts(); if (lastInvoices && !invListBusy()) drawInvoices(lastInvoices); }, 150);
+  });
   $("f-wolvox").addEventListener("click", toggleWolvox);
   $("f-uzd").addEventListener("click", toggleOnlyUzd);
   $("uz-refresh").addEventListener("click", () => { uz.open = null; $("uz-detail").hidden = true; loadUzd(); });
