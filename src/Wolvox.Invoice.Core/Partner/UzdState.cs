@@ -121,6 +121,11 @@ public sealed record UzdRecord
 
     public string? FirstOfficialNo { get; init; }
     public DateTimeOffset CreatedAt { get; init; }
+
+    /// <summary>Son hesaplanan ödeme durumu (hiç hesaplanmadıysa null).</summary>
+    public UzdPayment? Payment { get; init; }
+    public DateTimeOffset? PaymentCheckedAt { get; init; }
+    public bool PaymentCheckFailed { get; init; }
 }
 
 public sealed record UzdView(

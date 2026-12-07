@@ -465,6 +465,7 @@
       lines: state.lines.map((l) => ({ stock: l.stock, description: l.description, quantity: l.quantity, price: l.price, includesVat: l.includesVat, vatRate: l.vatRate })),
       date: state.date, note: state.note, closed: state.closed, priceCurrency: state.priceCurrency, docCurrency: state.docCurrency,
       rate: state.rate, sendToEdm: state.sendToEdm, recurring: state.recurring, sourceDoc: state.sourceDoc,
+      savedDraftId: state.savedDraftId,   // kayıtlı taslaktan devam ediliyorsa: sayfa yenilense de aynı taslak güncellenir
     };
   }
 
@@ -478,67 +479,144 @@
   function clearDraft() { clearTimeout(draftTimer); try { sessionStorage.removeItem(draftKey()); } catch { /* yoksay */ } }
 
   // ---------- kalıcı fatura taslakları (Fatura ekranından kaydet -> Faturalar ekranından düzenle/kes) ----------
+  // Taslaklar SUNUCUDA (PHP sitesi, şirket başına) saklanır: her cihaz ve tarayıcıdan aynı liste. Sunucu uçu yoksa (.NET arayüzü) ya da
+  // ulaşılamıyorsa taslak bu tarayıcının localStorage'ında kalır ve Faturalar ekranı açılınca sunucuya taşınır.
   const SAVED_DRAFTS_PREFIX = "kf-saved-drafts:";
   const savedDraftsKey = () => SAVED_DRAFTS_PREFIX + (companyCode || "default");
-  function loadSavedDrafts() {
+  const DRAFT_ID_RE = /^[0-9a-f]{32}$/;
+  let shownDrafts = [];   // Faturalar ekranında listelenenler (Düzenle / Kes bunlardan okur)
+  let draftsSeq = 0;
+  function localDrafts() {
     try { const a = JSON.parse(localStorage.getItem(savedDraftsKey()) || "[]"); return Array.isArray(a) ? a : []; }
     catch { return []; }
   }
-  function storeSavedDrafts(list) { try { localStorage.setItem(savedDraftsKey(), JSON.stringify(list)); } catch {} }
-  function deleteSavedDraft(id) { storeSavedDrafts(loadSavedDrafts().filter((d) => d.id !== id)); }
+  /** Bu tarayıcıdaki kopyayı yazar; yazılamadıysa (depolama dolu / gizli pencere) false. */
+  function storeLocalDrafts(list) {
+    try { localStorage.setItem(savedDraftsKey(), JSON.stringify(list)); return true; } catch { return false; }
+  }
 
-  function saveCurrentAsDraft() {
+  async function fetchServerDrafts() {
+    try { const j = await api("/drafts"); return Array.isArray(j.items) ? j.items : null; } catch { return null; }
+  }
+  /** Taslağı sunucuya yazar: "stored" | "stale" (sunucuda silinmiş ya da daha yeni sürüm var) | "failed" (+ message). */
+  async function pushDraft(entry) {
+    if (!DRAFT_ID_RE.test(entry.id || "")) return { state: "failed" };
+    try {
+      const j = await api("/drafts", { method: "POST", body: { draft: entry } });
+      if (j.ok === true) return { state: j.stored ? "stored" : "stale" };
+      return { state: "failed", message: j.error_code === "DRAFT_LIMIT" ? (j.errors || [])[0] : null };
+    } catch { return { state: "failed" }; }
+  }
+
+  /** Taslak listesi: sunucudakiler + (taşınamayan) bu cihazdakiler. Bu cihazdakiler önce sunucuya taşınır. */
+  async function loadSavedDrafts() {
+    const server = await fetchServerDrafts();
+    const local = localDrafts();
+    if (server === null) return { list: local.map((d) => ({ ...d, local: true })), server: false };
+    let left = [];
+    if (local.length) {
+      for (const d of local) { if ((await pushDraft(d)).state === "failed") left.push(d); }
+      storeLocalDrafts(left);   // taşınanlar (ya da sunucuda silinmiş / daha yeni olanlar) cihazdan düşer
+    }
+    const list = (local.length ? await fetchServerDrafts() : server) || server;
+    const ids = new Set(list.map((d) => d.id));
+    return { list: list.concat(left.filter((d) => !ids.has(d.id)).map((d) => ({ ...d, local: true }))), server: true };
+  }
+
+  async function deleteSavedDraft(id) {
+    storeLocalDrafts(localDrafts().filter((d) => d.id !== id));
+    if (DRAFT_ID_RE.test(id || "")) { try { await api("/drafts/" + id + "/delete", { method: "POST", body: {} }); } catch { /* sunucu uçu yok / ulaşılamıyor */ } }
+  }
+
+  async function saveCurrentAsDraft() {
+    const btn = $("save-draft-btn");
     if (!hasDraftContent()) { $("step-error").textContent = "Taslak kaydetmek için önce cari veya ürün ekleyin."; return; }
-    const list = loadSavedDrafts();
+    if (btn.disabled) return;
+    btn.disabled = true;
     const id = state.savedDraftId || newClientId();
     const estTotal = state.preview && !state.preview.error_code && state.preview.grand_total !== undefined
       ? state.preview.grand_total
       : round(state.lines.reduce((a, l) => a + (lineTotal(l) || 0), 0), 2);
     const entry = { ...draftSnapshot(), id, savedAt: Date.now(), estTotal };
-    const idx = list.findIndex((x) => x.id === id);
-    if (idx >= 0) list[idx] = entry; else list.unshift(entry);
-    storeSavedDrafts(list.slice(0, 50));
-    state.savedDraftId = id;
+    const r = await pushDraft(entry);
+    btn.disabled = false;
     const box = clear($("result"));
-    box.append(el("div", { class: "alert alert-ok" },
-      el("div", {}, el("strong", { text: "Fatura taslak olarak kaydedildi." }), " Faturalar ekranından düzenleyip kesebilirsiniz."),
-      el("a", { class: "btn btn-soft btn-sm", href: "#faturalar", text: "Faturalara git" })
-    ));
+    const toList = el("a", { class: "btn btn-soft btn-sm", href: "#faturalar", text: "Faturalara git" });
+    if (r.state === "stored") {
+      state.savedDraftId = id;
+      storeLocalDrafts(localDrafts().filter((d) => d.id !== id));
+      saveDraft();
+      box.append(el("div", { class: "alert alert-ok" },
+        el("div", {}, el("strong", { text: "Fatura taslak olarak kaydedildi." }), " Faturalar ekranından, her cihazdan düzenleyip kesebilirsiniz."), toList));
+    } else if (r.state === "stale") {
+      state.savedDraftId = null;
+      saveDraft();
+      alerts(box, ["Bu taslak başka bir cihazda silinmiş, kesilmiş ya da daha yeni kaydedilmiş; üzerine yazılmadı. Yeni taslak olarak saklamak için tekrar \"Taslak olarak kaydet\"e basın ya da Faturalar ekranından güncel halini açın."], "alert-warn");
+    } else if (r.message) {
+      alerts(box, [r.message], "alert-error");
+    } else {
+      const list = localDrafts(), idx = list.findIndex((x) => x.id === id);
+      if (idx >= 0) list[idx] = entry; else list.unshift(entry);
+      if (storeLocalDrafts(list.slice(0, 50))) {
+        state.savedDraftId = id;
+        saveDraft();
+        box.append(el("div", { class: "alert alert-warn" },
+          el("div", {}, el("strong", { text: "Sunucuya ulaşılamadı: taslak yalnızca bu cihazda saklandı." }),
+            " Faturalar ekranı bağlantı varken açılınca sunucuya taşınır; o zamana kadar başka cihazdan görünmez."), toList));
+      } else {
+        alerts(box, ["Taslak kaydedilemedi (sunucuya ulaşılamadı, tarayıcı depolaması da kullanılamıyor). Sayfayı kapatmayın, bağlantıyı kontrol edip tekrar deneyin."], "alert-error");
+      }
+    }
   }
 
   function openSavedDraft(id) {
-    const d = loadSavedDrafts().find((x) => x.id === id);
+    const d = shownDrafts.find((x) => x.id === id);
     if (!d) return;
     reset();
     state.savedDraftId = d.id;
-    state.clientId = newClientId();
+    // Taslağın kendi istemci kimliği: aynı taslak iki cihazdan kesilmeye kalkılsa ikinci kesim "zaten kesildi" döner, ikinci fatura oluşmaz
+    state.clientId = DRAFT_ID_RE.test(d.clientId || "") ? d.clientId : newClientId();
     state.customer = d.customer || null;
     state.lines = (d.lines || []).map((l) => newLine(l.stock || null, {
       quantity: l.quantity, price: l.price, includesVat: !!l.includesVat, vatRate: Number(l.vatRate), description: l.description || null,
     }));
     const today = state.me?.today, minDate = $("inv-date").min;
-    state.date = d.date && (!minDate || d.date >= minDate) && (!today || d.date <= today) ? d.date : (today || state.date);
+    const dateOk = d.date && (!minDate || d.date >= minDate) && (!today || d.date <= today);
+    state.date = dateOk ? d.date : (today || state.date);
+    $("inv-date").value = state.date;
     state.note = d.note || ""; $("inv-note").value = state.note;
-    state.closed = !!d.closed;
+    state.closed = !!d.closed; $("inv-closed").checked = state.closed;
     state.priceCurrency = d.priceCurrency === "USD" ? "USD" : "TRY";
     state.docCurrency = d.docCurrency === "USD" || d.docCurrency === "TRY" ? d.docCurrency : null;
     state.rate = typeof d.rate === "number" && d.rate > 0 ? d.rate : null;
     state.sendToEdm = d.sendToEdm !== false;
+    state.recurring = d.recurring && d.recurring.id ? d.recurring : null;
+    state.sourceDoc = d.sourceDoc && d.sourceDoc.id ? d.sourceDoc : null;
     state.preview = null;
     state.step = !state.customer ? 1 : (!state.lines.length || stepError(2) ? 2 : 4);
     renderAll();
+    if (d.date && !dateOk) {
+      $("draft-restored").hidden = false;
+      $("draft-restored-text").textContent = "Taslaktaki fatura tarihi (" + d.date + ") artık kullanılamıyor; " + state.date + " seçildi. Kesmeden önce tarihi kontrol edin.";
+    }
     location.hash = "";
     if (state.step === 4) loadPreview();
   }
 
-  function renderSavedDrafts() {
+  async function renderSavedDrafts() {
+    const seq = ++draftsSeq;
+    const { list: drafts, server } = await loadSavedDrafts();
+    if (seq !== draftsSeq) return;   // daha yeni bir çağrı var
+    shownDrafts = drafts;
     const card = clear($("inv-drafts-card"));
-    const drafts = loadSavedDrafts();
     card.hidden = !drafts.length;
     if (!drafts.length) return;
+    const localCount = drafts.filter((d) => d.local).length;
     card.append(
       el("div", { class: "list-head" },
-        el("div", {}, el("h2", { text: `${drafts.length} taslak fatura` }), el("span", { class: "muted", text: "Henüz kesilmedi; düzenleyip faturayı kesebilirsiniz." }))
+        el("div", {}, el("h2", { text: `${drafts.length} taslak fatura` }),
+          el("span", { class: "muted", text: !server ? "Bu cihazda saklanıyor (sunucuya ulaşılamıyor); düzenleyip faturayı kesebilirsiniz."
+            : localCount ? `${localCount} taslak yalnızca bu cihazda; bağlantı düzelince sunucuya taşınır.` : "Henüz kesilmedi; her cihazdan düzenleyip faturayı kesebilirsiniz." }))
       ),
       el("div", { class: "table-wrap" }, el("table", { class: "table inv-table" },
         el("thead", {}, el("tr", {},
@@ -546,14 +624,15 @@
           el("th", { class: "num", text: "Tahmini Tutar" }), el("th", { text: "Durum" }), el("th")
         )),
         el("tbody", {}, drafts.map((d) => el("tr", {},
-          el("td", { class: "date" }, el("strong", { text: new Date(d.savedAt).toLocaleDateString("tr-TR") }), el("small", { text: new Date(d.savedAt).toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" }) })),
+          el("td", { class: "date" }, el("strong", { text: new Date(d.savedAt).toLocaleDateString("tr-TR") }), el("small", { text: new Date(d.savedAt).toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" }) + (d.saved_by ? " · " + d.saved_by : "") })),
           el("td", { class: "cust" }, el("strong", { text: d.customer ? d.customer.name : "Cari seçilmedi" }), d.customer?.code ? el("small", { text: d.customer.code }) : null),
           el("td", {}, el("strong", { text: `${(d.lines || []).length} kalem` }), d.note ? el("small", { text: d.note }) : null),
           el("td", { class: "num amount" }, el("strong", { text: TL(d.estTotal || 0) })),
-          el("td", { class: "status" }, badge("Taslak", "badge-warn")),
+          el("td", { class: "status" }, badge("Taslak", "badge-warn"), d.local && server ? el("small", { text: "yalnız bu cihazda" }) : null),
           el("td", { class: "actions" },
             el("button", { class: "btn btn-primary btn-sm", type: "button", text: "Düzenle / Kes", onclick: () => openSavedDraft(d.id) }),
-            el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Sil", onclick: () => { deleteSavedDraft(d.id); renderSavedDrafts(); } })
+            el("button", { class: "btn btn-ghost btn-sm", type: "button", text: "Sil", onclick: async (ev) => {
+              ev.currentTarget.disabled = true; await deleteSavedDraft(d.id); renderSavedDrafts().catch(() => {}); } })
           )
         )))
       ))
@@ -580,6 +659,7 @@
     state.sendToEdm = d.sendToEdm !== false;
     state.recurring = d.recurring && d.recurring.id ? d.recurring : null;
     state.sourceDoc = d.sourceDoc && d.sourceDoc.id ? d.sourceDoc : null;
+    state.savedDraftId = DRAFT_ID_RE.test(d.savedDraftId || "") ? d.savedDraftId : null;
     state.preview = null; state.submitted = false;
     state.step = d.step >= 1 && d.step <= 4 ? d.step : 1;
     if (!state.customer) state.step = 1;
@@ -1032,7 +1112,8 @@
     stopDictation();
     Object.assign(state, { step: 1, clientId: newClientId(), customer: null, customerCandidates: [], lines: [], note: "", closed: false, preview: null, submitted: false, date: state.me.today,
       priceCurrency: "TRY", docCurrency: null, rate: null, rateInfo: null,   // yeni faturada TCMB kuru yeniden okunur
-      sendToEdm: true, lastInvoice: null, recurring: null, sourceDoc: null });
+      sendToEdm: true, lastInvoice: null, recurring: null, sourceDoc: null,
+      savedDraftId: null });   // yeni fatura önceki taslağın üstüne yazmasın (sonraki "taslak kaydet" yeni taslak olur)
     $("inv-date").value = state.date; $("inv-note").value = ""; $("inv-closed").checked = false; $("ai-message").value = "";
     $("customer-q").value = ""; $("stock-q").value = "";
     clear($("preview")); clear($("result")); clear($("ai-warnings")); clear($("stock-results")); $("ai-status").textContent = ""; $("step-error").textContent = "";
@@ -1453,7 +1534,7 @@
   async function loadInvoices(opts) {
     const silent = !!(opts && opts.silent === true);
     if (silent && (listLoading || invListBusy())) return false;
-    if (!silent) { renderSavedDrafts(); $("f-error").textContent = ""; }
+    if (!silent) { renderSavedDrafts().catch(() => {}); $("f-error").textContent = ""; }
     const from = $("f-from").value, to = $("f-to").value;
     if (!from || !to) { if (!silent) $("f-error").textContent = "Başlangıç ve bitiş tarihini seçin."; return true; }
     if (from > to) { if (!silent) $("f-error").textContent = "Başlangıç tarihi bitiş tarihinden sonra olamaz."; return true; }
@@ -6495,14 +6576,16 @@
   // aynı kimlikle ikinci yazım yapılmaz (çift tık / yeniden deneme). Onay sayfa içinde (gömülü tarayıcıda confirm() görünmez).
   const co = { customer: null, info: null, items: [], confirmDel: null, preview: null, clientId: newClientId(), rate: null, busy: false, seq: 0 };
   const coKind = () => segValue("co-kind") || "collection";
+  const coTracked = () => !!(co.customer && co.customer.currency);   // döviz takipli cari: para, hesap ve kur sorulur
   const coFx = () => segValue("co-cur") === "FX" && !$("co-cur-wrap").hidden;
   const coMsg = (list, cls) => alerts(clear($("co-warnings")), list, cls);
 
   function coBody() {
-    const fx = coFx();
+    const tracked = coTracked();
     return {
       client_id: co.clientId, kind: coKind(), customer_code: co.customer && co.customer.code, amount: parseTr($("co-amount").value),
-      currency: fx ? "FX" : "TRY", rate: fx ? parseTr($("co-rate").value) : null, date: $("co-date").value || null, description: $("co-desc").value.trim() || null,
+      currency: coFx() ? "FX" : "TRY", account: tracked ? segValue("co-acc") : null, rate: tracked ? parseTr($("co-rate").value) : null,
+      date: $("co-date").value || null, description: $("co-desc").value.trim() || null,
     };
   }
 
@@ -6517,10 +6600,12 @@
     const box = clear($("co-customer"));
     $("co-customer-q").hidden = !!co.customer;
     clear($("co-customer-results"));
-    const fxOk = !!(co.customer && co.customer.currency);
+    const fxOk = coTracked();
     $("co-cur-wrap").hidden = !fxOk;
+    $("co-acc-wrap").hidden = !fxOk;
     if (!fxOk) segSet("co-cur", "TRY");
     $("co-fx-btn").textContent = fxOk ? co.customer.currency + " Döviz" : "$ Döviz";
+    $("co-acc-fx-btn").textContent = (fxOk ? co.customer.currency : "$") + " hesabı";
     coRenderCurrency();
     if (!co.customer) return;
     box.append(badge(co.customer.name + " · " + co.customer.code, "badge-info", "user"),
@@ -6535,10 +6620,11 @@
   }
 
   function coRenderCurrency() {
-    const fx = coFx();
-    $("co-rate-wrap").hidden = !fx;
-    $("co-amount-unit").textContent = fx ? "(" + ((co.customer && co.customer.currency) || "$") + ")" : "(₺)";
-    if (!fx) return;
+    const tracked = coTracked();
+    $("co-rate-wrap").hidden = !tracked;
+    $("co-cur-label").textContent = coKind() === "payment" ? "Verilen para" : "Alınan para";
+    $("co-amount-unit").textContent = coFx() ? "(" + ((co.customer && co.customer.currency) || "$") + ")" : "(₺)";
+    if (!tracked) return;
     if (!co.rate && !$("co-rate").value) { coLoadRate(); }
     const tc = co.rate && co.rate.sell > 0 ? co.rate : null;
     if (tc && !$("co-rate").value) $("co-rate").value = rate4.format(tc.sell);
@@ -6552,7 +6638,8 @@
     try { list = await api("/customers?q=" + encodeURIComponent(q)); } catch (e) { box.append(empty(e.message)); return; }
     if (!Array.isArray(list) || !list.length) { box.append(empty("Eşleşen cari bulunamadı.")); return; }
     box.append(...[suggestHint(list), ...list.map((c) => el("button", { class: "result", type: "button",
-      onclick: () => { co.customer = { code: c.code, name: c.name, currency: c.currency || null }; $("co-customer-q").value = ""; coInvalidate(); coRenderCustomer(); $("co-amount").focus(); } },
+      // Yeni cari: para ve hesap seçimi önceki cariden kalmasın
+      onclick: () => { co.customer = { code: c.code, name: c.name, currency: c.currency || null }; $("co-customer-q").value = ""; $("co-rate").value = ""; segSet("co-cur", "TRY"); segSet("co-acc", null); coInvalidate(); coRenderCustomer(); $("co-amount").focus(); } },
       el("div", { class: "result-main" }, el("strong", { text: c.name }),
         el("small", { text: [c.code, c.tax_number || c.tc_number, c.city, c.currency ? "döviz takipli (" + c.currency + ")" : null].filter(Boolean).join(" · ") }))))].filter(Boolean));
   }, 250);
@@ -6601,6 +6688,8 @@
             : posted ? badge(pay ? "Tediye" : "Tahsilat", pay ? "badge-warn" : "badge-ok") : badge("Yazım yarıda — kontrol edin", "badge-warn"),
           el("strong", { class: "num", text: money.format(e.amount_tl) + " ₺" }),
           e.amount_fx ? el("small", { class: "muted", text: num.format(e.amount_fx) + " " + (e.symbol || "") }) : null,
+          e.account_foreign !== null && e.account_foreign !== undefined && e.symbol
+            ? el("small", { class: "muted", text: (e.money_foreign ? e.symbol : "TL") + (pay ? " verildi" : " alındı") + " · " + (e.account_foreign ? e.symbol : "TL") + " hesabı" }) : null,
           ...actions));
     })));
   }
@@ -6618,13 +6707,22 @@
       : "Hareket WOLVOX'tan silindi: " + r.evrak_no + "."], "alert-ok");
     loadCollection();
   }
+  // "Kasaya 100 $ girer · carinin TL hesabından 4.500 ₺ düşer": para birimi ile cari hesabı ayrı ayrı yazılır
+  function coEffect(s) {
+    const pay = s.kind === "payment";
+    const fxText = () => num.format(s.amount_fx) + " " + s.customer.currency;
+    const cash = s.money_foreign ? fxText() : money.format(s.amount_tl) + " ₺";
+    const account = s.account_foreign ? s.customer.currency + " hesabı: " + fxText() : "TL hesabı: " + money.format(s.amount_tl) + " ₺";
+    return "Kasa " + s.kasa + (pay ? " çıkışı: " : " girişi: ") + cash + " · carinin " + account + (pay ? " borç yazılır" : " alacak yazılır");
+  }
+
   function coRenderPreview(r) {
     const box = clear($("co-preview"));
     const s = r.summary, pay = s.kind === "payment";
     box.append(el("div", { class: "alert alert-ok" }, el("div", {},
       el("strong", { text: (pay ? "Tediye: " : "Tahsilat: ") + s.customer.name + " (" + s.customer.code + ")" }),
-      el("div", { text: money.format(s.amount_tl) + " ₺" + (s.amount_fx ? " = " + num.format(s.amount_fx) + " " + s.customer.currency + " × " + rate4.format(s.rate) : "") }),
-      el("div", { class: "muted", text: "Kasa: " + s.kasa + " · " + (pay ? "kasadan çıkış, cari borçlanır" : "kasaya giriş, cari alacaklanır") + " · " + trDate(s.date) }))));
+      el("div", { text: coEffect(s) }),
+      el("div", { class: "muted", text: [s.amount_fx ? money.format(s.amount_tl) + " ₺ = " + num.format(s.amount_fx) + " " + s.customer.currency + " × " + rate4.format(s.rate) : null, trDate(s.date)].filter(Boolean).join(" · ") }))));
     if (r.warnings && r.warnings.length) alerts(box, r.warnings, "alert-warn");
   }
 
@@ -6636,7 +6734,8 @@
     const body = coBody();
     if (!co.customer) { coMsg(["Önce cari seçin."], "alert-error"); return; }
     if (body.amount === null || !(body.amount > 0)) { coMsg(["Geçerli bir tutar girin."], "alert-error"); return; }
-    if (body.currency === "FX" && !(body.rate > 0)) { coMsg(["Döviz hareketi için kur girin."], "alert-error"); return; }
+    if (coTracked() && !body.account) { coMsg(["Carinin hangi hesabına işleneceğini seçin."], "alert-error"); return; }
+    if (coTracked() && !(body.rate > 0)) { coMsg(["Kur girin."], "alert-error"); return; }
     btn.disabled = true;
     let r;
     try { r = await api("/collections/preview", { method: "POST", body }); } catch (err) { btn.disabled = false; coMsg([err.message], "alert-error"); return; }
@@ -6671,6 +6770,7 @@
     if (r.verification && !r.verification.clean) alerts(box, ["Geri okuma kontrolünde fark var; WOLVOX'ta cari hareketi kontrol edin."].concat(r.verification.issues || []), "alert-warn");
     for (const id of ["co-amount", "co-desc"]) $(id).value = "";
     $("co-rate").value = "";
+    segSet("co-cur", "TRY"); segSet("co-acc", null);
     co.customer = null; co.clientId = newClientId();
     coInvalidate(); coRenderCustomer();
     loadCollection();
@@ -6681,17 +6781,16 @@
     $("co-form").addEventListener("submit", coPreview);
     $("co-form").addEventListener("input", coInvalidate);
     $("co-form").addEventListener("change", coInvalidate);
-    for (const b of document.querySelectorAll("#co-kind button, #co-cur button")) b.addEventListener("click", () => {
+    for (const b of document.querySelectorAll("#co-kind button, #co-cur button, #co-acc button")) b.addEventListener("click", () => {
       segSet(b.parentElement.id, b.dataset.v);
-      if (b.parentElement.id === "co-cur") $("co-rate").value = "";
       coInvalidate();
       coRenderCurrency();
     });
     $("co-save").addEventListener("click", () => {
       const s = co.preview && co.preview.summary;
       if (!s) return;
-      $("co-confirm-text").textContent = (s.kind === "payment" ? "Tediye" : "Tahsilat") + " işlensin mi? " + s.customer.name + " · " + money.format(s.amount_tl) + " ₺"
-        + (s.amount_fx ? " (" + num.format(s.amount_fx) + " " + s.customer.currency + ")" : "") + " · kasa " + s.kasa + ". İşlendikten sonra WOLVOX'tan düzeltilir/silinir; buradan geri alınamaz.";
+      $("co-confirm-text").textContent = (s.kind === "payment" ? "Tediye" : "Tahsilat") + " işlensin mi? " + s.customer.name + " · " + coEffect(s)
+        + ". Yanlışsa “Son hareketler”den Sil ile silinir.";
       $("co-confirm").hidden = false;
     });
     $("co-confirm-yes").addEventListener("click", coCommit);

@@ -110,6 +110,17 @@ public class UzdTests
                 Invoices.Where(i => ids.Contains(i.Key)).ToDictionary(i => i.Key, i => i.Value));
         }
 
+        public Dictionary<long, IReadOnlyList<CariMovement>> Ledgers = new();
+        public bool LedgerDown;
+
+        public Task<IReadOnlyDictionary<long, IReadOnlyList<CariMovement>>> ReadLedgersAsync(IReadOnlyCollection<long> invoiceIds,
+            CancellationToken ct)
+        {
+            if (WolvoxDown || LedgerDown) throw new InvalidOperationException("cari okunamadı");
+            return Task.FromResult<IReadOnlyDictionary<long, IReadOnlyList<CariMovement>>>(
+                Ledgers.Where(l => invoiceIds.Contains(l.Key)).ToDictionary(l => l.Key, l => l.Value));
+        }
+
         public Task<IReadOnlyDictionary<string, IReadOnlyList<string?>>> EdmStatusesAsync(IReadOnlyCollection<string> uuids, CancellationToken ct)
         {
             EdmQueries++;
@@ -595,6 +606,41 @@ public class UzdTests
         Assert.NotEqual(UzdStates.Voided, rig.View(id).State);
         Assert.True(rig.Store.UzdGet(id)!.WolvoxCheckFailed);
         Assert.Equal(503, (await rig.Service.SubmitAsync(Body(2), default)).Status);
+    }
+
+    [Fact]
+    public async Task Durum_OdemeBilgisi_Doner_OkunamazsaKorunur_SilinmisteUygulanmaz()
+    {
+        var (rig, id) = await Approved();
+        using var _ = rig;
+        async Task<System.Text.Json.JsonElement> Payment()
+        {
+            var json = InvoiceJson.Serialize((await rig.Service.StatusAsync(new[] { id }, false, default)).Body);
+            rig.Clock.Now = rig.Clock.Now.AddMinutes(1);
+            return System.Text.Json.JsonDocument.Parse(json).RootElement.GetProperty("items")[0].GetProperty("payment").Clone();
+        }
+
+        rig.Backend.Ledgers[9001] = new[]
+        {
+            new CariMovement(1, new DateTime(2026, 12, 2), "FTO_9001", 3000m, 0),
+            new CariMovement(2, new DateTime(2026, 12, 3), null, 0, 1000m),
+        };
+        var first = await Payment();
+        Assert.Equal("partial", first.GetProperty("state").GetString());
+        Assert.Equal("account_balance", first.GetProperty("basis").GetString());
+        Assert.Equal(100_000, first.GetProperty("paid_kurus").GetInt64());
+        Assert.Equal(200_000, first.GetProperty("remaining_kurus").GetInt64());
+
+        // Cari okunamazsa son bilinen değer korunur; fatura durumu etkilenmez
+        rig.Backend.LedgerDown = true;
+        var kept = await Payment();
+        Assert.Equal("partial", kept.GetProperty("state").GetString());
+        Assert.True(kept.GetProperty("check_failed").GetBoolean());
+        Assert.False(rig.Store.UzdGet(id)!.WolvoxCheckFailed);
+
+        rig.Backend.LedgerDown = false;
+        rig.Backend.Invoices[9001] = FakeBackend.Detail("A000001", null, null, deleted: true);
+        Assert.Equal("not_applicable", (await Payment()).GetProperty("state").GetString());
     }
 
     [Fact]

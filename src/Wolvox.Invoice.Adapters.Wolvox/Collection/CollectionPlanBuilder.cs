@@ -13,12 +13,15 @@ public enum CollectionKind
 
 /// <summary>
 /// <see cref="At"/> = cari hareket zamanı (milisaniyeli, WOLVOX CARIHR.TARIHI), <see cref="RecordedAt"/> = kayıt anı.
-/// <see cref="Rate"/> doluysa döviz hareketidir: <see cref="AmountFx"/> döviz tutarı, <see cref="AmountTl"/> TL karşılığı.
+/// <see cref="Rate"/> doluysa "Döviz İşlemi"dir: <see cref="AmountFx"/> döviz tutarı, <see cref="AmountTl"/> TL karşılığı.
+/// <see cref="MoneyForeign"/> = alınan / verilen para döviz (WOLVOX ekranındaki döviz tutarı seçeneği; KPBDVZ 0, TL ise 1).
+/// <see cref="AccountForeign"/> = "Döviz Hesabına İşle" (CARIHR.DOVIZ_HES_ISLE 1). İkisi birbirinden bağımsızdır.
 /// </summary>
 public sealed record CollectionInput(
     CollectionKind Kind, long CustomerId, string Kasa, DateTime At, DateTime RecordedAt, string User, string? Description,
     decimal AmountTl, ExchangeRate? Rate, decimal? AmountFx, InvoiceCounter Counter,
-    string? TlSymbol = null);   // dövizli takipli cariye TL hareket: yalnızca DOVIZ_BIRIMI yazılır (DOVIZ_KULLAN 0, döviz tutarı/kur yok; 007'de 106 kayıt)
+    string? TlSymbol = null,   // dövizli takipli cariye "Döviz İşlemi" işaretsiz TL hareket: yalnızca DOVIZ_BIRIMI (007'de 106 kayıt); yalnız karşılaştırmada
+    bool MoneyForeign = false, bool AccountForeign = false);
 
 /// <summary>
 /// Bağımsız cari tahsilat / tediye (kasa) için WOLVOX kayıt planı (saf fonksiyon, DB'ye erişmez).
@@ -35,7 +38,10 @@ public static class CollectionPlanBuilder
     {
         if (input.AmountTl <= 0) throw new InvalidOperationException("Tutar sıfırdan büyük olmalı.");
         if ((input.Rate is null) != (input.AmountFx is null)) throw new InvalidOperationException("Döviz tutarı ile kur birlikte verilmeli.");
+        if ((input.MoneyForeign || input.AccountForeign) && input.Rate is null)
+            throw new InvalidOperationException("Döviz parası ya da döviz hesabı için kur gerekli.");
         var isCollection = input.Kind == CollectionKind.Collection;
+        var kpbdvz = input.MoneyForeign ? 0 : 1;
         var atMs = input.At;
         var atSec = new DateTime(atMs.Year, atMs.Month, atMs.Day, atMs.Hour, atMs.Minute, atMs.Second);
         var recMs = input.RecordedAt;
@@ -54,7 +60,7 @@ public static class CollectionPlanBuilder
             .Set("EVRAK_NO", evrak)
             .Set("TARIHI", atMs)
             .Set("VADESI", atMs.Date)
-            .Set("KPBDVZ", 1)
+            .Set("KPBDVZ", kpbdvz)
             .Set("ACIKLAMA", description)
             .Set("KASA_ADI", input.Kasa)
             .Set("KAYDEDEN", input.User)
@@ -69,7 +75,7 @@ public static class CollectionPlanBuilder
             .Set("KASA_ADI", input.Kasa)
             .Set("EVRAK_NO", evrak)
             .Set("TARIHI", atSec)
-            .Set("KPBDVZ", 1)
+            .Set("KPBDVZ", kpbdvz)
             .Set("ACIKLAMA", description)
             .Set("KAYDEDEN", input.User)
             .Set("KAYIT_TARIHI", recSec)
@@ -81,6 +87,7 @@ public static class CollectionPlanBuilder
               .Set(isCollection ? "DVZ_ATUT" : "DVZ_BTUT", input.AmountFx);
             kh.Set("DOVIZ_KULLAN", 1).Set("DOVIZ_BIRIMI", rate.Symbol).Set("DOVIZ_ALIS", rate.Buy).Set("DOVIZ_SATIS", rate.Sell)
               .Set(isCollection ? "DVZ_GLTUT" : "DVZ_GDTUT", input.AmountFx);
+            if (input.AccountForeign) ch.Set("DOVIZ_HES_ISLE", 1);   // işaretsizse profil 0 yazar
         }
         else if (!string.IsNullOrWhiteSpace(input.TlSymbol))
         {

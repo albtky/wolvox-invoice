@@ -20,9 +20,13 @@ public sealed class CollectionInputDto
     public string? CustomerCode { get; set; }
     public decimal? Amount { get; set; }
 
-    /// <summary>"TRY" (tutar TL) ya da "FX" (tutar carinin döviz birimi, kur gerekli).</summary>
+    /// <summary>Alınan / verilen para: "TRY" (tutar TL) ya da "FX" (tutar carinin döviz birimi).</summary>
     public string? Currency { get; set; }
 
+    /// <summary>Carinin hangi hesabına işlenecek: "TRY" ya da "FX". Döviz takipli caride zorunlu.</summary>
+    public string? Account { get; set; }
+
+    /// <summary>Döviz takipli caride her durumda gerekli.</summary>
     public decimal? Rate { get; set; }
     public string? Date { get; set; }
     public string? Description { get; set; }
@@ -85,6 +89,8 @@ public sealed partial class CollectionService(SubmissionStore store, WolvoxReadO
         if (i.Amount is not { } amount) return (null, Fail("VALIDATION_ERROR", "Tutar gerekli."));
         var cur = i.Currency?.Trim().ToUpperInvariant() ?? "TRY";
         if (cur is not ("TRY" or "FX")) return (null, Fail("VALIDATION_ERROR", "Para birimi 'TRY' ya da 'FX' olmalı."));
+        var account = string.IsNullOrWhiteSpace(i.Account) ? null : i.Account.Trim().ToUpperInvariant();
+        if (account is not (null or "TRY" or "FX")) return (null, Fail("VALIDATION_ERROR", "Hesap 'TRY' ya da 'FX' olmalı."));
         DateOnly? date = null;
         if (!string.IsNullOrWhiteSpace(i.Date))
         {
@@ -94,7 +100,8 @@ public sealed partial class CollectionService(SubmissionStore store, WolvoxReadO
         }
         var customerId = await _writer.FindCustomerIdAsync(i.CustomerCode, ct);
         if (customerId is null) return (null, Fail("CUSTOMER_NOT_FOUND", $"Cari bulunamadı: {i.CustomerCode.Trim()}"));
-        var req = new CollectionRequest(kind.Value, customerId.Value, amount, cur == "FX", i.Rate, date, i.Description, null);
+        var req = new CollectionRequest(kind.Value, customerId.Value, amount, cur == "FX", i.Rate, date, i.Description, null,
+            account is null ? null : account == "FX");
         return (await _writer.PlanAsync(req, DefaultKasa, user, DateTime.Now, ct), null);
     }
 
@@ -103,6 +110,7 @@ public sealed partial class CollectionService(SubmissionStore store, WolvoxReadO
         Kind = p.Request.Kind == CollectionKind.Collection ? "collection" : "payment",
         Customer = p.Customer is null ? null : new { p.Customer.Code, Name = p.Customer.TradeName ?? $"{p.Customer.FirstName} {p.Customer.LastName}".Trim(), Currency = p.Customer.CurrencySymbol, p.Customer.CurrencyTracking },
         p.Kasa, p.AmountTl, p.AmountFx, Rate = p.Input?.Rate?.Sell, Date = p.Input?.At.ToString("yyyy-MM-dd"), p.Input?.Description,
+        MoneyForeign = p.Input?.MoneyForeign ?? false, AccountForeign = p.Input?.AccountForeign ?? false,
         EvrakNoPreview = (string?)null,
     };
 
@@ -159,14 +167,14 @@ public sealed partial class CollectionService(SubmissionStore store, WolvoxReadO
             var entry = new CollectionEntry(clientId, i.Kind!.Trim().ToLowerInvariant(), input.CustomerId, plan.Customer!.Code,
                 plan.Customer.TradeName ?? $"{plan.Customer.FirstName} {plan.Customer.LastName}".Trim(), input.AmountTl, input.AmountFx,
                 input.Rate?.Symbol, input.Rate?.Sell, input.Kasa, input.Description, new DateTimeOffset(input.At), CollectionStatus.Posting, null, null,
-                user, DateTimeOffset.Now, null);
+                user, DateTimeOffset.Now, null, MoneyForeign: input.MoneyForeign, AccountForeign: input.AccountForeign);
             if (!store.TryBeginCollection(entry)) return Fail("ALREADY_POSTED", "Bu hareket zaten işleniyor ya da işlendi.");
             CollectionWriteOutcome outcome;
             try
             {
                 // Yazımdan hemen önce yeniden planla (kasa/sayaç/cari anlık doğrulansın); sayaç değeri yazım anında generator'dan alınır
                 var fresh = await _writer.PlanAsync(new CollectionRequest(plan.Request.Kind, plan.Request.CustomerId, plan.Request.Amount, plan.Request.InForeign,
-                    plan.Request.Rate, plan.Request.Date, plan.Request.Description, null), DefaultKasa, user, DateTime.Now, ct);
+                    plan.Request.Rate, plan.Request.Date, plan.Request.Description, null, plan.Request.ForeignAccount), DefaultKasa, user, DateTime.Now, ct);
                 outcome = await _writer.WriteAsync(fresh, DefaultValueProfile.Load(profilePath), ct);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)

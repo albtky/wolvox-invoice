@@ -39,6 +39,9 @@ public interface IUzdBackend
 
     Task<IReadOnlyDictionary<long, WolvoxWriteContextReader.InvoiceDetail>> ReadInvoicesAsync(IReadOnlyCollection<long> ids, CancellationToken ct);
 
+    /// <summary>Fatura BLKODU başına carisinin hareketleri (ödeme durumu); cari hareketi olmayan fatura sonuçta yer almaz.</summary>
+    Task<IReadOnlyDictionary<long, IReadOnlyList<CariMovement>>> ReadLedgersAsync(IReadOnlyCollection<long> invoiceIds, CancellationToken ct);
+
     /// <summary>ETTN başına EDM başlık durumları (boş liste = EDM'de kayıt yok). Sorulamayan ETTN sonuçta yer almaz.</summary>
     Task<IReadOnlyDictionary<string, IReadOnlyList<string?>>> EdmStatusesAsync(IReadOnlyCollection<string> uuids, CancellationToken ct);
 }
@@ -98,6 +101,9 @@ public sealed class UzdBackend(InvoiceApiService api, WolvoxReadOnlyDb db, IRead
 
     public async Task<IReadOnlyDictionary<long, WolvoxWriteContextReader.InvoiceDetail>> ReadInvoicesAsync(IReadOnlyCollection<long> ids,
         CancellationToken ct) => await new WolvoxWriteContextReader(db).ReadInvoiceDetailsAsync(ids, ct);
+
+    public async Task<IReadOnlyDictionary<long, IReadOnlyList<CariMovement>>> ReadLedgersAsync(IReadOnlyCollection<long> invoiceIds,
+        CancellationToken ct) => await new WolvoxWriteContextReader(db).ReadInvoiceLedgersAsync(invoiceIds, ct);
 
     public async Task<IReadOnlyDictionary<string, IReadOnlyList<string?>>> EdmStatusesAsync(IReadOnlyCollection<string> uuids, CancellationToken ct)
     {

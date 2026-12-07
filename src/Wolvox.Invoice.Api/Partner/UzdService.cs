@@ -396,6 +396,7 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
                     failed.Add(p.ExternalId);
                 }
             }
+            await RefreshPaymentsAsync(read, ct);
         }
 
         var due = new List<(string ExternalId, string Uuid, DateTimeOffset? Checked)>();
@@ -438,6 +439,42 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
         return failed;
     }
 
+    /// <summary>
+    /// Ödeme durumu (salt okunur). Okunamazsa son bilinen değer korunur ve "check_failed" işaretlenir; durum sorgusu bundan etkilenmez
+    /// (dönem koruması ödemeye bakmaz).
+    /// </summary>
+    private async Task RefreshPaymentsAsync(IReadOnlyList<(UzdRecord Record, SubmissionRecord? Submission)> read, CancellationToken ct)
+    {
+        try
+        {
+            var ledgers = await backend.ReadLedgersAsync(read.Select(x => x.Submission!.WolvoxInvoiceId!.Value).ToList(), ct);
+            foreach (var (p, s) in read)
+            {
+                var id = s!.WolvoxInvoiceId!.Value;
+                store.UzdSetPayment(p.ExternalId,
+                    ledgers.TryGetValue(id, out var ledger) ? UzdPaymentCalculator.Calculate(id, ledger) : UzdPayment.Unknown, Now);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log.LogWarning("Panel durum sorgusu: ödeme durumu okunamadı ({Error})", ex.GetType().Name);
+            foreach (var (p, _) in read) store.UzdSetPayment(p.ExternalId, null, Now);
+        }
+    }
+
+    /// <summary>Panele bildirilen ödeme durumu: yazılmamış faturada null, WOLVOX'ta silinmiş / iptal faturada "not_applicable".</summary>
+    private static object? PaymentOf(UzdRecord p, UzdView view, bool written)
+    {
+        if (!written) return null;
+        var gone = view.WolvoxState is UzdWolvox.Deleted or UzdWolvox.Cancelled;
+        var payment = gone ? new UzdPayment(UzdPaymentStates.NotApplicable, UzdPaymentBases.None, null, null) : p.Payment ?? UzdPayment.Unknown;
+        return new
+        {
+            state = payment.State, basis = payment.Basis, paid_kurus = payment.PaidKurus, remaining_kurus = payment.RemainingKurus,
+            checked_at = p.PaymentCheckedAt?.ToLocalTime(), check_failed = p.PaymentCheckFailed,
+        };
+    }
+
     private TimeSpan FreshFor(UzdRecord p, SubmissionRecord? s) =>
         p.ApprovalStartedAt is { } at && Now - at < AwaitingSendWindow
         && UzdStatus.Derive(p, s, Now).State is UzdStates.NumberedNotSent or UzdStates.WrittenNoNumber
@@ -475,6 +512,7 @@ public sealed class UzdService(SubmissionStore store, IUzdBackend backend, UzdSe
             },
             alerts = view.Alerts,
             adjustment = PanelAdjustment(p),
+            payment = PaymentOf(p, view, written),
         };
     }
 

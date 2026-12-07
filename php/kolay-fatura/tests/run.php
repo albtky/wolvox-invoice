@@ -388,5 +388,33 @@ if (is_resource($proc)) {
     check('Geçit sınama sunucusu başlatılamadı', false);
 }
 
+// ---- kayıtlı fatura taslakları: şirket yalıtımı, yeni sürüm kazanır, silinen geri gelmez ----
+$dr = UserStore::openInMemory();
+$idA = str_repeat('a', 32);
+$idB = str_repeat('b', 32);
+$base = ['customer' => ['name' => 'ARCHI Ş'], 'lines' => [['quantity' => 1]], 'estTotal' => 100];
+check('Taslak: yeni kayıt yazılır', $dr->saveDraft('default', ['id' => $idA, 'savedAt' => 1000] + $base, 'ali') === true);
+check('Taslak: liste kimlik, zaman ve kaydedeni döndürür', ($l = $dr->listDrafts('default')) && count($l) === 1 && $l[0]['id'] === $idA
+    && $l[0]['savedAt'] === 1000 && $l[0]['saved_by'] === 'ali' && $l[0]['customer']['name'] === 'ARCHI Ş');
+check('Taslak: başka şirket görmez', $dr->listDrafts('007') === []);
+check('Taslak: daha yeni sürüm üzerine yazar', $dr->saveDraft('default', ['id' => $idA, 'savedAt' => 2000, 'estTotal' => 250] + $base, 'veli') === true
+    && $dr->listDrafts('default')[0]['estTotal'] === 250 && $dr->listDrafts('default')[0]['saved_by'] === 'veli');
+check('Taslak: eski sürüm (başka cihazdan geç gelen) ezmez', $dr->saveDraft('default', ['id' => $idA, 'savedAt' => 1500, 'estTotal' => 1] + $base, 'ali') === false
+    && $dr->listDrafts('default')[0]['estTotal'] === 250);
+check('Taslak: aynı kimlik farklı şirkette ayrı kayıt', $dr->saveDraft('007', ['id' => $idA, 'savedAt' => 10] + $base, 'ali') === true && count($dr->listDrafts('007')) === 1);
+$dr->deleteDraft('default', $idA, 'ali');
+check('Taslak: silinen listede yok, diğer şirket etkilenmez', $dr->listDrafts('default') === [] && count($dr->listDrafts('007')) === 1);
+check('Taslak: silinen kimlik tekrar yazılamaz (cihazdaki eski kopya geri getirmez)', $dr->saveDraft('default', ['id' => $idA, 'savedAt' => 9000] + $base, 'ali') === false
+    && $dr->listDrafts('default') === []);
+$dr->deleteDraft('default', $idB, 'ali');
+check('Taslak: hiç yazılmamış kimlik silinince de engellenir', $dr->saveDraft('default', ['id' => $idB, 'savedAt' => 9000] + $base, 'ali') === false);
+check('Taslak: geçersiz kimlik reddedilir', throws(fn () => $dr->saveDraft('default', ['id' => 'x'] + $base, 'ali')) && throws(fn () => $dr->deleteDraft('default', "a'--", 'ali')));
+$lim = UserStore::openInMemory();
+for ($i = 0; $i < UserStore::DRAFT_LIMIT; $i++) {
+    $lim->saveDraft('default', ['id' => sprintf('%032x', $i + 1), 'savedAt' => 1000 + $i] + $base, 'ali');
+}
+check('Taslak: sınırda yeni kimlik reddedilir, mevcut güncellenir', throws(fn () => $lim->saveDraft('default', ['id' => sprintf('%032x', 99999), 'savedAt' => 5] + $base, 'ali'))
+    && $lim->saveDraft('default', ['id' => sprintf('%032x', 1), 'savedAt' => 9999] + $base, 'ali') === true);
+
 echo "Başarılı: $passed, Başarısız: $failed", PHP_EOL;
 exit($failed === 0 ? 0 : 1);

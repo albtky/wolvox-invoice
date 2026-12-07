@@ -3,11 +3,14 @@ using Wolvox.Invoice.Adapters.Wolvox.Write;
 namespace Wolvox.Invoice.Adapters.Wolvox.Collection;
 
 /// <summary>
-/// <see cref="Amount"/> = girilen tutar: <see cref="InForeign"/> false ise TL, true ise carinin döviz birimi (kur <see cref="Rate"/>, alış = satış = kur).
+/// <see cref="Amount"/> = alınan / verilen para: <see cref="InForeign"/> false ise TL, true ise carinin döviz birimi.
+/// <see cref="ForeignAccount"/> = carinin hangi hesabına işlenecek (false TL, true döviz); döviz takipli caride seçilmesi zorunlu.
+/// Döviz takipli caride kur <see cref="Rate"/> her durumda gerekir (alış = satış = kur).
 /// <see cref="Date"/> boşsa bugün; geçmiş gün = o gün + şimdiki saat.
 /// </summary>
 public sealed record CollectionRequest(
-    CollectionKind Kind, long CustomerId, decimal Amount, bool InForeign, decimal? Rate, DateOnly? Date, string? Description, string? Kasa);
+    CollectionKind Kind, long CustomerId, decimal Amount, bool InForeign, decimal? Rate, DateOnly? Date, string? Description, string? Kasa,
+    bool? ForeignAccount = null);
 
 public sealed record CollectionPlanResult(
     CollectionRequest Request, CustomerDetails? Customer, string? Kasa, CollectionInput? Input, WritePlan? Plan,
@@ -89,31 +92,38 @@ public sealed class CollectionWriteService(WolvoxReadOnlyDb db)
 
         decimal? tl = null, fx = null;
         ExchangeRate? rate = null;
-        string? tlSymbol = null;
+        var tracked = false;
         if (customer is not null && errors.Count == 0)
         {
             var settings = await reader.ReadSettingsAsync(ct);
-            if (req.InForeign)
+            tracked = customer.CurrencyTracking && !string.IsNullOrWhiteSpace(customer.CurrencySymbol);
+            if (!tracked)
             {
-                if (!customer.CurrencyTracking || string.IsNullOrWhiteSpace(customer.CurrencySymbol))
+                // Döviz takipsiz caride döviz hareketinin WOLVOX'ta referans kaydı yok: yalnız TL
+                if (req.InForeign || req.ForeignAccount == true)
                     errors.Add("Bu cari dövizli takipli değil; döviz hareketi girilemez (TL olarak girin).");
-                else if (req.Rate is not { } k || k <= 0 || k > 100000m || decimal.Round(k, 6) != k)
-                    errors.Add("Döviz hareketi için geçerli bir kur gerekli.");
-                else
-                {
-                    fx = Math.Round(req.Amount, settings.CurrencyPrecision, MidpointRounding.AwayFromZero);
-                    tl = Math.Round(fx.Value * k, settings.MoneyPrecision, MidpointRounding.AwayFromZero);
-                    rate = new ExchangeRate(customer.CurrencySymbol!.Trim(), k, k, now);
-                    if (tl <= 0) errors.Add("Tutar çok küçük: TL karşılığı sıfır.");
-                }
+                else tl = Math.Round(req.Amount, settings.MoneyPrecision, MidpointRounding.AwayFromZero);
             }
             else
             {
-                tl = Math.Round(req.Amount, settings.MoneyPrecision, MidpointRounding.AwayFromZero);
-                if (customer.CurrencyTracking && !string.IsNullOrWhiteSpace(customer.CurrencySymbol))
+                if (req.ForeignAccount is null)
+                    errors.Add($"Hareketin carinin hangi hesabına işleneceğini seçin (TL hesabı ya da {customer.CurrencySymbol!.Trim()} hesabı).");
+                if (req.Rate is not { } k || k <= 0 || k > 100000m || decimal.Round(k, 6) != k)
+                    errors.Add("Döviz takipli cari için geçerli bir kur gerekli.");
+                else
                 {
-                    tlSymbol = customer.CurrencySymbol.Trim();
-                    warnings.Add($"Cari dövizli takipli ({tlSymbol}): TL hareket yalnızca TL bakiyeyi etkiler, {tlSymbol} bakiyesine yansımaz. Döviz bakiyesini düşmek için “Döviz” seçip kurla girin.");
+                    if (req.InForeign)
+                    {
+                        fx = Math.Round(req.Amount, settings.CurrencyPrecision, MidpointRounding.AwayFromZero);
+                        tl = Math.Round(fx.Value * k, settings.MoneyPrecision, MidpointRounding.AwayFromZero);
+                    }
+                    else
+                    {
+                        tl = Math.Round(req.Amount, settings.MoneyPrecision, MidpointRounding.AwayFromZero);
+                        fx = Math.Round(tl.Value / k, settings.CurrencyPrecision, MidpointRounding.AwayFromZero);
+                    }
+                    rate = new ExchangeRate(customer.CurrencySymbol!.Trim(), k, k, now);
+                    if (tl <= 0 || fx <= 0) errors.Add("Tutar çok küçük: karşılığı sıfır.");
                 }
             }
         }
@@ -123,7 +133,8 @@ public sealed class CollectionWriteService(WolvoxReadOnlyDb db)
 
         var at = date == today ? now : date.ToDateTime(TimeOnly.FromDateTime(now));
         var counter = await reader.ReadCounterAsync(counterIds[0], ct);
-        var input = new CollectionInput(req.Kind, customer.Id, kasa, at, now, user, description, tl.Value, rate, fx, counter, tlSymbol);
+        var input = new CollectionInput(req.Kind, customer.Id, kasa, at, now, user, description, tl.Value, rate, fx, counter,
+            MoneyForeign: tracked && req.InForeign, AccountForeign: tracked && req.ForeignAccount == true);
         var plan = CollectionPlanBuilder.Build(input);
         return new CollectionPlanResult(req, customer, kasa, input, plan, errors, warnings);
     }

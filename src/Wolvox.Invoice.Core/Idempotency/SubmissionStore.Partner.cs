@@ -18,7 +18,20 @@ public sealed record UzdAdjustment(int Version, string LinesJson, string? Reason
 /// </summary>
 public sealed partial class SubmissionStore
 {
-    private void InitPartner() => Exec("""
+    private void InitPartner()
+    {
+        Exec(PartnerSchema);
+        // Geçiş: ödeme durumu (2026-12-05)
+        foreach (var (column, type) in new[]
+                 {
+                     ("payment_state", "TEXT"), ("payment_basis", "TEXT"), ("payment_paid_kurus", "INTEGER"),
+                     ("payment_remaining_kurus", "INTEGER"), ("payment_checked_at", "TEXT"),
+                     ("payment_check_failed", "INTEGER NOT NULL DEFAULT 0"),
+                 })
+            if (!ColumnExists("uzd_records", column)) Exec($"ALTER TABLE uzd_records ADD COLUMN {column} {type}");
+    }
+
+    private const string PartnerSchema = """
         CREATE TABLE IF NOT EXISTS uzd_records (
             external_id        TEXT PRIMARY KEY,
             period             TEXT NOT NULL,
@@ -77,7 +90,7 @@ public sealed partial class SubmissionStore
             adjusted_by    TEXT NOT NULL,
             adjusted_at    TEXT NOT NULL
         );
-        """);
+        """;
 
     /// <summary>Mila'da düzenlenen kalemler (hiç düzenlenmediyse null).</summary>
     public UzdAdjustment? UzdAdjustmentOf(string externalId)
@@ -121,7 +134,8 @@ public sealed partial class SubmissionStore
         "intake_started_at, warnings, customer_code, customer_name, net_kurus, vat_kurus, gross_kurus, vat_rate, approval_started_at, " +
         "approval_error, rejected_at, rejected_by, reject_reason, closed_at, wolvox_state, wolvox_checked_at, wolvox_check_failed, " +
         "wolvox_einvoice_no, wolvox_einvoice_guid, invoice_date, invoice_net_kurus, invoice_gross_kurus, edm_state, edm_raw, " +
-        "edm_checked_at, edm_check_failed, first_official_no, created_at, currency_symbol";
+        "edm_checked_at, edm_check_failed, first_official_no, created_at, currency_symbol, payment_state, payment_basis, " +
+        "payment_paid_kurus, payment_remaining_kurus, payment_checked_at, payment_check_failed";
 
     public UzdRecord? UzdGet(string externalId)
     {
@@ -293,6 +307,25 @@ public sealed partial class SubmissionStore
         }
     }
 
+    /// <summary>Ödeme durumu. <paramref name="payment"/> null = okunamadı: yalnız işaretlenir, son bilinen değerler korunur.</summary>
+    public void UzdSetPayment(string externalId, UzdPayment? payment, DateTimeOffset now)
+    {
+        lock (_gate)
+        {
+            if (payment is null)
+            {
+                Exec("UPDATE uzd_records SET payment_check_failed = 1 WHERE external_id = $id", null, ("$id", externalId));
+                return;
+            }
+            Exec("""
+                UPDATE uzd_records SET payment_state = $s, payment_basis = $b, payment_paid_kurus = $p, payment_remaining_kurus = $r,
+                    payment_checked_at = $now, payment_check_failed = 0, updated_at = $now
+                WHERE external_id = $id
+                """, null, ("$id", externalId), ("$s", payment.State), ("$b", payment.Basis), ("$p", payment.PaidKurus),
+                ("$r", payment.RemainingKurus), ("$now", Iso(now)));
+        }
+    }
+
     public void UzdSetEdm(string externalId, string? state, string? raw, bool failed, DateTimeOffset now)
     {
         lock (_gate)
@@ -348,6 +381,8 @@ public sealed partial class SubmissionStore
             InvoiceDate = S(29) is { } d ? DateOnly.ParseExact(d, "yyyy-MM-dd", CultureInfo.InvariantCulture) : null,
             InvoiceNetKurus = L(30), InvoiceGrossKurus = L(31), EdmState = S(32), EdmRaw = S(33), EdmCheckedAt = T(34),
             EdmCheckFailed = r.GetInt64(35) != 0, FirstOfficialNo = S(36), CreatedAt = T(37)!.Value, CurrencySymbol = S(38),
+            Payment = S(39) is { } ps ? new UzdPayment(ps, S(40) ?? UzdPaymentBases.None, L(41), L(42)) : null,
+            PaymentCheckedAt = T(43), PaymentCheckFailed = r.GetInt64(44) != 0,
         };
     }
 }

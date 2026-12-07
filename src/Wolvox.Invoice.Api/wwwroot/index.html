@@ -1044,9 +1044,15 @@
           <div id="co-customer-results" class="results"></div>
         </div>
         <div id="co-cur-wrap" class="span-all field-block" hidden>
-          <span class="field-label">Para birimi</span>
-          <div class="seg seg-sm" id="co-cur" role="group" aria-label="Para birimi">
+          <span class="field-label" id="co-cur-label">Alınan para</span>
+          <div class="seg seg-sm" id="co-cur" role="group" aria-label="Paranın birimi">
             <button type="button" data-v="TRY" class="active">₺ TL</button><button type="button" data-v="FX" id="co-fx-btn">$ Döviz</button>
+          </div>
+        </div>
+        <div id="co-acc-wrap" class="span-all field-block" hidden>
+          <span class="field-label">Carinin hangi hesabına işlensin? <span class="req" aria-hidden="true">*</span></span>
+          <div class="seg seg-sm" id="co-acc" role="group" aria-label="Cari hesabı">
+            <button type="button" data-v="TRY">₺ TL hesabı</button><button type="button" data-v="FX" id="co-acc-fx-btn">$ hesabı</button>
           </div>
         </div>
         <label><span class="lbl">Tutar <span id="co-amount-unit">(₺)</span> <span class="req" aria-hidden="true">*</span></span>

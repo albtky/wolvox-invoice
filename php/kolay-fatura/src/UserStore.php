@@ -65,6 +65,15 @@ final class UserStore
                 updated_at TEXT NOT NULL,
                 updated_by TEXT
             );
+            CREATE TABLE IF NOT EXISTS invoice_drafts (
+                company    TEXT NOT NULL,
+                id         TEXT NOT NULL,
+                body       TEXT NOT NULL,
+                saved_at   INTEGER NOT NULL,
+                saved_by   TEXT,
+                deleted_at INTEGER,
+                PRIMARY KEY (company, id)
+            );
             SQL);
         // Geçiş: WhatsApp numarası (.NET web-user de aynı sütunu ekler; .NET sütunları adla okur)
         $cols = array_column($db->query('PRAGMA table_info(users)')->fetchAll(), 'name');
@@ -171,6 +180,83 @@ final class UserStore
             $this->db->exec('ROLLBACK');
             throw $e;
         }
+    }
+
+    // ---- kayıtlı fatura taslakları ("Taslak olarak kaydet"): şirket başına, her cihazdan görünür; silme = yumuşak (silinen kimlik geri gelmez) ----
+
+    public const DRAFT_ID_PATTERN = '/^[0-9a-f]{32}$/D';
+    public const DRAFT_LIMIT = 200;
+
+    /** Silinmemiş taslaklar, en yenisi önce. @return list<array<string, mixed>> (taslak gövdesi + saved_by) */
+    public function listDrafts(string $company): array
+    {
+        $st = $this->db->prepare('SELECT id, body, saved_at, saved_by FROM invoice_drafts WHERE company = ? AND deleted_at IS NULL ORDER BY saved_at DESC LIMIT ' . self::DRAFT_LIMIT);
+        $st->execute([$company]);
+        $out = [];
+        foreach ($st->fetchAll() as $r) {
+            $d = json_decode((string)$r['body'], true);
+            if (!is_array($d)) {
+                continue;
+            }
+            $d['id'] = (string)$r['id'];
+            $d['savedAt'] = (int)$r['saved_at'];
+            $d['saved_by'] = $r['saved_by'] === null ? null : (string)$r['saved_by'];
+            $out[] = $d;
+        }
+        return $out;
+    }
+
+    /**
+     * Taslağı yazar. Yazılmaz (false): kimlik silinmiş ya da kayıtlı sürüm daha yeni (başka cihaz sonradan kaydetmiş).
+     * @param array<string, mixed> $draft
+     */
+    public function saveDraft(string $company, array $draft, ?string $by): bool
+    {
+        $id = (string)($draft['id'] ?? '');
+        if (preg_match(self::DRAFT_ID_PATTERN, $id) !== 1) {
+            throw new \InvalidArgumentException('Taslak kimliği geçersiz.');
+        }
+        $savedAt = (int)($draft['savedAt'] ?? 0);
+        if ($savedAt <= 0) {
+            $savedAt = time() * 1000;
+        }
+        unset($draft['id'], $draft['savedAt'], $draft['saved_by']);
+        $body = json_encode($draft, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+        if ($body === false) {
+            throw new \InvalidArgumentException('Taslak yazılamadı.');
+        }
+        $this->db->exec('BEGIN IMMEDIATE');
+        try {
+            $row = $this->one('SELECT saved_at, deleted_at FROM invoice_drafts WHERE company = ? AND id = ?', [$company, $id]);
+            if ($row !== null && ($row['deleted_at'] !== null || (int)$row['saved_at'] > $savedAt)) {
+                $this->db->exec('COMMIT');
+                return false;
+            }
+            if ($row === null) {
+                $n = $this->one('SELECT COUNT(*) AS n FROM invoice_drafts WHERE company = ? AND deleted_at IS NULL', [$company]);
+                if ((int)($n['n'] ?? 0) >= self::DRAFT_LIMIT) {
+                    throw new \LengthException('En fazla ' . self::DRAFT_LIMIT . ' taslak saklanır; eskilerini silin.');
+                }
+            }
+            $this->exec('INSERT OR REPLACE INTO invoice_drafts (company, id, body, saved_at, saved_by, deleted_at) VALUES (?, ?, ?, ?, ?, NULL)',
+                [$company, $id, $body, $savedAt, $by]);
+            $this->db->exec('COMMIT');
+            return true;
+        } catch (\Throwable $e) {
+            try { $this->db->exec('ROLLBACK'); } catch (\Throwable) { /* işlem zaten kapandı */ }
+            throw $e;
+        }
+    }
+
+    /** Taslağı siler (yumuşak: kaydı kalır, listede görünmez, aynı kimlik tekrar yazılamaz). Kayıt yoksa da silinmiş işaretlenir. */
+    public function deleteDraft(string $company, string $id, ?string $by): void
+    {
+        if (preg_match(self::DRAFT_ID_PATTERN, $id) !== 1) {
+            throw new \InvalidArgumentException('Taslak kimliği geçersiz.');
+        }
+        $now = time() * 1000;
+        $this->exec('INSERT OR IGNORE INTO invoice_drafts (company, id, body, saved_at, saved_by, deleted_at) VALUES (?, ?, \'{}\', ?, ?, NULL)', [$company, $id, $now, $by]);
+        $this->exec('UPDATE invoice_drafts SET deleted_at = ?, saved_by = ? WHERE company = ? AND id = ?', [$now, $by, $company, $id]);
     }
 
     // ---- ayarlar (Ayarlar sayfası: posta sunucusu); gizli değerler Secrets ile şifreli saklanır ----

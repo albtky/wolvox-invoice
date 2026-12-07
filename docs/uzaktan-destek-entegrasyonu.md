@@ -95,6 +95,34 @@ Uzaktan Destek listesi / ayrıntısı, menü sayacı ve Faturalar sayfası sayfa
 - Arka planda zamanlayıcı yok: Mila ekranı ve panel kapalıyken WOLVOX / EDM sorulmaz.
 - Doğrulama: .NET 871/872 (kalan eski `ModuleTests` menü testi), PHP 158/158, gerçek servis + web arayüzü (sahte WOLVOX ayarı) üzerinde Chrome 31/31. **Denenmedi:** PHP sitesi üzerinden tarayıcıda uçtan uca, canlı WOLVOX / EDM ile, yazılmış fatura durum değişiminin ekrana yansıması (birim testi sahte WOLVOX / EDM ile).
 
+## Ödeme durumu (2026-12-05; canlıda: sunucu 20261205-2225, commit yok)
+
+Durum cevabındaki her öğeye `payment` eklendi (Wolvox'a yazılmamışsa `null`). Salt okunur; WOLVOX'a yazmaz.
+
+```json
+"payment": { "state": "partial", "basis": "account_balance", "paid_kurus": 100000, "remaining_kurus": 200000,
+             "checked_at": "2026-12-05T10:05:00+03:00", "check_failed": false }
+```
+
+- `state`: `paid` · `partial` · `unpaid` · `unknown` · `not_applicable` (WOLVOX'ta silinmiş / iptal). Panel tanımadığı değeri `unknown` saymalı.
+- `basis`: `closed_invoice` (peşin fatura, WOLVOX'ta bağlı) · `account_balance` (hesap) · `none`.
+- `check_failed:true`: cari okunamadı; değerler son başarılı kontrolden.
+
+**WOLVOX tahsilatı faturaya bağlamıyor.** "Ayrıntılı hareket raporu → tahsilat yap" ile girilen kayıtta da bağlantı alanı boş (001 `CARIHR` 27343, salt okunur); `CARI_MANUEL_YASLANDIRMA` 001 ve 007'de boş. Bu yüzden kural (kullanıcı kararı 2026-12-05):
+
+1. Kapalı fatura ödemesi (`FTK_<fatura>`) yalnız kendi faturasına sayılır.
+2. Kalan alacaklar carinin borçlarından **en eskisinden** başlayarak düşülür (`CARIHR.TARIHI`, sonra BLKODU; vade değil).
+3. Fatura borcu = `ENTEGRASYON='FTO_<fatura>'` satırı; yoksa `unknown`.
+4. Çek için ayrı kural yok (şimdilik dikkate alınmıyor): caride alacak görünen her tutar sayılır.
+5. **TL hesabı ile döviz hesapları ayrıdır.** `DOVIZ_HES_ISLE=1` olan hareket döviz hesabındadır (hesap = `CARIHR.DOVIZ_BIRIMI`, tutar `DVZ_BTUT` / `DVZ_ATUT`); diğer her hareket TL hesabındadır (`KPB_BTUT` / `KPB_ATUT`). `KPBDVZ` ve `DOVIZ_KULLAN` hesabı belirlemez. Fatura hangi hesaba işlendiyse 1-2. kurallar yalnız o hesapta, o hesabın biriminde uygulanır. Döviz hesabındaki faturada `paid_kurus` / `remaining_kurus`, kalanın faturanın TL tutarına oranıdır (güncel kur kullanılmaz).
+6. `unknown` kalanlar: faturanın borç satırı ya da döviz tutarı yok; kapalı fatura ödemesi diğer hesaba işlenmiş; döviz faturasında caride birimi boş döviz hareketi var.
+
+Kural 5'in doğrulaması (001, salt okunur, 2026-12-05): WOLVOX "Hızlı Cari Arama" hesap bakiyeleriyle PBE1314 (TL 238.274,9705 · $ 0) ve CR0388 (TL 118.833,1050 · $ 984,00) tuttu; `KPBDVZ`'ye göre ayıran kural tutmadı. 007'de ve € hesabında ekran karşılaştırması yapılmadı.
+
+Sınır: hesap bir tahmindir; müşteri eski borcu dururken yeni faturayı ödediyse yeni fatura ödenmemiş görünür. Bir hesaptaki fazla ödeme diğer hesabın borcunu kapatmaz (WOLVOX ekranındaki ayrım).
+
+Okuma, durum sorgusunun WOLVOX okumasıyla birlikte yapılır (kayıt başına en sık 30 sn): faturanın carisinin silinmemiş tüm `CARIHR` satırları (`WolvoxWriteContextReader.ReadInvoiceLedgersAsync`). Saklama: `uzd_records.payment_*` (kendiliğinden eklenir). Mila ekranında gösterilmez. Doğrulama: .NET 939/940 (kalan eski `ModuleTests` menü testi); **sorgu gerçek WOLVOX'ta henüz çalıştırılmadı.**
+
 ## Cari listesi eşitleme (2026-11-28)
 
 Panel, WOLVOX carilerinin tamamını Mila'dan çeker. Yön tek: WOLVOX → panel; Mila yalnız okur.

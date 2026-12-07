@@ -62,7 +62,8 @@ static class CollectionCommands
         var counter = await new Wolvox.Invoice.Adapters.Wolvox.Write.WolvoxWriteContextReader(db).ReadCounterAsync(ids.Single());
         var input = new Wolvox.Invoice.Adapters.Wolvox.Collection.CollectionInput(kind, Convert.ToInt64(h["BLCRKODU"], Inv), S(h["KASA_ADI"])!, (DateTime)h["TARIHI"]!, (DateTime)h["KAYIT_TARIHI"]!,
             S(h.GetValueOrDefault("KAYDEDEN")) ?? "SYSDBA", S(h.GetValueOrDefault("ACIKLAMA")), tl, rate, useFx ? fx : null, counter,
-            !useFx && !string.IsNullOrWhiteSpace(S(h.GetValueOrDefault("DOVIZ_BIRIMI"))) ? S(h["DOVIZ_BIRIMI"]) : null);
+            !useFx && !string.IsNullOrWhiteSpace(S(h.GetValueOrDefault("DOVIZ_BIRIMI"))) ? S(h["DOVIZ_BIRIMI"]) : null,
+            MoneyForeign: useFx && D(h.GetValueOrDefault("KPBDVZ")) == 0, AccountForeign: useFx && D(h.GetValueOrDefault("DOVIZ_HES_ISLE")) == 1);
         var plan = Wolvox.Invoice.Adapters.Wolvox.Collection.CollectionPlanBuilder.Build(input);
 
         var from = Opt(args, "--profile-from");

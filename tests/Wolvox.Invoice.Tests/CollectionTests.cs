@@ -80,6 +80,33 @@ public class CollectionTests
         Assert.Equal(121.4m, Val(p.RowsOf("KASAHR").Single(), "DVZ_GDTUT"));
     }
 
+    /// <summary>Alınan paranın birimi (KPBDVZ) ile işlendiği cari hesabı (DOVIZ_HES_ISLE) birbirinden bağımsız.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void ParaBirimiVeCariHesabi_BagimsizYazilir(bool money, bool account)
+    {
+        var rate = new ExchangeRate("$", 50m, 50m, At);
+        var plan = CollectionPlanBuilder.Build(Input(CollectionKind.Collection, 5000m, rate, 100m) with { MoneyForeign = money, AccountForeign = account });
+        var ch = plan.RowsOf("CARIHR").Single();
+        var kh = plan.RowsOf("KASAHR").Single();
+        Assert.Equal(money ? 0 : 1, Val(ch, "KPBDVZ"));
+        Assert.Equal(money ? 0 : 1, Val(kh, "KPBDVZ"));
+        Assert.Equal(account, ch.Columns.ContainsKey("DOVIZ_HES_ISLE"));
+        if (account) Assert.Equal(1, Val(ch, "DOVIZ_HES_ISLE"));
+        Assert.False(kh.Columns.ContainsKey("DOVIZ_HES_ISLE"));
+        Assert.Equal((5000m, 100m), ((decimal)Val(ch, "KPB_ATUT")!, (decimal)Val(ch, "DVZ_ATUT")!));
+    }
+
+    [Fact]
+    public void DovizParaYaDaHesap_KurOlmadanReddedilir()
+    {
+        Assert.Throws<InvalidOperationException>(() => CollectionPlanBuilder.Build(Input(CollectionKind.Collection) with { MoneyForeign = true }));
+        Assert.Throws<InvalidOperationException>(() => CollectionPlanBuilder.Build(Input(CollectionKind.Collection) with { AccountForeign = true }));
+    }
+
     [Fact]
     public void DovizTakipliCariyeTl_YalnizcaDovizBirimiYazilir_KurVeDovizTutariYok()
     {
@@ -142,10 +169,11 @@ public class CollectionTests
     public void Depo_DovizTutarlariDecimalKorunur()
     {
         using var store = SubmissionStore.OpenInMemory();
-        var e = Entry("c1", "payment") with { AmountTl = 133869.31m, AmountFx = 3436.1234m, Symbol = "$", Rate = 38.9605m };
+        var e = Entry("c1", "payment") with { AmountTl = 133869.31m, AmountFx = 3436.1234m, Symbol = "$", Rate = 38.9605m, MoneyForeign = true, AccountForeign = false };
         store.TryBeginCollection(e);
         var r = store.GetCollection("c1")!;
         Assert.Equal((133869.31m, 3436.1234m, "$", 38.9605m, "payment"), (r.AmountTl, r.AmountFx, r.Symbol, r.Rate, r.Kind));
+        Assert.Equal((true, false), (r.MoneyForeign!.Value, r.AccountForeign!.Value));
     }
 
     [Fact]

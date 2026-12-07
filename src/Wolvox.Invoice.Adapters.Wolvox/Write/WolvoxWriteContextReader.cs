@@ -1,4 +1,5 @@
 using FirebirdSql.Data.FirebirdClient;
+using Wolvox.Invoice.Core.Partner;
 using static Wolvox.Invoice.Adapters.Wolvox.WolvoxReadOnlyDb;
 
 namespace Wolvox.Invoice.Adapters.Wolvox.Write;
@@ -65,6 +66,57 @@ public sealed class WolvoxWriteContextReader(WolvoxReadOnlyDb db)
                 }, ct);
         }
         return map;
+    }
+
+    /// <summary>
+    /// Verilen faturaların carilerine ait silinmemiş TÜM hareketler (ödeme durumu için). Anahtar fatura BLKODU; cari hareketi
+    /// (FTO_) olmayan fatura sonuçta yer almaz. Salt okunur.
+    /// </summary>
+    public async Task<Dictionary<long, IReadOnlyList<CariMovement>>> ReadInvoiceLedgersAsync(IReadOnlyCollection<long> ids,
+        CancellationToken ct = default)
+    {
+        var customerOf = new Dictionary<long, long>();
+        foreach (var chunk in ids.Distinct().Chunk(200))
+        {
+            var names = chunk.Select((_, i) => "@f" + i).ToArray();
+            await db.QueryAsync(
+                $"SELECT ENTEGRASYON, BLCRKODU FROM CARIHR WHERE ENTEGRASYON IN ({string.Join(", ", names)}) AND COALESCE(SILINDI, 0) = 0",
+                p => { for (var i = 0; i < chunk.Length; i++) p.Add(names[i], $"FTO_{chunk[i]}"); },
+                async r =>
+                {
+                    while (await r.ReadAsync(ct))
+                        if (!r.IsDBNull(1) && GetString(r, 0)?.Trim() is { Length: > 4 } link && long.TryParse(link[4..], out var invoice))
+                            customerOf[invoice] = Convert.ToInt64(r.GetValue(1));
+                    return 0;
+                }, ct);
+        }
+
+        var ledgers = new Dictionary<long, List<CariMovement>>();
+        foreach (var chunk in customerOf.Values.Distinct().Chunk(200))
+        {
+            var names = chunk.Select((_, i) => "@c" + i).ToArray();
+            await db.QueryAsync(
+                "SELECT BLCRKODU, BLKODU, TARIHI, ENTEGRASYON, KPB_BTUT, KPB_ATUT, DOVIZ_HES_ISLE, DOVIZ_BIRIMI, DVZ_BTUT, DVZ_ATUT " +
+                $"FROM CARIHR WHERE BLCRKODU IN ({string.Join(", ", names)}) AND COALESCE(SILINDI, 0) = 0",
+                p => { for (var i = 0; i < chunk.Length; i++) p.Add(names[i], chunk[i]); },
+                async r =>
+                {
+                    while (await r.ReadAsync(ct))
+                    {
+                        var customer = Convert.ToInt64(r.GetValue(0));
+                        if (!ledgers.TryGetValue(customer, out var list)) ledgers[customer] = list = new();
+                        list.Add(new CariMovement(Convert.ToInt64(r.GetValue(1)), r.IsDBNull(2) ? DateTime.MinValue : r.GetDateTime(2),
+                            GetString(r, 3)?.Trim(), GetDecimalFromDouble(r, 4) ?? 0, GetDecimalFromDouble(r, 5) ?? 0,
+                            // DOVIZ_HES_ISLE = 1: döviz hesabı; diğer her hareket TL hesabında (KPBDVZ bunu belirlemiyor)
+                            GetInt(r, 6) == 1 ? GetString(r, 7)?.Trim() ?? "" : null,
+                            GetDecimalFromDouble(r, 8) ?? 0, GetDecimalFromDouble(r, 9) ?? 0));
+                    }
+                    return 0;
+                }, ct);
+        }
+
+        return customerOf.Where(c => ledgers.ContainsKey(c.Value))
+            .ToDictionary(c => c.Key, c => (IReadOnlyList<CariMovement>)ledgers[c.Value]);
     }
 
     /// <summary>WOLVOX'ta numarası verilen alış faturası (Gelen Faturalar listesinde "WOLVOX'ta var"): BLKODU, numara, cari VKN/TCKN.</summary>

@@ -10,6 +10,7 @@ declare(strict_types=1);
  *                     · GET /incoming?from=&to= (gelen faturalar, EDM) · GET /incoming/<UUID>/pdf
  *                     · POST /incoming/purchase-preview (gelen e-fatura → alış önizlemesi) · POST /incoming/purchase (alışa işle)
  *                     · GET /reports/invoices?from=&to=&kind= (rapor) · GET /reports/invoices/zirve?… (Zirve Excel, ikili içerik)
+ *                     · GET/POST /drafts · POST /drafts/<id>/delete (kayıtlı fatura taslakları; yalnızca PHP sitesi, geçide gitmez)
  *                     · GET /recurring · GET /recurring/summary · POST /recurring · POST /recurring/<id>[/delete|/skip] (periyodik faturalar)
  *                     · GET /stockcount/depots · GET|POST /stockcount · GET /stockcount/<id>[/preview] · POST /stockcount/<id>/scan|cancel|import · GET /stockcount/<id>/export (Excel)
  *                       · POST /stockcount/<id>/items/<stokId>[/delete] (stok sayımı: oturum + barkod + önizleme; WOLVOX salt okunur)
@@ -264,6 +265,35 @@ if ($route === '/pos/state') {
         $users->saveSettings($kv, $username);
     }
     Http::json(['ok' => true]);
+}
+
+// Kayıtlı fatura taslakları ("Taslak olarak kaydet"): şirket başına sitenin SQLite'ında; her cihazdan / tarayıcıdan aynı liste. WOLVOX'a ve EDM'ye gitmez.
+//   GET /drafts · POST /drafts {draft:{id,savedAt,…}} (yalnızca daha yeni sürüm yazılır; silinmiş kimlik geri gelmez) · POST /drafts/<id>/delete
+if ($route === '/drafts' || preg_match('#^/drafts/([0-9a-f]{32})/delete$#D', $route, $dm) === 1) {
+    $coKey = $company !== '' ? strtolower($company) : 'default';
+    limit('drafts:' . strtolower($username), 1200, 3600);
+    if ($method === 'GET' && $route === '/drafts') {
+        Http::json(['items' => $users->listDrafts($coKey)]);
+    }
+    if ($method !== 'POST') {
+        Http::error('METHOD_NOT_ALLOWED', 'Yöntem desteklenmiyor.', 405);
+    }
+    if ($route !== '/drafts') {
+        $users->deleteDraft($coKey, $dm[1], $username);
+        Http::json(['ok' => true]);
+    }
+    [$b] = body();
+    $draft = $b['draft'] ?? null;
+    if (!is_array($draft) || !is_string($draft['id'] ?? null) || preg_match(UserStore::DRAFT_ID_PATTERN, $draft['id']) !== 1
+        || !is_array($draft['lines'] ?? null)) {
+        Http::error('VALIDATION_ERROR', 'Taslak geçersiz.', 400);
+    }
+    try {
+        $stored = $users->saveDraft($coKey, $draft, $username);
+    } catch (\LengthException $e) {
+        Http::error('DRAFT_LIMIT', $e->getMessage(), 409);
+    }
+    Http::json(['ok' => true, 'stored' => $stored]);
 }
 
 // Periyodik plan yedekleme (şirket başına SQLite app_settings): .NET data/ taşınsa veya sıfırlansa da silinmedikçe planlar kaybolmaz
