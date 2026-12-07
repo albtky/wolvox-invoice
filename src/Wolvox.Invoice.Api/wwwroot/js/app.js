@@ -628,16 +628,20 @@
         ...(d.lines || []).map((l) => [l.stock && l.stock.name, l.stock && l.stock.code, l.description].join(" "))].join(" "), qw))
       : all;
     const card = clear($("inv-drafts-card"));
-    card.hidden = !all.length;
-    if (!all.length) return;
-    const open = draftsOpen();
+    const cnt = $("f-draft-count"); cnt.textContent = String(all.length); cnt.hidden = !all.length;
+    const only = invView === "draft";   // "Taslak" seçiliyken kart tek içerik: her zaman açık, boşsa bilgi yazar
+    const show = only || (invView === "kf" && all.length > 0);   // WOLVOX / Uzaktan Destek görünümünde taslak kartı yok
+    card.hidden = !show;
+    if (!show) return;
+    if (!all.length) { card.append(el("div", { class: "list-empty", text: "Kayıtlı taslak fatura yok." })); return; }
+    const open = only || draftsOpen();
     const localCount = all.filter((d) => d.local).length;
     card.append(
       el("div", { class: "list-head" },
         el("div", {}, el("h2", { text: `${qw.length ? drafts.length + " / " + all.length : all.length} taslak fatura` }),
           el("span", { class: "muted", text: !server ? "Bu cihazda saklanıyor (sunucuya ulaşılamıyor); düzenleyip faturayı kesebilirsiniz."
             : localCount ? `${localCount} taslak yalnızca bu cihazda; bağlantı düzelince sunucuya taşınır.` : "Henüz kesilmedi; her cihazdan düzenleyip faturayı kesebilirsiniz." })),
-        el("button", { class: "btn btn-ghost btn-sm", type: "button", "aria-expanded": String(open), text: open ? "Gizle" : "Göster",
+        only ? null : el("button", { class: "btn btn-ghost btn-sm", type: "button", "aria-expanded": String(open), text: open ? "Gizle" : "Göster",
           onclick: () => { setDraftsOpen(!open); drawSavedDrafts(); } })
       )
     );
@@ -1530,25 +1534,31 @@
     }
   }
 
-  // "WOLVOX'tan gönderilenler" düğmesi: seçim bu tarayıcıda hatırlanır (yalnızca görünüm tercihi)
-  const WOLVOX_PREF = "kf-inv-wolvox";
-  const includeWolvox = () => { try { return localStorage.getItem(WOLVOX_PREF) === "1"; } catch { return false; } };
-  function renderWolvoxToggle() {
-    const on = includeWolvox();
-    $("f-wolvox").classList.toggle("active", on);
-    $("f-wolvox").setAttribute("aria-pressed", on ? "true" : "false");
+  // Liste türü (segmentli seçim): Kolay Fatura (kesilenler) / Taslak / WOLVOX'taki faturalar / Yalnız Uzaktan Destek.
+  // Seçim bu tarayıcıda hatırlanır (yalnızca görünüm tercihi); eski "WOLVOX'taki faturalar" tercihi korunur.
+  const WOLVOX_PREF = "kf-inv-wolvox", VIEW_PREF = "kf-inv-view", INV_VIEWS = ["kf", "draft", "wolvox", "uzd"];
+  let invView = (() => {
+    try { const v = localStorage.getItem(VIEW_PREF); return INV_VIEWS.includes(v) ? v : (localStorage.getItem(WOLVOX_PREF) === "1" ? "wolvox" : "kf"); }
+    catch { return "kf"; }
+  })();
+  let onlyUzd = false;   // "Yalnız Uzaktan Destek" süzgeci (invView === "uzd")
+  const includeWolvox = () => invView === "wolvox";
+  function renderView() {
+    if (invView === "uzd" && $("f-uzd").hidden) invView = "kf";   // modül kapalı ya da yetki yok
+    onlyUzd = invView === "uzd";
+    for (const b of document.querySelectorAll("#f-view button")) {
+      const on = b.dataset.v === invView;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+    }
+    $("f-range").hidden = invView === "draft";   // taslaklar tarih aralığına bağlı değil
+    $("inv-list-card").hidden = invView === "draft";   // taslak görünümünde boş fatura kartı da görünmez
   }
-  function toggleWolvox() {
-    try { localStorage.setItem(WOLVOX_PREF, includeWolvox() ? "0" : "1"); } catch { /* gizli pencere: yalnızca bu yüklemede */ }
-    renderWolvoxToggle();
-    loadInvoices();
-  }
-
-  let onlyUzd = false;   // "Yalnız Uzaktan Destek" süzgeci
-  function toggleOnlyUzd() {
-    onlyUzd = !onlyUzd;
-    $("f-uzd").classList.toggle("active", onlyUzd);
-    $("f-uzd").setAttribute("aria-pressed", onlyUzd ? "true" : "false");
+  function setView(v) {
+    if (v === invView) return;
+    invView = v;
+    try { localStorage.setItem(VIEW_PREF, v); } catch { /* gizli pencere: yalnızca bu yüklemede */ }
+    renderView();
     loadInvoices();
   }
 
@@ -1559,6 +1569,15 @@
   /** { silent: true }: otomatik yenileme (yükleniyor yazısı yok; hata ya da meşgulse eski liste kalır ve false döner). */
   async function loadInvoices(opts) {
     const silent = !!(opts && opts.silent === true);
+    renderView();
+    if (invView === "draft") {   // yalnız taslaklar: fatura listesi ve özeti gizli, sunucuya fatura isteği gitmez
+      if (silent) return false;
+      ++listSeq;   // uçuştaki fatura yanıtı taslak listesinin üzerine yazmasın
+      clear($("inv-list")); clear($("inv-summary")); clear($("inv-warnings")); lastInvoices = null;
+      $("f-error").textContent = "";
+      renderSavedDrafts().catch(() => {});
+      return true;
+    }
     if (silent && (listLoading || invListBusy())) return false;
     if (!silent) { renderSavedDrafts().catch(() => {}); $("f-error").textContent = ""; }
     const from = $("f-from").value, to = $("f-to").value;
@@ -1574,7 +1593,6 @@
     } else {
       clear(head); clear(warn); lastInvoices = null;
       clear(list).append(el("div", { class: "row muted" }, el("span", { class: "spinner" }), "Faturalar yükleniyor…"));
-      renderWolvoxToggle();
       listLoading++;
       try { r = await api(url); }
       catch (e) { if (seq === listSeq) { clear(list); alerts(warn, [e.message], "alert-error"); } return true; }
@@ -7194,8 +7212,7 @@
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => { drawSavedDrafts(); if (lastInvoices && !invListBusy()) drawInvoices(lastInvoices); }, 150);
   });
-  $("f-wolvox").addEventListener("click", toggleWolvox);
-  $("f-uzd").addEventListener("click", toggleOnlyUzd);
+  for (const b of document.querySelectorAll("#f-view button")) b.addEventListener("click", () => setView(b.dataset.v));
   $("uz-refresh").addEventListener("click", () => { uz.open = null; $("uz-detail").hidden = true; loadUzd(); });
   for (const b of document.querySelectorAll("#uz-filter button")) b.addEventListener("click", () => {
     uz.filter = b.dataset.v;
@@ -7215,7 +7232,7 @@
   });
   $("r-zirve").addEventListener("click", (e) => downloadZirve(e.currentTarget));
   for (const b of document.querySelectorAll("#f-presets button")) b.addEventListener("click", () => setRange(b.dataset.range));
-  for (const id of ["f-from", "f-to"]) $(id).addEventListener("change", markPreset);
+  for (const id of ["f-from", "f-to"]) $(id).addEventListener("change", () => { markPreset(); loadInvoices(); });   // Listele düğmesi yok: tarih değişince liste yenilenir
   $("pdf-dialog").addEventListener("close", () => {
     $("pdf-frame").removeAttribute("src");
     if (pdfUrl) { URL.revokeObjectURL(pdfUrl); pdfUrl = null; }

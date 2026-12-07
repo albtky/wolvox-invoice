@@ -1439,3 +1439,30 @@ ul.pd-list { margin: .4rem 0 0; padding-left: 1.2rem; display: flex; flex-direct
 .filter-form .f-search { flex: 1 1 240px; min-width: 200px; }
 .filter-form .f-search input { width: 100%; box-sizing: border-box; min-height: 2.6rem; }
 
+/* Faturalar: filtre çubuğu — liste türü (segmentli), tarih hapı, hazır aralıklar, arama (Mila paleti: --primary / --surface-2 / --border-strong) */
+.fbar { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: .8rem; }
+.fbar [hidden] { display: none !important; }
+.fbar-view { align-self: flex-start; max-width: 100%; }
+.fbar-view button { display: inline-flex; align-items: center; gap: .45rem; padding: .5rem 1rem; transition: background-color .15s ease, color .15s ease; }
+.fbar-view button .i { width: 16px; height: 16px; flex: none; opacity: .8; }
+.fbar-view button:focus-visible { outline: none; box-shadow: var(--focus); }
+.fbar-view .sayi { min-width: 20px; padding: 1px 7px; border-radius: 999px; background: var(--border); color: var(--text-2); font-size: .74rem; font-weight: 700; text-align: center; font-variant-numeric: tabular-nums; }
+.fbar-view button.active .sayi { background: var(--primary-100); color: var(--primary); }
+.fbar-row, .fbar-range { display: flex; flex-wrap: wrap; align-items: center; gap: .7rem; }
+.fbar .presets { margin-left: 0; align-self: auto; }
+.fbar .f-search { margin-left: auto; flex: 0 0 420px; max-width: 100%; }
+.date-pill { display: inline-flex; align-items: center; gap: .4rem; min-height: 2.6rem; padding: 0 .75rem; background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-md); color: var(--muted); }
+.date-pill:focus-within { border-color: var(--primary); box-shadow: var(--focus); }
+.date-pill .i { width: 17px; height: 17px; flex: none; color: var(--primary); }
+.fbar .date-pill input[type=date] { min-width: 0; width: auto; min-height: 0; padding: .35rem .15rem; border: 0; border-radius: 6px; background: transparent; box-shadow: none; color: var(--text); font-weight: 600; }
+.fbar .date-pill input[type=date]:focus { outline: none; box-shadow: none; }
+@media (max-width: 680px) {
+  .fbar-view { width: 100%; flex-wrap: wrap; }
+  .fbar-view button { flex: 1 1 auto; justify-content: center; padding: .5rem .7rem; }
+  .fbar-range { width: 100%; }
+  .fbar .date-pill { flex: 1 1 100%; }
+  .fbar .date-pill input[type=date] { flex: 1 1 0; min-width: 0; width: 100%; }
+  .fbar .f-search { flex: 1 1 100%; max-width: none; margin-left: 0; }
+}
+@media (prefers-reduced-motion: reduce) { .fbar-view button { transition: none; } }
+

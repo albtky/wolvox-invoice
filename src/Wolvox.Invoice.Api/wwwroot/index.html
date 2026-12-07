@@ -354,19 +354,32 @@
     </div>
 
     <section class="card filter-card">
-      <form id="inv-filter" class="filter-form" novalidate>
-        <label>Başlangıç<input id="f-from" type="date" required></label>
-        <label>Bitiş<input id="f-to" type="date" required></label>
-        <label class="f-search">Ara<input id="f-q" type="search" placeholder="Cari, fatura no, kesen, not…" autocomplete="off" maxlength="80"
-          title="Listelenen faturaları ve taslakları süzer (Türkçe harf farkı gözetilmez)"></label>
-        <button class="btn btn-primary" type="submit"><svg class="i"><use href="#i-search"/></svg><span>Listele</span></button>
-        <!-- WOLVOX'tan EDM'ye gönderilen faturaları da listeye ekler (salt okunur; seçim tarayıcıda hatırlanır) -->
-        <button id="f-wolvox" class="btn btn-soft toggle-btn" type="button" aria-pressed="false"
-          title="WOLVOX'ta kesilen faturaları da listeye ekle: EDM'ye gönderilenler ve henüz gönderilmemişler (EDM'ye taslak gönderilebilir)"><svg class="i"><use href="#i-refresh"/></svg><span>WOLVOX'taki faturalar</span></button>
-        <button id="f-uzd" class="btn btn-soft toggle-btn" type="button" aria-pressed="false" data-module="uzaktan-destek" hidden
-          title="Yalnız Uzaktan Destek panelinden gelen faturaları göster"><svg class="i"><use href="#i-headset"/></svg><span>Yalnız Uzaktan Destek</span></button>
-        <div class="seg seg-sm presets" id="f-presets" role="group" aria-label="Hazır aralıklar">
-          <button type="button" data-range="today">Bugün</button><button type="button" data-range="week">Bu hafta</button><button type="button" data-range="month">Bu ay</button><button type="button" data-range="last-month">Geçen ay</button><button type="button" data-range="30">Son 30 gün</button>
+      <form id="inv-filter" class="filter-form fbar" novalidate>
+        <!-- Liste türü: tek seçimli (seçim bu tarayıcıda hatırlanır) -->
+        <div class="seg fbar-view" id="f-view" role="group" aria-label="Liste türü">
+          <button type="button" data-v="kf" class="active" aria-pressed="true"
+            title="Kolay Fatura'dan kesilen faturalar"><svg class="i"><use href="#i-doc"/></svg><span>Kolay Fatura</span></button>
+          <button type="button" data-v="draft" aria-pressed="false"
+            title="Kaydedilmiş taslak faturalar (tarih aralığından bağımsız)"><svg class="i"><use href="#i-clock"/></svg><span>Taslak</span><span class="sayi" id="f-draft-count" hidden>0</span></button>
+          <button type="button" data-v="wolvox" aria-pressed="false"
+            title="WOLVOX'ta kesilen faturaları da listeye ekle: EDM'ye gönderilenler ve henüz gönderilmemişler (EDM'ye taslak gönderilebilir)"><svg class="i"><use href="#i-refresh"/></svg><span>WOLVOX'taki faturalar</span></button>
+          <button id="f-uzd" type="button" data-v="uzd" aria-pressed="false" data-module="uzaktan-destek" hidden
+            title="Yalnız Uzaktan Destek panelinden gelen faturaları göster"><svg class="i"><use href="#i-headset"/></svg><span>Yalnız Uzaktan Destek</span></button>
+        </div>
+        <div class="fbar-row">
+          <div class="fbar-range" id="f-range">
+            <div class="date-pill" title="Fatura tarihine göre aralık; değiştirince liste kendiliğinden yenilenir">
+              <svg class="i"><use href="#i-calendar"/></svg>
+              <input id="f-from" type="date" required aria-label="Başlangıç tarihi">
+              <span aria-hidden="true">–</span>
+              <input id="f-to" type="date" required aria-label="Bitiş tarihi">
+            </div>
+            <div class="seg seg-sm presets" id="f-presets" role="group" aria-label="Hazır aralıklar">
+              <button type="button" data-range="today">Bugün</button><button type="button" data-range="week">Bu hafta</button><button type="button" data-range="month">Bu ay</button><button type="button" data-range="last-month">Geçen ay</button><button type="button" data-range="30">Son 30 gün</button>
+            </div>
+          </div>
+          <label class="f-search"><span class="sr-only">Ara</span><input id="f-q" type="search" placeholder="Cari, fatura no, kesen, not…" autocomplete="off" maxlength="80"
+            title="Listelenen faturaları ve taslakları süzer (Türkçe harf farkı gözetilmez)"></label>
         </div>
       </form>
       <span id="f-error" class="error-text" role="alert"></span>
@@ -374,7 +387,7 @@
 
     <section id="inv-drafts-card" class="card list-card" hidden></section>
 
-    <section class="card list-card">
+    <section id="inv-list-card" class="card list-card">
       <div class="list-head" id="inv-summary"></div>
       <div id="inv-warnings"></div>
       <div id="inv-list"></div>
