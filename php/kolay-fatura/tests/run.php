@@ -416,5 +416,48 @@ for ($i = 0; $i < UserStore::DRAFT_LIMIT; $i++) {
 check('Taslak: sınırda yeni kimlik reddedilir, mevcut güncellenir', throws(fn () => $lim->saveDraft('default', ['id' => sprintf('%032x', 99999), 'savedAt' => 5] + $base, 'ali'))
     && $lim->saveDraft('default', ['id' => sprintf('%032x', 1), 'savedAt' => 9999] + $base, 'ali') === true);
 
+// ---- telefonla QR ile giriş: tek kullanımlık, süreli, yoklama sırrına bağlı, yanlış numara iptal eder ----
+$qs = UserStore::openInMemory();
+$qs->create('telefoncu', 'Telefon Kullanıcı', 'Uzun-ve-guclu-sifre-42', Totp::newSecret());
+$qUser = $qs->find('telefoncu');
+$q = $qs->qrLogins();
+$t0 = 1_800_000_000;
+$req = $q->start('10.0.0.5', 'Mozilla/5.0 (Windows NT 10.0) Chrome/130', $t0);
+check('QR: belirteç biçimi ve 2 haneli numara', preg_match(\KolayFatura\QrLogin::TOKEN_PATTERN, $req['token']) === 1
+    && preg_match('/^\d{2}$/D', $req['code']) === 1 && preg_match(\KolayFatura\QrLogin::ID_PATTERN, $req['id']) === 1);
+check('QR: bekliyor', $q->poll($req['id'], $req['poll'], $t0 + 1) === ['status' => 'pending']);
+check('QR: yanlış yoklama sırrı oturum alamaz', $q->poll($req['id'], \KolayFatura\QrLogin::randomToken(), $t0 + 1) === ['status' => 'expired']);
+$info = $q->info($req['token'], $t0 + 10);
+check('QR: bilgi üç farklı numara, biri doğru', $info !== null && count($info['choices']) === 3 && count(array_unique($info['choices'])) === 3
+    && in_array($req['code'], $info['choices'], true) && $info['ip'] === '10.0.0.5' && $info['expires_in'] === 110);
+check('QR: bilinmeyen / bozuk belirteç', $q->info(\KolayFatura\QrLogin::randomToken(), $t0) === null && $q->info("x' OR 1=1", $t0) === null);
+check('QR: süresi dolan istek onaylanamaz', $q->approve($req['token'], $req['code'], $qUser, '10.0.0.9', $t0 + \KolayFatura\QrLogin::QR_TTL_SECONDS + 1) === 'NOT_FOUND');
+check('QR: doğru numara onaylar', $q->approve($req['token'], $req['code'], $qUser, '10.0.0.9', $t0 + 20) === 'OK');
+check('QR: onaylanan istek ikinci kez onaylanamaz', $q->approve($req['token'], $req['code'], $qUser, '10.0.0.9', $t0 + 21) === 'NOT_FOUND'
+    && $q->info($req['token'], $t0 + 21) === null);
+$p1 = $q->poll($req['id'], $req['poll'], $t0 + 22);
+check('QR: yoklama onayı tüketir (kullanıcı + damga)', $p1['status'] === 'approved' && $p1['user_id'] === (int)$qUser['id'] && $p1['stamp'] === $qUser['security_stamp']);
+check('QR: tek kullanımlık (ikinci yoklama oturum açmaz)', $q->poll($req['id'], $req['poll'], $t0 + 23)['status'] === 'expired');
+$bad = $q->start('10.0.0.5', 'ua', $t0);
+$wrong = (string)(((int)$bad['code'] - 10 + 1) % 90 + 10);
+check('QR: yanlış numara isteği iptal eder', $q->approve($bad['token'], $wrong, $qUser, '10.0.0.9', $t0 + 5) === 'BAD_CODE'
+    && $q->approve($bad['token'], $bad['code'], $qUser, '10.0.0.9', $t0 + 6) === 'NOT_FOUND'
+    && $q->poll($bad['id'], $bad['poll'], $t0 + 7) === ['status' => 'rejected']);
+$rej = $q->start('10.0.0.5', 'ua', $t0);
+check('QR: telefondan reddedilir', $q->reject($rej['token'], $t0 + 3) && $q->poll($rej['id'], $rej['poll'], $t0 + 4) === ['status' => 'rejected']);
+$late = $q->start('10.0.0.5', 'ua', $t0);
+$q->approve($late['token'], $late['code'], $qUser, '10.0.0.9', $t0 + 100);
+check('QR: onaylanıp geç yoklanan istek oturum açmaz', $q->poll($late['id'], $late['poll'], $t0 + \KolayFatura\QrLogin::QR_TTL_SECONDS
+    + \KolayFatura\QrLogin::CONSUME_GRACE_SECONDS + 1)['status'] === 'expired');
+$exp = $q->start('10.0.0.5', 'ua', $t0);
+check('QR: süresi dolan bekleyen istek', $q->poll($exp['id'], $exp['poll'], $t0 + \KolayFatura\QrLogin::QR_TTL_SECONDS + 1)['status'] === 'expired');
+$old = $q->start('10.0.0.5', 'ua', $t0);
+$q->start('10.0.0.5', 'ua', $t0 + 2 * 3600);
+check('QR: eski istekler temizlenir', $q->poll($old['id'], $old['poll'], $t0 + 2 * 3600)['status'] === 'expired');
+check('Ayar: QR ile giriş varsayılan açık, QR_LOGIN=false kapatır',
+    Config::fromEnv(['GATEWAY_URL' => 'https://s.ornek.test', 'GATEWAY_API_KEY' => str_repeat('k', 40)], '/app')->qrLogin === true
+    && Config::fromEnv(['GATEWAY_URL' => 'https://s.ornek.test', 'GATEWAY_API_KEY' => str_repeat('k', 40), 'QR_LOGIN' => 'false'], '/app')->qrLogin === false);
+check('Sayfa adresleri: QR onay sayfası', Page::withAddresses('<meta name="kf-qr" content="">') === '<meta name="kf-qr" content="qr.php">');
+
 echo "Başarılı: $passed, Başarısız: $failed", PHP_EOL;
 exit($failed === 0 ? 0 : 1);

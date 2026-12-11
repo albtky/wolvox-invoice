@@ -76,7 +76,7 @@ chmod 600 "$WORK/api/.env"
 APP="$WORK/php/app"
 cp -r "$ROOT/php/kolay-fatura" "$APP"
 mkdir -p "$APP/templates" "$APP/data"
-cp "$ROOT/src/Wolvox.Invoice.Api/wwwroot/index.html" "$ROOT/src/Wolvox.Invoice.Api/wwwroot/login.html" "$APP/templates/"
+cp "$ROOT/src/Wolvox.Invoice.Api/wwwroot/index.html" "$ROOT/src/Wolvox.Invoice.Api/wwwroot/login.html" "$ROOT/src/Wolvox.Invoice.Api/wwwroot/qr.html" "$APP/templates/"
 for d in css js img; do rm -rf "$APP/public/$d"; cp -r "$ROOT/src/Wolvox.Invoice.Api/wwwroot/$d" "$APP/public/$d"; done
 cat > "$APP/.env" <<EOF
 GATEWAY_URL=http://127.0.0.1:$GW_PORT

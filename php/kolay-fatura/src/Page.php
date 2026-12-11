@@ -10,7 +10,7 @@ namespace KolayFatura;
 final class Page
 {
     /** @var array<string, string> */
-    public const ADDRESSES = ['kf-api' => 'api.php?r=', 'kf-login' => 'login.php', 'kf-home' => 'index.php'];
+    public const ADDRESSES = ['kf-api' => 'api.php?r=', 'kf-login' => 'login.php', 'kf-home' => 'index.php', 'kf-qr' => 'qr.php'];
 
     public static function render(string $template): never
     {

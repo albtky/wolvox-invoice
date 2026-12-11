@@ -138,6 +138,14 @@ Giriş ekranının 2. adımında Authenticator ve WhatsApp'ın yanında **E-post
 2. Kullanıcının adresini tanımlayın (terminal yoksa yerelde .NET'le, sonra `users.db` yüklenir): `web-user email emrullahyz ad@firma.com` (ya da `php bin/kf-user.php email emrullahyz ad@firma.com`; `--remove` kaldırır; adres değişince açık oturumlar kapanır).
 3. Giriş ekranında "Devam" → **E-posta** → "Kodu e-postaya gönder" → gelen kodu yazın. Gönderilemezse ekranda SMTP durumu görünür (şifre/adres yazılmaz), `kf-user audit` / `web_audit` `login_email` `SEND_FAILED`.
 
+### Telefonla QR okutarak giriş (2026-12-11)
+
+Giriş ekranında kullanıcı adı / şifre formunun altında **"Telefonla QR okutarak giriş"**: bilgisayarda bir QR kodu ve 2 haneli bir numara çıkar. Kolay Fatura'da **oturumu açık** telefonun kamerasıyla QR okutulur → telefonda `qr.php` onay sayfası açılır (bilgisayarın IP'si, tarayıcısı, hesap, kalan süre) → kullanıcı bilgisayardaki numarayı üç seçenek arasından seçer → bilgisayar (2 sn'de bir yoklar) telefonun kullanıcısıyla oturum açar. Telefonda oturum kapalıysa QR önce giriş ekranına götürür (`login.php?qr=…`), girişten sonra onay sayfasına döner. Şifreyle giriş aynen kalır.
+
+- **Güvenlik:** istek 2 dk geçerli ve **tek kullanımlık**; QR belirteci ve yoklama sırrı 256 bit rastgele, veritabanında yalnızca SHA-256 özeti (`users.db` → `qr_logins`). Yoklama sırrı yalnızca isteği açan tarayıcının oturumunda durur: QR'ı gören başka bir tarayıcı oturum alamaz. **Numara eşleştirme:** yanlış numara isteği iptal eder (tahminle onay yok; QR'ı başka bir sayfadan okutturma girişimine karşı ek kontrol). Telefonda "Reddet, ben değilim" isteği iptal eder. Onaydan sonra şifre / 2FA değişir ya da hesap pasifleşirse (güvenlik damgası) oturum açılmaz. CSRF her iki tarafta; deneme sınırları: IP başına 5 dk'da 20 istek / 240 yoklama, telefon kullanıcısı başına 5 dk'da 30 işlem. İşlem kaydı `web_audit`: `login_qr` (`START`, `APPROVED`, `BAD_CODE`, `REJECTED`, `NOT_FOUND`, `STALE`) ve `login` `OK (qr)`.
+- **Kapatmak:** `.env` `QR_LOGIN=false` (seçenek giriş ekranından kalkar, uçlar 404).
+- QR ile açılan oturum, telefondaki oturumun 2FA'sına dayanır (bilgisayarda ayrıca kod istenmez). Yalnızca PHP sürümünde; .NET arayüzünde seçenek görünmez.
+
 #### Ayarlar sayfası (2026-10-14): posta sunucusu ve kullanıcılar tarayıcıdan
 
 Kullanıcı adına tıklayınca **Ayarlar** açılır (yalnızca PHP sürümü). Herkes kendi hesabını görür; **yöneticiler** ayrıca şunları yapar:
@@ -165,7 +173,7 @@ Yerel deneme: `python -I tests/fake_smtp.py 2526` + `KF_SMTP_TEST_PORT=2526 php 
 | Katman | Uygulama |
 |---|---|
 | Aktarım | HTTPS zorunlu: localhost dışında HTTP isteği yönlendirilir, API reddeder. HSTS açık. Geçide yalnızca HTTPS; sertifika doğrulanır (`GATEWAY_CA_FILE` yalnızca özel CA için) |
-| Giriş | Şifre PBKDF2-SHA256 600.000 tur, en az 12 karakter. TOTP iki adımlı doğrulama (aynı kod iki kez geçmez). 5 hatada 15 dk kilit. IP başına 5 dk'da 10 deneme. Hata nedeni ekranda söylenmez |
+| Giriş | Şifre PBKDF2-SHA256 600.000 tur, en az 12 karakter. TOTP iki adımlı doğrulama (aynı kod iki kez geçmez). 5 hatada 15 dk kilit. IP başına 5 dk'da 10 deneme. Hata nedeni ekranda söylenmez. Telefonla QR girişi: 2 dk, tek kullanımlık, numara eşleştirmeli, isteği açan oturuma bağlı |
 | Oturum | `__Host-kf` çerezi (HttpOnly, Secure, SameSite=Strict). İşlemsiz 30 dk, mutlak 12 saat. Girişte oturum kimliği yenilenir. Şifre/2FA değişimi ve pasifleştirme açık oturumları düşürür. Oturum dosyaları `kolay-fatura/data/sessions` altında (paylaşımlı /tmp değil) |
 | İstek | CSRF belirteci (`X-CSRF-TOKEN`) + Origin / Sec-Fetch-Site denetimi. Gövde en fazla 256 KB. Kullanıcı başına dakikada 300 istek, 20 yapay zekâ isteği |
 | Başlıklar | CSP (`script-src 'self'`, satır içi betik/stil yok), X-Frame-Options DENY, nosniff, Referrer-Policy no-referrer, noindex |

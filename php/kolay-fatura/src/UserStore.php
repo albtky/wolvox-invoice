@@ -118,6 +118,14 @@ final class UserStore
         ]));
     }
 
+    private ?QrLogin $qr = null;
+
+    /** Telefonla QR okutarak giriş istekleri (aynı veritabanı). */
+    public function qrLogins(): QrLogin
+    {
+        return $this->qr ??= new QrLogin($this->db);
+    }
+
     public static function usernameProblem(string $username): ?string
     {
         return preg_match('/^[A-Za-z0-9._-]{3,32}$/D', $username) ? null : 'Kullanıcı adı 3-32 karakter: harf, rakam, . _ -';

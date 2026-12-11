@@ -4,6 +4,7 @@ declare(strict_types=1);
 /*
  * Tarayıcının çağırdığı uçlar (api.php?r=/...). Sözleşme .NET web arayüzünün /web/api uçlarıyla aynı; aynı app.js kullanır.
  *   Yerel (PHP):  GET /csrf · POST /login/whatsapp · POST /login/email (kod gönder) · POST /login · POST /logout · GET /me (kullanıcı + geçidin çalışma ayarları)
+ *                 · POST /login/qr/start|poll (bilgisayar: telefonla QR ile giriş) · GET /qr/info · POST /qr/approve|reject (telefon: onay)
  *   Geçide aktarılan: GET /customers · GET /stocks · GET /rate · POST /parse · POST /preview · POST /invoices · GET /invoices/recent
  *                     · GET /invoices?from=&to=[&include=wolvox] (faturalar sayfası; include=wolvox WOLVOX'tan gönderilenler)
  *                     · GET /invoices/WEB-<id>/pdf ya da WX-<BLKODU>/pdf (EDM'deki PDF, ikili içerik)
@@ -30,6 +31,7 @@ use KolayFatura\Http;
 use KolayFatura\Session;
 use KolayFatura\UserStore;
 use KolayFatura\Mailer;
+use KolayFatura\QrLogin;
 use KolayFatura\WhatsApp;
 
 const MAX_BODY_BYTES = 256 * 1024;
@@ -82,7 +84,7 @@ if ($method === 'GET' && $route === '/csrf') {
     // whatsapp: giriş ekranında "WhatsApp ile kod" seçeneği gösterilsin mi (yapılandırıldıysa)
     // totp: doğrulama kodu adımı gösterilsin mi (2FA zorunluysa)
     Http::json(['token' => Session::csrfToken(), 'whatsapp' => $config->whatsappEnabled(), 'email' => kf_mail_config()->emailEnabled(),
-        'totp' => $config->requireTotp]);
+        'totp' => $config->requireTotp, 'qr' => $config->qrLogin]);
 }
 
 /** Giriş gövdesi: kullanıcı adı + şifre metin ve sınırlı uzunlukta. @return array{0: string, 1: string, 2: array<string, mixed>} */
@@ -202,6 +204,48 @@ if ($method === 'POST' && $route === '/login') {
     Http::json(['username' => $user['username'], 'display_name' => $user['display_name']]);
 }
 
+// ---------- telefonla QR okutarak giriş: bilgisayar tarafı (oturumsuz) ----------
+// 1) POST /login/qr/start: yeni istek (QR adresi + 2 haneli eşleşme numarası). Yoklama sırrı yalnızca bu tarayıcının oturumunda durur.
+// 2) POST /login/qr/poll: telefon onayladıysa istek tek kez tüketilir ve bu tarayıcıda oturum açılır.
+if ($method === 'POST' && ($route === '/login/qr/start' || $route === '/login/qr/poll')) {
+    if (!$config->qrLogin) {
+        Http::error('NOT_FOUND', 'QR ile giriş açık değil.', 404);
+    }
+    requireCsrf();
+    $qr = $users->qrLogins();
+    if ($route === '/login/qr/start') {
+        limit('qr-start:' . $ip, 20, 300);
+        $req = $qr->start($ip, (string)($_SERVER['HTTP_USER_AGENT'] ?? ''));
+        $_SESSION['qr'] = ['id' => $req['id'], 'poll' => $req['poll']];
+        $base = rtrim(str_replace('\\', '/', dirname((string)($_SERVER['SCRIPT_NAME'] ?? '/api.php'))), '/');
+        $url = (Http::isHttps($config) ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? Http::host()) . $base . '/qr.php?t=' . $req['token'];
+        $users->audit(null, 'login_qr', 'START', $req['id'], $ip);
+        Http::json(['url' => $url, 'code' => $req['code'], 'expires_in' => QrLogin::QR_TTL_SECONDS, 'poll_every' => 2]);
+    }
+    limit('qr-poll:' . $ip, 240, 300);
+    $pending = $_SESSION['qr'] ?? null;
+    if (!is_array($pending) || !is_string($pending['id'] ?? null) || !is_string($pending['poll'] ?? null)) {
+        Http::json(['status' => 'expired']);
+    }
+    $res = $qr->poll($pending['id'], $pending['poll']);
+    if ($res['status'] === 'pending') {
+        Http::json(['status' => 'pending']);
+    }
+    unset($_SESSION['qr']);
+    if ($res['status'] !== 'approved') {
+        Http::json(['status' => $res['status']]);
+    }
+    $qrUser = $users->findById($res['user_id']);
+    // Onaydan sonra şifre / 2FA değiştiyse ya da hesap pasifleştiyse oturum açılmaz
+    if ($qrUser === null || (int)$qrUser['active'] !== 1 || !hash_equals((string)$qrUser['security_stamp'], $res['stamp'])) {
+        $users->audit($qrUser['username'] ?? null, 'login_qr', 'STALE', $pending['id'], $ip);
+        Http::json(['status' => 'expired']);
+    }
+    Session::login($qrUser);
+    $users->audit((string)$qrUser['username'], 'login', 'OK (qr)', $pending['id'], $ip);
+    Http::json(['status' => 'approved', 'username' => $qrUser['username'], 'display_name' => $qrUser['display_name']]);
+}
+
 // ---------- oturumlu uçlar ----------
 // Ekranın kendi kendine yaptığı yoklama (yalnız GET): işlemsizlik süresini uzatmaz, oturum kilidini tutmaz
 $auto = $method === 'GET' && (($_SERVER['HTTP_X_KF_AUTO'] ?? '') === '1' || $route === '/uzd/changes');
@@ -222,6 +266,45 @@ if ($method === 'POST' && $route === '/logout') {
     $users->audit($username, 'logout', 'OK', null, $ip);
     Session::logout();
     Http::json(['ok' => true]);
+}
+
+// ---------- telefonla QR okutarak giriş: telefon tarafı (oturumu açık kullanıcı onaylar) ----------
+// GET /qr/info?t=… (bilgisayarın IP'si / tarayıcısı + üç numara) · POST /qr/approve {t, code} · POST /qr/reject {t}
+if (($method === 'GET' && $route === '/qr/info') || ($method === 'POST' && ($route === '/qr/approve' || $route === '/qr/reject'))) {
+    if (!$config->qrLogin) {
+        Http::error('NOT_FOUND', 'QR ile giriş açık değil.', 404);
+    }
+    limit('qr-phone:' . (int)$user['id'], 30, 300);
+    $qr = $users->qrLogins();
+    $gone = static fn() => Http::error('QR_EXPIRED', 'Bu QR kodunun süresi dolmuş ya da kullanılmış. Bilgisayarda yeni QR kodu açıp tekrar okutun.', 410);
+    if ($method === 'GET') {
+        $info = $qr->info((string)($_GET['t'] ?? ''));
+        if ($info === null) {
+            $gone();
+        }
+        Http::json($info + ['username' => $username, 'display_name' => $user['display_name']]);
+    }
+    [$b] = body();
+    $t = $b['t'] ?? null;
+    if (!is_string($t) || preg_match(QrLogin::TOKEN_PATTERN, $t) !== 1) {
+        Http::error('VALIDATION_ERROR', 'QR kodu geçersiz.', 400);
+    }
+    if ($route === '/qr/reject') {
+        $qr->reject($t);
+        $users->audit($username, 'login_qr', 'REJECTED', null, $ip);
+        Http::json(['ok' => true]);
+    }
+    $code = $b['code'] ?? null;
+    if (!is_string($code) || preg_match('/^\d{2}$/D', $code) !== 1) {
+        Http::error('VALIDATION_ERROR', 'Numara geçersiz.', 400);
+    }
+    $result = $qr->approve($t, $code, $user, $ip);
+    $users->audit($username, 'login_qr', $result === 'OK' ? 'APPROVED' : $result, null, $ip);
+    match ($result) {
+        'OK' => Http::json(['ok' => true]),
+        'BAD_CODE' => Http::error('QR_BAD_CODE', 'Seçtiğiniz numara bilgisayardakiyle aynı değil; giriş isteği iptal edildi. Bilgisayarda yeni QR kodu açın.', 400),
+        default => $gone(),
+    };
 }
 
 // Şirket seçimi: tarayıcı X-Company gönderir (001, 007 …); yalnızca biçimi doğrulanır, geçerli şirketleri geçit bilir (bilinmeyen → 400)
