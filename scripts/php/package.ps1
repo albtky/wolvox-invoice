@@ -13,7 +13,7 @@ $www = Join-Path $repo 'src\Wolvox.Invoice.Api\wwwroot'
 
 function Copy-Ui([string]$templates, [string]$public) {
     New-Item -ItemType Directory -Force $templates | Out-Null
-    Copy-Item (Join-Path $www 'index.html'), (Join-Path $www 'login.html') $templates -Force
+    Copy-Item (Join-Path $www 'index.html'), (Join-Path $www 'login.html'), (Join-Path $www 'qr.html') $templates -Force
     foreach ($d in 'css', 'js', 'img') {
         $target = Join-Path $public $d
         if (Test-Path $target) { Remove-Item $target -Recurse -Force }

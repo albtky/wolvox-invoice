@@ -1466,3 +1466,24 @@ ul.pd-list { margin: .4rem 0 0; padding-left: 1.2rem; display: flex; flex-direct
 }
 @media (prefers-reduced-motion: reduce) { .fbar-view button { transition: none; } }
 
+
+/* ---------- telefonla QR okutarak giriş (giriş ekranı + telefondaki onay sayfası qr.html) ---------- */
+#login-form[hidden], .qr-alt[hidden], .qr-login[hidden], .qr-approve [hidden] { display: none; }
+.qr-alt { display: flex; flex-direction: column; gap: .7rem; margin-top: 1.1rem; }
+.qr-alt-or { display: flex; align-items: center; gap: .7rem; color: var(--muted); font-size: .8rem; }
+.qr-alt-or::before, .qr-alt-or::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+.qr-alt .btn .i { margin-right: .45rem; }
+.qr-login { display: flex; flex-direction: column; align-items: center; gap: .8rem; }
+.qr-login-frame { width: 220px; max-width: 100%; aspect-ratio: 1; border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; background: #fff; line-height: 0; transition: opacity .2s; }
+.qr-login-frame.expired { opacity: .18; }
+.qr-login-code { display: flex; flex-direction: column; align-items: center; gap: .15rem; color: var(--muted); font-size: .85rem; }
+.qr-login-code strong { font-size: 2.2rem; line-height: 1.1; letter-spacing: .12em; color: var(--text); font-variant-numeric: tabular-nums; }
+.qr-login-steps { margin: 0; padding-left: 1.2rem; font-size: .85rem; color: var(--text-2); display: flex; flex-direction: column; gap: .3rem; align-self: stretch; }
+.qr-login-status { text-align: center; min-height: 1.2em; }
+.qr-login .alert { align-self: stretch; margin: 0; }
+.qr-approve { display: flex; flex-direction: column; gap: 1rem; }
+.qr-approve dl { display: grid; grid-template-columns: auto 1fr; gap: .35rem .8rem; margin: 0; font-size: .88rem; }
+.qr-approve dt { color: var(--muted); }
+.qr-approve dd { margin: 0; overflow-wrap: anywhere; }
+.qr-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .6rem; }
+.qr-choices .btn { font-size: 1.6rem; font-weight: 700; min-height: 64px; letter-spacing: .08em; font-variant-numeric: tabular-nums; }

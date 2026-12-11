@@ -89,6 +89,17 @@
   const meta = (name, def) => document.querySelector(`meta[name="${name}"]`)?.content || def;
   const API = meta("kf-api", "/web/api"), HOME = meta("kf-home", "/");
   const apiUrl = (route) => API.endsWith("=") ? API + encodeURIComponent(route) : API + route;
+  // Telefonla QR girişi: onay sayfası (PHP qr.php; .NET'te boş → özellik kapalı). Telefon QR'ı okutup oturumu kapalıysa buraya
+  // login.php?qr=<belirteç> ile gelir: girişten sonra ana sayfa yerine onay sayfasına döner.
+  const QR_PAGE = meta("kf-qr", "");
+  const QR_TOKEN = /^[A-Za-z0-9_-]{43}$/;
+  const qrParam = new URLSearchParams(location.search).get("qr");
+  const AFTER_LOGIN = QR_PAGE && qrParam && QR_TOKEN.test(qrParam) ? QR_PAGE + "?t=" + encodeURIComponent(qrParam) : HOME;
+  let qrEnabled = false;
+  const SUB_TEXT = AFTER_LOGIN !== HOME
+    ? "Bilgisayardaki girişi onaylamak için önce bu telefonda oturum açın."
+    : "Hesabınız ve doğrulama kodunuzla devam edin.";
+  if (AFTER_LOGIN !== HOME && $("login-sub")) $("login-sub").textContent = SUB_TEXT;
 
   async function token() {
     const r = await fetch(apiUrl("/csrf"), { credentials: "same-origin" });
@@ -103,6 +114,9 @@
     if (!needCode) $("login-btn").textContent = "Giriş yap";
     // Sıra: E-posta, WhatsApp, Authenticator; açık olan ilk kanal varsayılan (kod 2. adıma geçince kendiliğinden gönderilir)
     if (mail) setMethod("email"); else if (wa) setMethod("whatsapp");
+    // QR ile giriş seçeneği: sunucu açıksa ve bu sayfa telefonun QR onayı için açılmadıysa
+    qrEnabled = j.qr === true && !!QR_PAGE && AFTER_LOGIN === HOME;
+    $("qr-alt").hidden = !qrEnabled || step !== 1;
   }
 
   function setStep(n) {
@@ -114,8 +128,9 @@
     $("login-back").hidden = !second;
     for (const id of ["username", "password"]) $(id).readOnly = second;
     const sub = $("login-sub");
-    if (sub) sub.textContent = second ? ($("username").value.trim() + " hesabı için doğrulama kodunu girin.") : "Hesabınız ve doğrulama kodunuzla devam edin.";
+    if (sub) sub.textContent = second ? ($("username").value.trim() + " hesabı için doğrulama kodunu girin.") : SUB_TEXT;
     $("login-btn").textContent = second || !needCode ? "Giriş yap" : "Devam";
+    $("qr-alt").hidden = !qrEnabled || second;
     if (second) {
       if (CHANNELS[method]) sendCode(); else focusOtp();
     } else {
@@ -237,7 +252,7 @@
       };
       if (method !== "totp") body.method = method;   // .NET girişi yöntem alanını bilmez; yalnızca WhatsApp / e-postada gönderilir
       const { r, j } = await post("/login", body);
-      if (r.ok) { location.replace(HOME); return; }
+      if (r.ok) { location.replace(AFTER_LOGIN); return; }
       if (r.status === 429) showError("Çok fazla deneme. Birkaç dakika sonra tekrar deneyin.");
       else showError((j.errors && j.errors[0]) || "Giriş başarısız.");
       // Hangi alanın hatalı olduğu söylenmez: şifre ve kod yeniden istenir
@@ -250,6 +265,109 @@
       btn.disabled = false;
     }
   });
+
+  // ----- Telefonla QR okutarak giriş -----
+  // Bilgisayar bir istek açar (QR + 2 haneli numara), telefondaki oturum onaylar, bu sayfa yoklayıp onayı görünce ana sayfaya geçer.
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  let qrPollTimer = null, qrTickTimer = null, qrRun = 0;
+
+  function qrSvg(text) {
+    const qr = qrcode(0, "M");
+    qr.addData(text, "Byte");
+    qr.make();
+    const n = qr.getModuleCount(), margin = 4, size = n + margin * 2;
+    let path = "";
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (qr.isDark(y, x)) path += "M" + (x + margin) + " " + (y + margin) + "h1v1h-1z";
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 " + size + " " + size);
+    svg.setAttribute("class", "qr-svg");
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", "Giriş QR kodu");
+    svg.setAttribute("shape-rendering", "crispEdges");
+    const bg = document.createElementNS(SVG_NS, "rect");
+    for (const [k, v] of [["width", size], ["height", size], ["fill", "#ffffff"]]) bg.setAttribute(k, v);
+    const dark = document.createElementNS(SVG_NS, "path");
+    dark.setAttribute("d", path); dark.setAttribute("fill", "#000000");
+    svg.append(bg, dark);
+    return svg;
+  }
+
+  function qrStop() {
+    qrRun++;   // süren yoklama yanıtları yok sayılır
+    clearTimeout(qrPollTimer);
+    clearInterval(qrTickTimer);
+  }
+
+  function qrShowPanel(show) {
+    $("qr-panel").hidden = !show;
+    form.hidden = show;
+    $("qr-alt").hidden = show || !qrEnabled;
+    const sub = $("login-sub");
+    if (sub) sub.textContent = show ? "Telefonunuzla QR kodu okutarak bu bilgisayarda oturum açın." : SUB_TEXT;
+    if (!show) { qrStop(); $("qr-frame").replaceChildren(); }
+  }
+
+  function qrEnd(message, isError) {
+    qrStop();
+    $("qr-frame").classList.add("expired");
+    $("qr-code").textContent = "--";
+    $("qr-status").textContent = isError ? "" : message;
+    $("qr-error").textContent = message;
+    $("qr-error").hidden = !isError;
+    $("qr-refresh").hidden = false;
+    $("qr-refresh").focus();
+  }
+
+  async function qrStart() {
+    qrStop();
+    const run = qrRun;
+    qrShowPanel(true);
+    $("qr-error").hidden = true;
+    $("qr-refresh").hidden = true;
+    $("qr-frame").classList.remove("expired");
+    $("qr-frame").replaceChildren();
+    $("qr-code").textContent = "--";
+    $("qr-status").textContent = "QR kodu hazırlanıyor…";
+    let res;
+    try { res = await post("/login/qr/start", {}); } catch { res = null; }
+    if (run !== qrRun) return;
+    if (!res || !res.r.ok || !res.j.url) {
+      qrEnd((res && res.j.errors && res.j.errors[0]) || "QR kodu hazırlanamadı; sunucuya ulaşılamadı.", true);
+      return;
+    }
+    const j = res.j;
+    try { $("qr-frame").replaceChildren(qrSvg(j.url)); } catch { qrEnd("QR kodu çizilemedi.", true); return; }
+    $("qr-code").textContent = j.code;
+    const until = Date.now() + (j.expires_in || 120) * 1000;
+    const tick = () => {
+      const left = Math.ceil((until - Date.now()) / 1000);
+      if (left <= 0) { qrEnd("QR kodunun süresi doldu. Yeni kod alabilirsiniz.", false); return; }
+      $("qr-status").textContent = "Telefonun onayı bekleniyor… (" + left + " sn)";
+    };
+    tick();
+    qrTickTimer = setInterval(tick, 1000);
+    const every = Math.max(1, j.poll_every || 2) * 1000;
+    const poll = async () => {
+      let r2;
+      try { r2 = await post("/login/qr/poll", {}); } catch { r2 = null; }
+      if (run !== qrRun) return;
+      const st = r2 && r2.r.ok ? r2.j.status : null;
+      if (st === "approved") {
+        qrStop();
+        $("qr-status").textContent = "Onaylandı, oturum açılıyor…";
+        location.replace(HOME);
+        return;
+      }
+      if (st === "rejected") { qrEnd("Giriş isteği telefonda reddedildi ya da yanlış numara seçildi.", true); return; }
+      if (st === "expired") { qrEnd("QR kodunun süresi doldu. Yeni kod alabilirsiniz.", false); return; }
+      qrPollTimer = setTimeout(poll, st === "pending" ? every : every * 2);   // ağ hatası / sınır: biraz daha seyrek dene
+    };
+    qrPollTimer = setTimeout(poll, every);
+  }
+
+  $("qr-open").addEventListener("click", () => { err.hidden = true; qrStart(); });
+  $("qr-refresh").addEventListener("click", qrStart);
+  $("qr-close").addEventListener("click", () => { qrShowPanel(false); $("username").focus(); });
 
   token().catch(() => {});
 })();

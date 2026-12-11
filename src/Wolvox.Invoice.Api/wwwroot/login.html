@@ -8,10 +8,12 @@
   <!-- Sunucu adresleri: .NET arayüzünde bu değerler; PHP sürümü sayfayı verirken değiştirir (php/kolay-fatura) -->
   <meta name="kf-api" content="web/api">
   <meta name="kf-home" content="./">
+  <!-- Telefonla QR ile giriş onay sayfası: yalnızca PHP sürümünde (qr.php); .NET'te boş, özellik görünmez -->
+  <meta name="kf-qr" content="">
   <title>Giriş · MilaERP - Prodos</title>
   <link rel="icon" type="image/svg+xml" href="img/mila-favicon.svg">
   <script src="js/theme.js?v=2"></script>
-  <link rel="stylesheet" href="css/app.css?v=8">
+  <link rel="stylesheet" href="css/app.css?v=9">
   <link rel="stylesheet" href="css/theme-soft.css">
   <link rel="stylesheet" href="css/theme-mila.css?v=4">
 </head>
@@ -73,10 +75,28 @@
           <button id="login-btn" class="btn btn-primary btn-lg btn-block" type="submit">Devam</button>
           <button id="login-back" class="btn-link login-back" type="button" hidden>← Kullanıcı adı / şifreyi değiştir</button>
         </form>
+        <!-- Telefonla QR okutarak giriş: yalnızca sunucu açık bildirirse görünür (/csrf → qr) -->
+        <div class="qr-alt" id="qr-alt" hidden>
+          <span class="qr-alt-or">ya da</span>
+          <button type="button" id="qr-open" class="btn btn-soft btn-block"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 17h3v3h-3z"/></svg>Telefonla QR okutarak giriş</button>
+        </div>
+        <section class="qr-login" id="qr-panel" hidden>
+          <div class="qr-login-frame" id="qr-frame" aria-label="Giriş QR kodu"></div>
+          <div class="qr-login-code">Telefonda bu numarayı seçin<strong id="qr-code" aria-live="polite">--</strong></div>
+          <ol class="qr-login-steps">
+            <li>Kolay Fatura'da oturumu açık telefonunuzun kamerasıyla QR kodu okutun.</li>
+            <li>Telefonda açılan sayfada yukarıdaki numarayı seçin; bu bilgisayarda oturum kendiliğinden açılır.</li>
+          </ol>
+          <p class="field-hint qr-login-status" id="qr-status" role="status"></p>
+          <p id="qr-error" class="alert alert-error" hidden></p>
+          <button type="button" id="qr-refresh" class="btn btn-primary btn-block" hidden>Yeni QR kodu</button>
+          <button type="button" id="qr-close" class="btn-link login-back">← Kullanıcı adı ve şifreyle giriş</button>
+        </section>
         <p class="login-foot">Şifrenizi unuttuysanız ya da hesabınız kilitlendiyse yöneticinize başvurun.</p>
       </div>
     </main>
   </div>
-  <script src="js/login.js?v=3"></script>
+  <script src="js/lib/qrcode.js"></script>
+  <script src="js/login.js?v=4"></script>
 </body>
 </html>

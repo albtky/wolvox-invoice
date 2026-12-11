@@ -43,6 +43,8 @@ final class Config
         /** @var list<string> */
         public readonly array $adminUsers = [],
         public readonly string $appSecret = '',
+        // Telefonla QR okutarak giriş (varsayılan açık; QR_LOGIN=false ile kapanır)
+        public readonly bool $qrLogin = true,
     ) {
     }
 
@@ -121,6 +123,7 @@ final class Config
             $env['MAIL_SMTP_PASSWORD'] ?? '',
             array_values(array_filter(array_map(static fn(string $u): string => strtolower(trim($u)), explode(',', $env['ADMIN_USERS'] ?? '')))),
             trim($env['APP_SECRET'] ?? ''),
+            $bool('QR_LOGIN', true),
         );
         if ($validate) {
             $config->validate();

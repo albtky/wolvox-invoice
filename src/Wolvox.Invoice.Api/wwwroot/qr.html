@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="color-scheme" content="light">
+  <!-- Telefonla QR ile giriş: onay sayfası. Yalnızca PHP sürümünde (qr.php oturumu denetleyip bu şablonu verir). -->
+  <meta name="kf-api" content="web/api">
+  <meta name="kf-home" content="./">
+  <meta name="kf-login" content="login.html">
+  <title>Girişi onayla · MilaERP - Prodos</title>
+  <link rel="icon" type="image/svg+xml" href="img/mila-favicon.svg">
+  <script src="js/theme.js?v=2"></script>
+  <link rel="stylesheet" href="css/app.css?v=9">
+  <link rel="stylesheet" href="css/theme-soft.css">
+  <link rel="stylesheet" href="css/theme-mila.css?v=4">
+</head>
+<body>
+  <div class="login-page">
+    <aside class="login-aside">
+      <div class="brand">
+        <img class="brand-logo-white logo-default-login" src="img/kolay-fatura-logo-beyaz.png" alt="Kolay Fatura" width="203" height="48">
+        <img class="brand-logo-white logo-mila-login" src="img/mila-erp-logo-white.svg?v=2" alt="MilaERP – business solutions" width="233" height="60">
+      </div>
+      <div>
+        <h2>Bilgisayarda telefonunuzla oturum açın.</h2>
+        <p>Giriş ekranındaki QR kodunu okuttunuz. Numarayı seçtiğinizde o bilgisayarda sizin hesabınızla oturum açılır.</p>
+      </div>
+      <footer>© PRODOS BİLİŞİM</footer>
+    </aside>
+
+    <main class="login-main">
+      <div class="login-card qr-approve" id="qr-approve">
+        <h1 id="qa-title">Girişi onayla</h1>
+        <p id="qa-sub" class="field-hint">Giriş isteği yükleniyor…</p>
+
+        <div id="qa-request" hidden>
+          <dl>
+            <dt>Hesap</dt><dd id="qa-user"></dd>
+            <dt>Bilgisayar IP</dt><dd id="qa-ip"></dd>
+            <dt>Tarayıcı</dt><dd id="qa-ua"></dd>
+            <dt>Kalan süre</dt><dd id="qa-left"></dd>
+          </dl>
+        </div>
+
+        <div id="qa-pick" hidden>
+          <p class="field-label">Bilgisayarın ekranındaki numarayı seçin</p>
+          <div class="qr-choices" id="qa-choices" role="group" aria-label="Eşleşme numarası"></div>
+        </div>
+
+        <p id="qa-error" class="alert alert-error" hidden></p>
+        <p id="qa-ok" class="alert alert-ok" hidden></p>
+
+        <p class="field-hint" id="qa-warn" hidden>Bu isteği siz başlatmadıysanız numara seçmeyin, "Reddet"e basın: biri sizin hesabınızla oturum açmaya çalışıyor olabilir.</p>
+        <button type="button" id="qa-reject" class="btn btn-ghost btn-block" hidden>Reddet, ben değilim</button>
+        <a id="qa-home" class="btn btn-soft btn-block" href="./" hidden>Kolay Fatura'ya dön</a>
+      </div>
+    </main>
+  </div>
+  <script src="js/qr.js?v=1"></script>
+</body>
+</html>

@@ -25,6 +25,7 @@ require __DIR__ . '/Config.php';
 require __DIR__ . '/Password.php';
 require __DIR__ . '/Totp.php';
 require __DIR__ . '/UserStore.php';
+require __DIR__ . '/QrLogin.php';
 require __DIR__ . '/Http.php';
 require __DIR__ . '/Session.php';
 require __DIR__ . '/Gateway.php';
