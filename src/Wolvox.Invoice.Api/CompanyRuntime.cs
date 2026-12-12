@@ -122,6 +122,8 @@ public sealed class CompanyRuntime : IDisposable
         s.AddScoped<CollectionService>();
         s.AddScoped<BankService>();
         s.AddScoped<DocumentService>();
+        s.AddScoped<DespatchService>();  // e-İrsaliye (WOLVOX'a yazmaz) — hem WebSetup hem CompanyRuntime'a kayıtlı olmalı
+        s.AddSingleton<IDespatchCatalog, WolvoxDespatchCatalog>();
         s.AddScoped<ShopFloorService>();
         s.AddScoped<ProductionService>();
         s.AddScoped<ModuleService>();

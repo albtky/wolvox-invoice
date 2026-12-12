@@ -31,6 +31,7 @@
     lastInvoice: null,      // kesilen ve EDM'ye yüklenen fatura {externalId, name}: PDF önizle/indir
     recurring: null,        // periyodik plandan hazırlanan fatura {id, due, title}: kesilince plan ilerler
     sourceDoc: null,        // sipariş / tekliften hazırlanan fatura {id, no, type}: kesilince belge "Faturalandı" olur
+    despatches: null,       // irsaliyeden hazırlanan fatura [{id, no}]: kesilince irsaliyeler faturaya bağlanır
     savedDraftId: null,     // Faturalar ekranında listelenen kalıcı taslak kimliği
   };
 
@@ -464,7 +465,7 @@
       v: 1, at: Date.now(), clientId: state.clientId, step: state.step, customer: state.customer,
       lines: state.lines.map((l) => ({ stock: l.stock, description: l.description, quantity: l.quantity, price: l.price, includesVat: l.includesVat, vatRate: l.vatRate })),
       date: state.date, note: state.note, closed: state.closed, priceCurrency: state.priceCurrency, docCurrency: state.docCurrency,
-      rate: state.rate, sendToEdm: state.sendToEdm, recurring: state.recurring, sourceDoc: state.sourceDoc,
+      rate: state.rate, sendToEdm: state.sendToEdm, recurring: state.recurring, sourceDoc: state.sourceDoc, despatches: state.despatches,
       savedDraftId: state.savedDraftId,   // kayıtlı taslaktan devam ediliyorsa: sayfa yenilense de aynı taslak güncellenir
     };
   }
@@ -592,6 +593,7 @@
     state.sendToEdm = d.sendToEdm !== false;
     state.recurring = d.recurring && d.recurring.id ? d.recurring : null;
     state.sourceDoc = d.sourceDoc && d.sourceDoc.id ? d.sourceDoc : null;
+    state.despatches = Array.isArray(d.despatches) && d.despatches.length ? d.despatches : null;
     state.preview = null;
     state.step = !state.customer ? 1 : (!state.lines.length || stepError(2) ? 2 : 4);
     renderAll();
@@ -689,6 +691,7 @@
     state.sendToEdm = d.sendToEdm !== false;
     state.recurring = d.recurring && d.recurring.id ? d.recurring : null;
     state.sourceDoc = d.sourceDoc && d.sourceDoc.id ? d.sourceDoc : null;
+    state.despatches = Array.isArray(d.despatches) && d.despatches.length ? d.despatches : null;
     state.savedDraftId = DRAFT_ID_RE.test(d.savedDraftId || "") ? d.savedDraftId : null;
     state.preview = null; state.submitted = false;
     state.step = d.step >= 1 && d.step <= 4 ? d.step : 1;
@@ -1004,6 +1007,7 @@
       recurring_plan_id: withSubmit && state.recurring ? state.recurring.id : null,
       recurring_due: withSubmit && state.recurring ? state.recurring.due : null,
       source_document_id: withSubmit && state.sourceDoc ? state.sourceDoc.id : null,   // sipariş / tekliften geldiyse: kesilince belge "Faturalandı" olur
+      despatch_ids: withSubmit && state.despatches ? state.despatches.map((d) => d.id) : null,   // irsaliyeden geldiyse: kesilince faturaya bağlanır
     };
   }
 
@@ -1117,6 +1121,7 @@
       const fromPlan = state.recurring;
       if (fromPlan) { state.recurring = null; refreshRecurringBadge(); }   // sunucu dönemi kapattı, plan ilerledi
       if (state.sourceDoc) { state.sourceDoc = null; renderRecurringBanner(); }   // sunucu belgeyi "Faturalandı" yaptı
+      if (state.despatches) { state.despatches = null; renderRecurringBanner(); }
       const w = r.wolvox || {}, e = r.e_invoice || {};
       state.lastInvoice = e.uuid ? { externalId: r.external_id, name: e.invoice_no || w.invoice_no } : null;
       box.append(el("div", { class: "result-card" },
@@ -1142,7 +1147,7 @@
     stopDictation();
     Object.assign(state, { step: 1, clientId: newClientId(), customer: null, customerCandidates: [], lines: [], note: "", closed: false, preview: null, submitted: false, date: state.me.today,
       priceCurrency: "TRY", docCurrency: null, rate: null, rateInfo: null,   // yeni faturada TCMB kuru yeniden okunur
-      sendToEdm: true, lastInvoice: null, recurring: null, sourceDoc: null,
+      sendToEdm: true, lastInvoice: null, recurring: null, sourceDoc: null, despatches: null,
       savedDraftId: null });   // yeni fatura önceki taslağın üstüne yazmasın (sonraki "taslak kaydet" yeni taslak olur)
     $("inv-date").value = state.date; $("inv-note").value = ""; $("inv-closed").checked = false; $("ai-message").value = "";
     $("customer-q").value = ""; $("stock-q").value = "";
@@ -3573,6 +3578,9 @@
     sd.hidden = !state.sourceDoc;
     if (state.sourceDoc)
       $("source-doc-active-text").textContent = (state.sourceDoc.type === "order" ? "Sipariş " : "Teklif ") + state.sourceDoc.no + " faturalanıyor. Fatura kesilince belge “Faturalandı” olur." + (state.sourceDoc.discounted ? " Belgedeki iskontolar birim fiyata yansıtıldı." : "");
+    $("despatch-active").hidden = !state.despatches;
+    if (state.despatches)
+      $("despatch-active-text").textContent = "İrsaliye " + state.despatches.map((d) => d.no).join(", ") + " faturalanıyor. Fatura kesilince irsaliye faturaya bağlanır.";
     const a = $("recurring-active");
     a.hidden = !state.recurring;
     if (state.recurring)
@@ -5439,6 +5447,7 @@
     $("de-print").hidden = !d; $("de-pdf").hidden = !d;
     $("de-toorder").hidden = !(d && quote && DC_EDITABLE.quote.includes(d.status));
     $("de-invoice").hidden = !(d && DC_EDITABLE[dc.type].includes(d.status));
+    $("de-despatch").hidden = !d;
     const st = $("de-state"), sel = $("de-status-select");
     st.hidden = !(d && DC_SETTABLE[dc.type].includes(d.status));
     if (!st.hidden) { sel.replaceChildren(...DC_SETTABLE[dc.type].map((k) => el("option", { value: k, text: DC_STATUS[dc.type][k][0] }))); sel.value = d.status; }
@@ -5655,6 +5664,14 @@
     }
   }
 
+  /** Siparişten / tekliften irsaliye: belge kaydedilir, irsaliye formu cari ve satırlarla açılır. */
+  async function deDespatch(btn) {
+    if (dc.busy || !dc.doc) return;
+    if (dc.dirty && !(await deSave(true))) return;
+    btn.disabled = true;
+    try { await window.__kfDespatch?.fromDocument({ ...dc.doc, lines: dc.doc.lines.map((l, i) => ({ ...l, name: dc.lines[i]?.name })) }); } finally { btn.disabled = false; }
+  }
+
   async function deInvoice(btn) {
     if (dc.busy || !dc.doc) return;
     if (dc.dirty && !(await deSave(true))) return;
@@ -5742,6 +5759,7 @@
     $("de-status-select").addEventListener("change", deStatus);
     $("de-toorder").addEventListener("click", deToOrder);
     $("de-invoice").addEventListener("click", (e) => deInvoice(e.currentTarget));
+    $("de-despatch").addEventListener("click", (e) => deDespatch(e.currentTarget));
     $("de-print").addEventListener("click", (e) => deOutput("print", e.currentTarget));
     $("de-pdf").addEventListener("click", (e) => deOutput("download", e.currentTarget));
   }
@@ -7285,7 +7303,7 @@
   initPrice();
 
   // ---------- görünüm: sihirbaz / Faturalar / Cari ekle / Stok ekle ----------
-  const VIEWS = { "#fiyat": "price-view", "#hizli-satis": "pos-view", "#tahsilat": "collection-view", "#banka": "bank-view","#faturalar": "invoices-view", "#uzaktan-destek": "uzd-view", "#gelen-faturalar": "incoming-view", "#periyodik": "recurring-view", "#ayarlar": "settings-view", "#rapor": "report-view", "#cari-ekle": "customer-card-view", "#cari-listesi": "customer-list-view", "#teklifler": "dc-view", "#uretim": "pd-view", "#siparisler": "dc-view", "#stok-listesi": "stock-list-view", "#stok-ekle": "stock-card-view", "#sayim": "count-view", "#sayim-silinenler": "count-deleted-view" };
+  const VIEWS = { "#fiyat": "price-view", "#hizli-satis": "pos-view", "#tahsilat": "collection-view", "#banka": "bank-view","#faturalar": "invoices-view", "#uzaktan-destek": "uzd-view", "#gelen-faturalar": "incoming-view", "#periyodik": "recurring-view", "#ayarlar": "settings-view", "#rapor": "report-view", "#cari-ekle": "customer-card-view", "#cari-listesi": "customer-list-view", "#teklifler": "dc-view", "#uretim": "pd-view", "#siparisler": "dc-view", "#stok-listesi": "stock-list-view", "#stok-ekle": "stock-card-view", "#irsaliye": "despatch-view", "#irsaliyeler": "despatches-view", "#sayim": "count-view", "#sayim-silinenler": "count-deleted-view" };
   /** Geçerli adresin modül rotası: kayıtlı görünüm adresi ya da (bilinmeyen adreste sihirbaz açıldığından) ana sayfa (""). */
   const routeKey = () => (VIEWS[location.hash] ? location.hash : "");
 
@@ -7342,6 +7360,8 @@
     if (view === "stock-list-view") loadList("stok");
     $("nav-price").classList.toggle("active", view === "price-view");
     $("nav-pos").classList.toggle("active", view === "pos-view");
+    $("nav-despatches").classList.toggle("active", view === "despatches-view" || view === "despatch-view");
+    if (view === "despatch-view" || view === "despatches-view") window.__kfDespatch?.enter(view);
     if (view === "pos-view") window.__kfPos?.enter?.(); else window.__kfPos?.leave?.();
     if (view === "price-view") { prLoadRate(); $("pr-code").focus(); } else prStopCamera();
     if (view !== "stock-card-view") scCamStop();   // etiket kamerası yalnızca Stok ekle sayfasında açık kalır   // fiyat sayfasında kur hazır, alan odakta; başka sayfada kamera kapalı
@@ -7536,6 +7556,7 @@
   for (const b of document.querySelectorAll("#rc-filter button")) b.addEventListener("click", () => { rc.filter = b.dataset.v; segSet("rc-filter", b.dataset.v); renderRecurring(); });
   $("recurring-detach").addEventListener("click", () => { state.recurring = null; renderRecurringBanner(); });
   $("source-doc-detach").addEventListener("click", () => { state.sourceDoc = null; renderRecurringBanner(); saveDraftSoon(); });
+  $("despatch-detach").addEventListener("click", () => { state.despatches = null; renderRecurringBanner(); saveDraftSoon(); });
   $("logout-btn").addEventListener("click", async () => {
     try { await api("/logout", { method: "POST" }); } finally { location.replace(CFG.login); }
   });
@@ -7575,7 +7596,44 @@
     } catch (e) { errFn([e.message]); return false; }
   }
 
-  window.__kfHost = { api, $, el, clear, alerts, money, num, price4, TL, rate4, state, newClientId, transferPosToInvoice };
+  /** İrsaliye(ler)i fatura sihirbazına aktarır (aynı cari): aynı ürünler toplanır, fiyat 2. adımda girilir; kesilince irsaliyeler faturaya bağlanır. */
+  async function transferDespatchToInvoice(payload, errFn) {
+    try {
+      const cs = await api("/customers?q=" + encodeURIComponent(payload.customer_code));
+      const customer = Array.isArray(cs) ? cs.find((c) => c.code === payload.customer_code) : null;
+      if (!customer) { errFn(["Cari WOLVOX'ta bulunamadı ya da pasif: " + payload.customer_code]); return false; }
+      const merged = new Map();
+      for (const l of payload.lines) {
+        const key = l.stock_code + "\u0000" + (l.name !== l.stock_name ? l.name : "");
+        const have = merged.get(key);
+        if (have) have.quantity = round(have.quantity + Number(l.quantity), 3);
+        else merged.set(key, { stock_code: l.stock_code, quantity: Number(l.quantity), description: l.name !== l.stock_name ? l.name : null });
+      }
+      const stocks = {};
+      for (const code of new Set(payload.lines.map((l) => l.stock_code))) {
+        const ss = await api("/stocks?q=" + encodeURIComponent(code));
+        const s = Array.isArray(ss) ? ss.find((x) => x.code === code) : null;
+        if (!s) { errFn(["Stok WOLVOX'ta bulunamadı ya da pasif: " + code]); return false; }
+        stocks[code] = s;
+      }
+      reset();
+      state.customer = customer; state.docCurrency = null;
+      state.lines = [...merged.values()].map((l) => newLine(stocks[l.stock_code], { quantity: l.quantity, description: l.description }));
+      state.priceCurrency = "TRY";
+      state.despatches = payload.despatches;
+      state.note = payload.note; $("inv-note").value = state.note;
+      if (tracksUsd() || usesUsd()) await ensureRate();
+      state.preview = null;
+      state.step = stepError(2) ? 2 : 4;
+      renderAll();
+      location.hash = "";
+      if (state.step === 4) loadPreview();
+      return true;
+    } catch (e) { errFn([e.message]); return false; }
+  }
+
+  window.__kfHost = { api, $, el, clear, alerts, money, num, price4, TL, rate4, state, newClientId, transferPosToInvoice,
+    apiUrl, withCompany, saveBlob, loadPdfLib, parseTr, debounce, transferDespatchToInvoice };
 
   init().catch((e) => {
     if (!e || !e.backend) { location.replace(CFG.login); return; }

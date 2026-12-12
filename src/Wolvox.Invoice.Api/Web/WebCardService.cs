@@ -308,6 +308,9 @@ public sealed class WebCardService(
     }
 
     /// <summary>Belge çıktısı (teklif / sipariş PDF'i) için cari kartından adres, vergi dairesi, telefon, e-posta (salt okunur).</summary>
+    /// <summary>Cari kartı (salt okunur): e-İrsaliye alıcı adresi ve iletişim bilgisi.</summary>
+    public Task<ExistingCustomer?> ReadCustomerAsync(long id, CancellationToken ct) => _customerUpdater.ReadAsync(id, ct);
+
     public async Task<CustomerContact?> ReadContactAsync(long id, CancellationToken ct)
     {
         var c = await _customerUpdater.ReadAsync(id, ct);

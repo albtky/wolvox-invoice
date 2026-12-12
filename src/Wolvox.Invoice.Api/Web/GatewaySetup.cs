@@ -208,6 +208,7 @@ public static class GatewaySetup
         // Üretim modülü (web arayüzüyle aynı servis; WOLVOX'a yazmaz)
         ShopFloorEndpoints.Map(g, AuditUser, ClientIp, rb => rb);
         ProductionEndpoints.Map(g, AuditUser, ClientIp, rb => rb);
+        DespatchEndpoints.Map(g, AuditUser, ClientIp, _ => { });
 
         // Banka modülü (Faz 1; web arayüzüyle aynı servis; WOLVOX'a yazmaz)
         g.MapGet("/bank", (BankService svc) => Results.Json(svc.Info()));

@@ -272,6 +272,7 @@ public class ModuleTests
         var navModules = new HashSet<string>();
         foreach (System.Text.RegularExpressions.Match n in navs)
         {
+            if (n.Groups["href"].Value.StartsWith("https://", StringComparison.Ordinal)) continue;   // dış bağlantı (EDM portalı) bir modül rotası değil
             var tag = n.Value + n.Groups[1].Value;
             var mk = System.Text.RegularExpressions.Regex.Match(html[n.Index..(n.Index + 400)], "data-module=\"([a-z-]+)\"");
             Assert.True(mk.Success, "data-module eksik: " + n.Groups["href"].Value);

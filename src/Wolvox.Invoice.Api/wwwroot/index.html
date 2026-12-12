@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="css/theme-soft.css">
   <link rel="stylesheet" href="css/theme-mila.css?v=4">
   <link rel="stylesheet" href="css/pos.css?v=9">
+  <link rel="stylesheet" href="css/despatch.css?v=1">
 </head>
 <body>
   <!-- Simge seti (satır içi stil yok; CSP uyumlu) -->
@@ -35,6 +36,7 @@
     <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5M12 19l-7-7 7-7"/></symbol>
     <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14M12 5l7 7-7 7"/></symbol>
     <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
+    <symbol id="i-truck" viewBox="0 0 24 24"><path d="M3 6h11v10H3zM14 10h4l3 3v3h-7z"/><circle cx="7" cy="17.5" r="1.8"/><circle cx="17.5" cy="17.5" r="1.8"/></symbol>
     <symbol id="i-box" viewBox="0 0 24 24"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/></symbol>
     <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></symbol>
     <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
@@ -85,6 +87,7 @@
         <a id="nav-orders" class="nav-btn" data-module="siparisler" href="#siparisler" title="Siparişler: cari ve stok kartlarıyla sipariş gir, faturaya aktar"><svg class="i"><use href="#i-cart"/></svg><span>Siparişler</span></a>
         <a id="nav-production" class="nav-btn" data-module="uretim" href="#uretim" title="Üretim emirleri: operasyon, barkodlu saha girişi, sağlam / fire, PDF, Excel içe aktarma"><svg class="i"><use href="#i-factory"/></svg><span>Üretim</span></a>
         <a id="nav-invoices" class="nav-btn" data-module="fatura" href="#faturalar" title="Kesilen faturalar"><svg class="i"><use href="#i-list"/></svg><span>Faturalar</span></a>
+        <a id="nav-despatches" class="nav-btn" data-module="irsaliye" href="#irsaliyeler" title="e-İrsaliye: sevk irsaliyesi kes, giden / gelen irsaliyeler, faturaya aktar"><svg class="i"><use href="#i-truck"/></svg><span>İrsaliye</span></a>
         <a id="nav-uzd" class="nav-btn" data-module="uzaktan-destek" href="#uzaktan-destek" title="Uzaktan Destek: panelden gelen fatura taslaklarını incele ve onayla" hidden><svg class="i"><use href="#i-headset"/></svg><span>Uzaktan Destek</span><b id="nav-uzd-count" class="nav-count" hidden></b></a>
         <a id="nav-incoming" class="nav-btn" data-module="gelen-faturalar" href="#gelen-faturalar" title="EDM'ye gelen e-faturalar"><svg class="i"><use href="#i-arrow-down"/></svg><span>Gelen Faturalar</span></a>
         <a id="nav-portal" class="nav-btn" href="https://portal2.edmbilisim.com.tr/EFaturaUI/Login.aspx" target="_blank" rel="noopener noreferrer" title="EDM e-Fatura Portalı (Yeni sekmede aç)"><svg class="i"><use href="#i-globe"/></svg><span>Portal</span></a>
@@ -148,6 +151,11 @@
     <div id="source-doc-active" class="alert alert-info" hidden>
       <div id="source-doc-active-text"></div>
       <button id="source-doc-detach" class="btn btn-ghost btn-sm" type="button">Belgeden ayır</button>
+    </div>
+
+    <div id="despatch-active" class="alert alert-info" hidden>
+      <div id="despatch-active-text"></div>
+      <button id="despatch-detach" class="btn btn-ghost btn-sm" type="button">İrsaliyeden ayır</button>
     </div>
 
     <div class="layout">
@@ -817,6 +825,79 @@
     </section>
    </div>
 
+   <!-- e-İrsaliye: yeni sevk irsaliyesi (js/despatch.js) -->
+   <div id="despatch-view" hidden>
+    <div class="page-head"><div><h1>Yeni e-İrsaliye</h1><p>İrsaliye stok ve cari hareketi oluşturmaz, WOLVOX'a yazılmaz. Sonradan faturaya aktarılabilir.</p></div></div>
+    <div id="irs-banner" class="alert alert-info" hidden></div>
+    <form id="irs-form" novalidate autocomplete="off">
+      <div class="irs-grid">
+        <section class="card card-form">
+          <div class="card-head"><span class="icon-tile" aria-hidden="true"><svg class="i"><use href="#i-user"/></svg></span><div><h2>Alıcı ve tarihler</h2><p>İrsaliyenin düzenleneceği cari ve sevk zamanı.</p></div></div>
+          <div class="form-grid">
+            <div class="span-all"><span class="lbl">Alıcı cari</span><div id="irs-customer"></div><input id="irs-customer-q" placeholder="Cari adı, kodu ya da VKN ile arayın" aria-label="Cari ara"><div id="irs-customer-results" class="irs-results"></div></div>
+            <div class="irs-trio"><label><span class="lbl">İrsaliye tarihi</span><input id="irs-issue" type="date"></label><label><span class="lbl">Sevk tarihi</span><input id="irs-dispatch-date" type="date"></label><label><span class="lbl">Sevk saati</span><input id="irs-dispatch-time" type="time" step="60"></label></div>
+            <label class="span-all"><span class="lbl">Teslimat adresi</span><input id="irs-address" maxlength="250" placeholder="Boşsa cari kartından"></label>
+            <label><span class="lbl">İlçe</span><input id="irs-district" maxlength="25" placeholder="Boşsa cari kartından"></label><label><span class="lbl">İl</span><input id="irs-city" maxlength="25" placeholder="Boşsa cari kartından"></label><label><span class="lbl">Posta kodu</span><input id="irs-postal" inputmode="numeric" maxlength="5"></label>
+          </div>
+        </section>
+        <section class="card card-form">
+          <div class="card-head"><span class="icon-tile" aria-hidden="true"><svg class="i"><use href="#i-truck"/></svg></span><div><h2>Taşıyıcı ve araç</h2><p>Sevki yapan araç ve sürücü.</p></div></div>
+          <div class="form-grid">
+            <div class="span-all"><div class="seg" id="irs-carrier" role="group" aria-label="Taşıyıcı"><button type="button" data-v="own" class="active">Kendi aracımız</button><button type="button" data-v="other">Başka taşıyıcı</button></div></div>
+            <label id="irs-carrier-name-wrap" class="span-all" hidden><span class="lbl">Taşıyıcı ünvanı</span><input id="irs-carrier-name" maxlength="250"></label>
+            <label id="irs-carrier-tax-wrap" class="span-all" hidden><span class="lbl">Taşıyıcı VKN / TCKN</span><input id="irs-carrier-tax" inputmode="numeric" maxlength="11"></label>
+            <label><span class="lbl">Araç plakası</span><input id="irs-plate" maxlength="12" placeholder="41 ABC 123" autocapitalize="characters"></label><label><span class="lbl">Sürücü adı soyadı</span><input id="irs-driver" maxlength="100"></label>
+            <label class="span-all"><span class="lbl">Sürücü TC kimlik no</span><input id="irs-driver-tc" inputmode="numeric" maxlength="11"></label>
+            <div class="span-all"><button id="irs-defaults-save" class="btn btn-ghost btn-sm" type="button">Araç ve sürücüyü varsayılan yap</button></div>
+            <label class="span-all"><span class="lbl">Not</span><textarea id="irs-note" rows="2" maxlength="500" placeholder="İsteğe bağlı; irsaliyede görünür"></textarea></label>
+          </div>
+        </section>
+      </div>
+      <section class="card card-form irs-wide">
+        <div class="card-head"><span class="icon-tile" aria-hidden="true"><svg class="i"><use href="#i-box"/></svg></span><div><h2>Ürünler</h2><p>Ürün adı, stok kodu ya da barkodla arayın.</p></div></div>
+        <div id="irs-lines"></div>
+        <div id="irs-messages" aria-live="polite"></div>
+        <div class="irs-foot">
+          <div><label class="check-line" id="irs-edm-wrap" hidden><input id="irs-edm" type="checkbox"><span>EDM'ye taslak yükle</span></label><p id="irs-edm-hint" class="muted"></p></div>
+          <button id="irs-save" class="btn btn-success btn-lg" type="submit"><svg class="i"><use href="#i-check"/></svg><span id="irs-save-text">İrsaliyeyi kes</span></button>
+        </div>
+      </section>
+    </form>
+    <div id="irs-result"></div>
+   </div>
+
+   <!-- e-İrsaliye: giden ve gelen irsaliyeler -->
+   <div id="despatches-view" hidden>
+    <div class="page-head">
+      <div><h1>İrsaliyeler</h1><p>Giden ve gelen e-irsaliyeler.</p></div>
+      <button id="dl-new" class="btn btn-primary btn-lg" type="button"><svg class="i"><use href="#i-plus"/></svg><span>Yeni irsaliye</span></button>
+    </div>
+    <section class="card">
+      <form id="dl-form" class="irs-filter" novalidate>
+        <label>Başlangıç<input id="dl-from" type="date"></label>
+        <label>Bitiş<input id="dl-to" type="date"></label>
+        <div class="seg seg-sm" id="dl-dir" role="group" aria-label="Yön"><button type="button" data-v="" class="active">Tümü</button><button type="button" data-v="out">Giden</button><button type="button" data-v="in">Gelen</button></div>
+        <div class="seg seg-sm" id="dl-presets" role="group" aria-label="Hazır aralıklar"><button type="button" data-range="today">Bugün</button><button type="button" data-range="week">Bu hafta</button><button type="button" data-range="month">Bu ay</button><button type="button" data-range="30">Son 30 gün</button></div>
+        <button class="btn btn-primary" type="submit"><svg class="i"><use href="#i-search"/></svg><span>Listele</span></button>
+        <button id="dl-sync" class="btn btn-soft" type="button" hidden><svg class="i"><use href="#i-refresh"/></svg><span>EDM'den güncelle</span></button>
+      </form>
+      <details>
+        <summary>XML içe aktar</summary>
+        <div class="irs-filter">
+          <label>Yön<select id="dl-import-dir"><option value="IN">Gelen irsaliye</option><option value="OUT">Giden irsaliye</option></select></label>
+          <label>XML dosyası<input id="dl-import-file" type="file" accept=".xml,text/xml,application/xml"></label>
+          <button id="dl-import-btn" class="btn btn-soft" type="button"><svg class="i"><use href="#i-download"/></svg><span>İçe aktar</span></button>
+        </div>
+      </details>
+    </section>
+    <div id="dl-messages" aria-live="polite"></div>
+    <section class="card">
+      <div id="dl-summary" class="muted"></div>
+      <div id="dl-bulk" class="irs-bulk" hidden><strong id="dl-bulk-count"></strong><button id="dl-bulk-pdf" class="btn btn-soft btn-sm" type="button">Toplu PDF</button><button id="dl-bulk-invoice" class="btn btn-success btn-sm" type="button">Faturaya aktar</button></div>
+      <div id="dl-list"></div>
+    </section>
+   </div>
+
    <!-- Gelen faturalar: EDM gelen kutusu (yalnızca görüntüleme; okundu bilgisi değişmez) -->
    <div id="incoming-view" hidden>
     <div class="page-head">
@@ -1326,6 +1407,7 @@
           <button id="de-print" class="btn btn-ghost" type="button" hidden title="Yazdırma penceresini açar (yazıcıya gönderin ya da &quot;PDF olarak kaydet&quot; seçin)"><svg class="i"><use href="#i-print"/></svg><span>Yazdır</span></button>
           <button id="de-pdf" class="btn btn-ghost" type="button" hidden title="Belgeyi PDF dosyası olarak indirir"><svg class="i"><use href="#i-download"/></svg><span>PDF İndir</span></button>
           <button id="de-toorder" class="btn btn-ghost" type="button" hidden><svg class="i"><use href="#i-cart"/></svg><span>Siparişe çevir</span></button>
+          <button id="de-despatch" class="btn btn-soft" data-module="irsaliye" type="button" hidden><svg class="i"><use href="#i-truck"/></svg><span>İrsaliye kes</span></button>
           <button id="de-invoice" class="btn btn-success" type="button" hidden><svg class="i"><use href="#i-doc"/></svg><span>Faturaya aktar</span></button>
           <button id="de-save" class="btn btn-primary" type="submit"><svg class="i"><use href="#i-check"/></svg><span>Kaydet</span></button>
         </div>
@@ -1573,7 +1655,8 @@
   <script src="js/lib/qrcode.js"></script>
   <script src="js/lib/xls.js"></script>
   <script src="js/lib/bankstatement.js"></script>
-  <script src="js/app.js?v=16"></script>
+  <script src="js/app.js?v=17"></script>
+  <script src="js/despatch.js?v=1"></script>
   <script src="js/pos.js?v=18"></script>
 </body>
 </html>

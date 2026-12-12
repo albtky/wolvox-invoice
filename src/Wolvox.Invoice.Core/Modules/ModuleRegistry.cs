@@ -37,12 +37,12 @@ public static class ModuleRegistry
 {
     public const string Fatura = "fatura", GelenFaturalar = "gelen-faturalar", Periyodik = "periyodik", Teklifler = "teklifler", Siparisler = "siparisler",
         Uretim = "uretim", Cari = "cari", Stok = "stok", Fiyat = "fiyat", Sayim = "sayim", Tahsilat = "tahsilat", Banka = "banka", Rapor = "rapor",
-        UzaktanDestek = "uzaktan-destek", Ayarlar = "ayarlar", ModulAyarlari = "modul-ayarlari";
+        UzaktanDestek = "uzaktan-destek", Irsaliye = "irsaliye", Ayarlar = "ayarlar", ModulAyarlari = "modul-ayarlari";
 
     public static readonly IReadOnlyList<ModuleDefinition> All =
     [
         new(Fatura, "Fatura", "Yeni fatura sihirbazı (4 adım), mesajdan doldurma ve kesilen faturalar listesi.", "doc",
-            [ "", "#faturalar" ], [ "/preview", "/parse", "/invoices" ]),
+            [ "", "#faturalar", "#hizli-satis" ], [ "/preview", "/parse", "/invoices" ]),
         new(GelenFaturalar, "Gelen Faturalar", "EDM'ye gelen e-faturalar; alışa işleme.", "arrow-down",
             [ "#gelen-faturalar" ], [ "/incoming" ]),
         new(Periyodik, "Periyodik Faturalar", "Aylık bakım, yıllık hosting gibi tekrarlayan faturaların planı ve hatırlatması.", "calendar",
@@ -69,6 +69,8 @@ public static class ModuleRegistry
             [ "#rapor" ], [ "/reports" ]),
         new(UzaktanDestek, "Uzaktan Destek", "Destek panelinden gelen fatura taslaklarını inceleme, onaylama ve reddetme.", "headset",
             [ "#uzaktan-destek" ], [ "/uzd" ], DependsOn: [ Fatura ]),
+        new(Irsaliye, "e-İrsaliye", "Sevk irsaliyesi kesme, EDM'ye taslak yükleme, gelen / giden irsaliyeler ve faturaya aktarma.", "truck",
+            [ "#irsaliye", "#irsaliyeler" ], [ "/despatches" ]),
         // Çekirdek: pasife alınamaz
         new(Ayarlar, "Ayarlar", "Hesabım, görünüm ve yönetim ayarları.", "sparkles",
             [ "#ayarlar" ], [ "/settings" ], Core: true),

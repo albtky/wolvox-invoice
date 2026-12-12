@@ -214,6 +214,7 @@ WEB şirketi production'ın kopyası; **gerçek EDM hesabına bağlı** (`EFATUR
 | `docs/production-module.md` | **Üretim modülü:** akış, durumlar, veri modeli, yetki (`PRODUCTION_ADMINS`), varsayımlar ve açık kararlar, uçlar, test |
 | `docs/document-print.md` | **Teklif / Sipariş çıktısı (PDF + Yazdır):** şablon, PDF motoru seçimi ve lisans sabitlemesi, Şirket bilgileri + logo, iskonto / teslim tarihi, varsayımlar, test |
 | `docs/module-settings.md` | **Modül Ayarları:** modül kaydı + bağımlılık tablosu, veri modeli, 423 koruması, arayüz davranışı, yeni modül ekleme kontrol listesi, varsayımlar, test |
+| `docs/despatch-module.md` | **e-İrsaliye** (Meypa'dan taşındı, 2026-12-12): WOLVOX'a yazmaz, yalnızca EDM taslağı; UBL referansla doğrulanmadı, canlıda henüz denenmedi |
 | `tests/ui-harness/README.md` | Arayüz deneme düzeneği (gerçek uç + gerçek arayüz, WOLVOX sahte; Playwright): Üretim 65 + Teklif/Sipariş çıktısı / Modül Ayarları 92 denetim |
 | `tests/real-stack/README.md` | **Gerçek yığın denemesi:** gerçek PHP sitesi + gerçek .NET geçidi + iki şirket (001/007), sahte WOLVOX; `bash tests/real-stack/run.sh` (43 denetim) |
 | `docs/web-ui.md` | Web arayüzü: 4 adım, mesajdan doldurma, ad araması ve öneriler, dolar, güvenlik katmanları, yapay zekâ sağlayıcısı ve süreler, SSL (encryptssl) kurulumu, kullanıcı komutları, tasarım |

@@ -48,6 +48,8 @@ public static class WebSetup
         s.AddScoped<ShopFloorService>();  // atölye (iş emri / operasyon / barkod) — hem WebSetup hem CompanyRuntime'a kayıtlı olmalı
         s.AddScoped<ProductionService>();  // üretim modülü (iş emri, malzeme, kalite, sevkiyat; WOLVOX'a yazmaz) — hem WebSetup hem CompanyRuntime'a kayıtlı olmalı
         s.AddScoped<DocumentService>();  // sipariş / teklif + faturaya aktarma (WOLVOX'a yazmaz; WebInvoiceService buna bağlı: her iki kayıtta olmalı)
+        s.AddScoped<DespatchService>();  // e-İrsaliye (WOLVOX'a yazmaz) — hem WebSetup hem CompanyRuntime'a kayıtlı olmalı
+        s.AddSingleton<IDespatchCatalog, WolvoxDespatchCatalog>();
         s.AddScoped<BankService>();  // banka modülü Faz 1: ekstre içeri alma + cariye eşleme (WOLVOX'a yazmaz)
         s.AddScoped<CollectionService>();  // cari tahsilat / tediye (kasa; TL + döviz): önizleme + WOLVOX'a işle (WOLVOX_ALLOW_COLLECTION_WRITE)
         s.AddScoped<AccountantService>();  // mali müşavir (GİB) ayarı: şirket başına, şifreli parola (yalnızca PHP Ayarlar sayfası, geçit)
@@ -514,6 +516,7 @@ public static class WebSetup
         // Üretim modülü: talep, teknik inceleme, maliyet, teklif, iş emri, malzeme, kalite, sevkiyat, fatura/tahsilat bağlantısı, kapanış
         ShopFloorEndpoints.Map(auth, ctx => ctx.User.Identity!.Name!, Ip, rb => rb.AddEndpointFilter(Csrf));
         ProductionEndpoints.Map(auth, ctx => ctx.User.Identity!.Name!, Ip, rb => rb.AddEndpointFilter(Csrf));
+        DespatchEndpoints.Map(auth, ctx => ctx.User.Identity!.Name!, Ip, rb => rb.AddEndpointFilter(Csrf));
 
         // Banka modülü (Faz 1): ekstre satırlarını içeri al, cariye eşle / atla / geri al (WOLVOX'a yazmaz; yalnızca cari varlığı salt okunur doğrulanır)
         auth.MapGet("/bank", (BankService svc) => Results.Json(svc.Info()));

@@ -1,0 +1,52 @@
+/* e-İrsaliye sayfaları (#irsaliye, #irsaliyeler). Renkler app.css / tema değişkenlerinden; yoksa nötr yedekler. */
+#despatch-view, #despatches-view { display: flex; flex-direction: column; gap: 14px; }
+#despatch-view[hidden], #despatches-view[hidden] { display: none; }
+.irs-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+.irs-wide { margin-top: 14px; }
+.irs-trio { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; grid-column: 1 / -1; }
+.irs-picked { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--line, #d8dee6); border-radius: 10px; }
+.irs-picked div { display: flex; flex-direction: column; min-width: 0; }
+.irs-picked small, .irs-option small { opacity: .7; }
+.irs-results { display: flex; flex-direction: column; gap: 4px; }
+.irs-option { display: flex; flex-direction: column; align-items: flex-start; text-align: left; width: 100%; padding: 7px 10px; border: 1px solid var(--line, #d8dee6); border-radius: 8px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.irs-option:hover, .irs-option:focus-visible { background: var(--hover, rgba(37, 99, 235, .08)); }
+.irs-line { display: grid; grid-template-columns: minmax(0, 1fr) 130px auto; gap: 10px; align-items: start; padding: 8px 0; border-bottom: 1px solid var(--line, #e5e9ef); }
+.irs-product { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.irs-qty { display: flex; align-items: center; gap: 6px; }
+.irs-qty input { width: 90px; }
+.irs-foot { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; margin-top: 14px; }
+.irs-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.irs-done { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; align-items: center; }
+.irs-filter { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-bottom: 8px; }
+.irs-filter > label { flex: 0 1 180px; }
+.irs-filter > .btn, .irs-filter > .seg { margin: 0; }
+.irs-item { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, auto); gap: 12px; align-items: start; padding: 12px 4px; border-bottom: 1px solid var(--line, #e5e9ef); }
+.irs-item input[type="checkbox"] { width: 18px; height: 18px; margin-top: 3px; }
+.irs-item-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.irs-item .irs-actions { justify-content: flex-end; max-width: 420px; }
+.irs-item.is-cancelled .irs-item-main { opacity: .6; }
+.irs-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+.irs-chip { font-size: .78rem; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line, #d8dee6); }
+.irs-bulk { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 8px 0; }
+.irs-bulk[hidden] { display: none; }
+@media (max-width: 800px) {
+  .irs-item { grid-template-columns: auto minmax(0, 1fr); }
+  .irs-item .irs-actions { grid-column: 1 / -1; justify-content: flex-start; max-width: none; }
+  .irs-line { grid-template-columns: minmax(0, 1fr) auto; }
+  .irs-product { grid-column: 1 / -1; }
+  .irs-trio { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* taslak irsaliye yazdırma: yalnızca irsaliye sayfası basılır */
+#irs-print { display: none; }
+@media print {
+  body.irs-printing > *:not(#irs-print) { display: none !important; }
+  body.irs-printing { background: #fff; color: #000; }
+  body.irs-printing #irs-print { display: block; font-size: 11pt; color: #000; }
+  #irs-print h1 { font-size: 16pt; margin: 0 0 10px; }
+  #irs-print .irs-print-row { display: grid; grid-template-columns: 150px 1fr; gap: 8px; margin-bottom: 2px; }
+  #irs-print table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+  #irs-print th, #irs-print td { border: 1px solid #555; padding: 4px 6px; text-align: left; }
+  #irs-print .irs-print-note { white-space: pre-line; margin-top: 12px; }
+  #irs-print .irs-print-sign { display: flex; justify-content: space-between; margin-top: 48px; }
+}

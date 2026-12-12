@@ -11,6 +11,8 @@ using Wolvox.Invoice.Api;
 using Wolvox.Invoice.Api.Web;
 using Wolvox.Invoice.Core.Auth;
 using Wolvox.Invoice.Core.Config;
+using Wolvox.Invoice.Core.Despatches;
+using Wolvox.Invoice.Edm.Ubl;
 using Wolvox.Invoice.Core.Idempotency;
 using Wolvox.Invoice.Core.Invoice;
 
@@ -45,6 +47,15 @@ var profiles = new CompanyProfileService(store, new ApiPaths(Path.Combine(Path.G
 var pdfs = new DocumentPdfService(store, profiles, dir, new HarnessContacts(), users, NullLogger<DocumentPdfService>.Instance);
 var linePrices = new Dictionary<string, decimal>(StringComparer.Ordinal) { ["MAMUL1"] = 100m, ["HAM1"] = 12.5m };
 var prod = new HarnessProduction(store, dir, documents, users, new Dictionary<string, string> { ["PRODUCTION_ADMINS"] = "admin" }, balances);
+// e-İrsaliye: gerçek DespatchService + uçlar; cari / stok kartları ve EDM sahte (yalnızca taslak yükleme ve PDF yanıtı)
+var despatchRoot = Path.Combine(Path.GetTempPath(), "kf-harness-ds-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(Path.Combine(despatchRoot, "config"));
+File.WriteAllText(EdmLocalConfig.SupplierPath(despatchRoot), JsonSerializer.Serialize(new UblParty("VKN", "1234567890", "DENEME SATICI", null, null,
+    new UblAddress("Cadde 1", "İZMİT", "KOCAELİ", "Türkiye"), "Alemdar", null, null)));
+var despatchEnv = new Dictionary<string, string> { ["EDM_API_URL"] = "https://edm.invalid/EFaturaEDM/EFaturaEDM.svc", ["EDM_API_USER"] = "u",
+    ["EDM_API_PASSWORD"] = "p", ["EDM_SEND_ENABLED"] = "true", ["EDM_DRAFT_ONLY"] = "true" };
+builder.Services.AddSingleton(new DespatchService(store, new HarnessDespatchCatalog(), despatchEnv, new IntegrationOptions { DryRun = false },
+    new ApiPaths(despatchRoot), users, NullLogger<DespatchService>.Instance, new HarnessEdm()));
 builder.Services.AddSingleton(store);
 builder.Services.AddSingleton(documents);
 builder.Services.AddSingleton(modules);
@@ -86,6 +97,7 @@ api.MapPost("/documents/{id}/status", (string id, DocumentStatusDto i, HttpConte
 api.MapPost("/documents/{id}/to-order", (string id, HttpContext c) => Results.Json(documents.ToOrder(id, U(c), null)));
 
 ProductionEndpoints.Map(api, U, _ => "127.0.0.1", rb => rb);
+DespatchEndpoints.Map(api, U, _ => "127.0.0.1", _ => { });
 
 // ---- deneme kancaları (gerçek uygulamada yok) ----
 api.MapPost("/__test/balance", (BalanceBody b) => { balances[b.Code] = b.Qty; return Results.Json(new { ok = true }); });
@@ -169,6 +181,37 @@ sealed class HarnessContacts : ICustomerContactReader
         Task.FromResult<CustomerContact?>(new CustomerContact("Sanayi Mah. 12. Sk. No:5 Gebze / Kocaeli", "Gebze", "0262 000 00 00", "muhasebe@acme.example"));
 }
 sealed record InvoiceBody(string OrderId);
+
+sealed class HarnessDespatchCatalog : IDespatchCatalog
+{
+    public Task<DespatchCustomer?> CustomerAsync(string code, CancellationToken ct) => Task.FromResult<DespatchCustomer?>(code != "PBE1" ? null
+        : new DespatchCustomer("PBE1", "ACME LTD", "1234567890", null, null, null, "Gebze", "Sanayi Mah. 12. Sk. No:5", "Gebze", "Kocaeli", null, null));
+    public Task<DespatchStock?> StockAsync(string code, CancellationToken ct) => Task.FromResult<DespatchStock?>(code switch
+    {
+        "MAMUL1" => new DespatchStock("MAMUL1", "Mamul Kutu", "ADET"), "HAM1" => new DespatchStock("HAM1", "Ham madde 1", "KG"), _ => null,
+    });
+}
+
+sealed class HarnessEdm : HttpMessageHandler
+{
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+    {
+        var action = request.Headers.GetValues("SOAPAction").Single().Trim('"');
+        var sent = await request.Content!.ReadAsStringAsync(ct);
+        var pdf = Convert.ToBase64String("%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF"u8);
+        var body = action switch
+        {
+            "LoginRequest" => "<SESSION_ID>s1</SESSION_ID>",
+            "LoadDespatchRequest" => "<REQUEST_RETURN><RETURN_CODE>0</RETURN_CODE></REQUEST_RETURN><DESPATCH ID=\"IRS2026000000001\"/>",
+            "GetDespatchRequest" when sent.Contains(">PDF<") => $"<DESPATCH ID=\"IRS2026000000001\"><CONTENT>{pdf}</CONTENT></DESPATCH>",
+            _ => "",
+        };
+        return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+        {
+            Content = new StringContent($"<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><r>{body}</r></s:Body></s:Envelope>", System.Text.Encoding.UTF8, "text/xml"),
+        };
+    }
+}
 sealed record CollectionBody(decimal Amount);
 
 sealed class HarnessProduction(SubmissionStore store, WolvoxDirectory dir, DocumentService documents, WebUserStore users, IReadOnlyDictionary<string, string> env, ConcurrentDictionary<string, decimal> balances)

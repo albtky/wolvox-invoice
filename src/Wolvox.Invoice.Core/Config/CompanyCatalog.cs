@@ -35,6 +35,8 @@ public sealed class CompanyCatalog
         "EDM_EARSIV_BACKDATE_SERIES", "EDM_EFATURA_BACKDATE_SERIES",
         // Uzaktan Destek hizmet stok kartı ve KDV'si şirkete özeldir: aynı kod diğer şirkette başka bir kart olabilir
         "PARTNER_UZD_STOCK_CODE", "PARTNER_UZD_VAT_RATE",
+        // e-İrsaliye serisi ve gönderici birim etiketi firmaya özeldir
+        "EDM_SERIES_DESPATCH", "EDM_DESPATCH_SENDER_ALIAS",
     };
 
     public IReadOnlyList<CompanyDefinition> Companies { get; }

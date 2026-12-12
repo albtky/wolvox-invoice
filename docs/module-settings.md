@@ -21,6 +21,7 @@ Menü, Modül Ayarları sayfası, sunucu koruması ve bağımlılık denetimi he
 | `banka` | Banka | `#banka` | `/bank` | — |
 | `rapor` | Rapor | `#rapor` | `/reports` | — |
 | `uzaktan-destek` | Uzaktan Destek | `#uzaktan-destek` | `/uzd` | fatura |
+| `irsaliye` | e-İrsaliye | `#irsaliye`, `#irsaliyeler` | `/despatches` | — |
 | `ayarlar` | Ayarlar *(çekirdek)* | `#ayarlar` | `/settings` | — |
 | `modul-ayarlari` | Modül Ayarları *(çekirdek, yalnızca yönetici)* | — | `/settings/modules` | — |
 

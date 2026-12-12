@@ -509,6 +509,49 @@ if (preg_match('#^/uzd/invoices(?:/(API-UZD-[0-9A-Za-z-]{1,56})(?:/(approve|reje
     }
 }
 
+// e-İrsaliye: dosya uçları (PDF / XML / Excel) ikili aktarılır; diğerleri JSON (CSRF yukarıda POST için zorunlu). Doğrulama .NET'te; WOLVOX'a yazılmaz.
+if ($method === 'GET' && preg_match('#^/despatches/([DE]\d{1,9})/(pdf|xml|xlsx)$#D', $route, $m)) {
+    limit('despatchfile:' . strtolower($username), 600, 3600);
+    try {
+        [$status, $raw, $h] = $gateway->request('GET', '/despatches/' . $m[1] . '/' . $m[2], $username, $ip);
+    } catch (GatewayUnavailable $e) {
+        Http::error('BACKEND_UNAVAILABLE', $e->getMessage(), 503);
+    }
+    if ($status === 401 || $status === 403 || ($status >= 300 && $status < 400)) {
+        Http::error('BACKEND_CONFIG', 'Fatura servisi bu sunucuyu tanımadı (geçit anahtarı / IP izni). Yöneticinize bildirin.', 502);
+    }
+    if ($status === 200) {
+        $name = preg_match('/filename\*?=(?:UTF-8\'\')?"?([^";]+)"?/i', $h['content-disposition'] ?? '', $f) ? rawurldecode($f[1]) : 'irsaliye.' . $m[2];
+        $name = preg_replace('/[^A-Za-z0-9._-]/', '_', $name) ?: 'irsaliye.' . $m[2];
+        header('Content-Type: ' . ['pdf' => 'application/pdf', 'xml' => 'application/xml', 'xlsx' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'][$m[2]]);
+        header('Content-Disposition: attachment; filename="' . $name . '"');
+        header('Content-Length: ' . strlen($raw));
+        echo $raw;
+        exit;
+    }
+    if (json_decode($raw) !== null) {
+        Http::rawJson($raw, $status);
+    }
+    Http::error('BACKEND_ERROR', 'Fatura servisinden beklenmeyen yanıt (' . $status . ').', 502);
+}
+if ($method === 'GET' && preg_match('#^/despatches(?:/(defaults|open|\d{1,9}))?$#D', $route, $m)) {
+    limit('despatch:' . strtolower($username), 3000, 3600);
+    $query = match ($m[1] ?? '') {
+        '' => ['direction' => mb_substr((string)($_GET['direction'] ?? ''), 0, 3), 'from' => mb_substr((string)($_GET['from'] ?? ''), 0, 10), 'to' => mb_substr((string)($_GET['to'] ?? ''), 0, 10)],
+        'open' => ['customer' => mb_substr((string)($_GET['customer'] ?? ''), 0, 60)],
+        default => null,
+    };
+    forward($gateway, 'GET', $route, $username, $ip, $query);
+}
+if ($method === 'POST' && preg_match('#^/despatches(?:/(defaults|preview|import|sync|\d{1,9}/(?:update|cancel|edm-retry)|[DE]\d{1,9}/delete))?$#D', $route, $m)) {
+    limit('despatchwrite:' . strtolower($username), 600, 3600);
+    $raw = '{}';
+    if (preg_match('#(cancel|edm-retry|delete)$#D', $route) !== 1) {
+        [, $raw] = body(($m[1] ?? '') === 'import' ? 2 * 1024 * 1024 : MAX_BODY_BYTES);
+    }
+    forward($gateway, 'POST', $route, $username, $ip, null, $raw);
+}
+
 // Periyodik faturalar: güncelle / sil / dönemi atla (plan kimliği 32 hex; CSRF yukarıda POST için zorunlu). Gövde olduğu gibi aktarılır, .NET doğrular.
 if ($method === 'POST' && preg_match('#^/recurring/([0-9a-f]{32})(?:/(delete|skip))?$#D', $route, $m)) {
     limit('recurring:' . strtolower($username), 120, 3600);
