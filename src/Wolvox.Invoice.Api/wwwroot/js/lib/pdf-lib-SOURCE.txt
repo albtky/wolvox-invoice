@@ -1,0 +1,12 @@
+pdf-lib.min.js
+  Paket   : pdf-lib 1.17.1 (PDF olusturma / birlestirme; saf JavaScript, bagimliliksiz)
+  Kaynak  : https://registry.npmjs.org/pdf-lib/-/pdf-lib-1.17.1.tgz -> package/dist/pdf-lib.min.js (degistirilmedi)
+  Depo    : https://github.com/Hopding/pdf-lib
+  Eklendi : 2026-12-08 (Gelen Faturalar: secilen faturalarin PDF'lerini tek PDF dosyasinda birlestirme)
+  SHA-256 : 0f9a5cad07941f0826586c94e089d89b918c46e5c17cf2d5a3c6f666e3bc694f
+  SRI     : sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI
+  Lisans  : pdf-lib-LICENSE.txt (MIT; paketin LICENSE.md dosyasi)
+  Dogrulama: tarball'in sha512 bütünlüğü npm kaydıyla eşleşti (sha512-V/mpyJAo...XLw==); dosyada eval / new Function yok
+             (CSP script-src 'self' ile uyumlu). Dosya sonundaki sourceMappingURL yorumu zararsiz (.map dosyasi konmadi).
+  Kullanim: js/app.js yalnizca "tek PDF indir" basilinca yukler (SRI ile dogrulanir); sayfa acilisini yavaslatmaz.
+  Guncelleme: yalnizca surum sabitlenerek, ayni yontemle (tarball ile karsilastir); js/app.js'teki SRI degerini de guncelle.

@@ -1516,6 +1516,7 @@
       case "month": return [new Date(y, m, 1), t];
       case "last-month": return [new Date(y, m - 1, 1), new Date(y, m, 0)];
       case "year": return [new Date(y, 0, 1), t];
+      case "90": { const s = new Date(t); s.setDate(t.getDate() - 89); return [s, t]; }
       default: { const s = new Date(t); s.setDate(t.getDate() - 29); return [s, t]; }
     }
   }
@@ -2248,36 +2249,229 @@
     }
   }
 
-  let incomingSeq = 0;
-  async function loadIncoming() {
-    const from = $("g-from").value, to = $("g-to").value;
-    $("g-error").textContent = "";
-    if (!from || !to) { $("g-error").textContent = "Başlangıç ve bitiş tarihini seçin."; return; }
-    if (from > to) { $("g-error").textContent = "Başlangıç tarihi bitiş tarihinden sonra olamaz."; return; }
-    const seq = ++incomingSeq;
-    const list = clear($("g-list")), head = clear($("g-summary")), warn = clear($("g-warnings"));
-    list.append(el("div", { class: "row muted" }, el("span", { class: "spinner" }), "Gelen faturalar EDM'den okunuyor…"));
-    let r;
-    try { r = await api("/incoming?from=" + encodeURIComponent(from) + "&to=" + encodeURIComponent(to)); }
-    catch (e) { if (seq === incomingSeq) { clear(list); alerts(warn, [e.message], "alert-error"); } return; }
-    if (seq !== incomingSeq) return;
-    clear(list);
-    if (r.error_code) { alerts(warn, r.errors, "alert-error"); return; }
-    alerts(warn, r.warnings, "alert-warn");
+  // Toplu PDF: listeden seçilen faturaların PDF'leri sunucudan 10'arlı parçalarla (tek EDM oturumu) alınır, tarayıcıda TEK PDF dosyasında
+  // birleştirilip indirilir (liste sırasıyla; her fatura ardışık sayfalar). Birleştirme: js/lib/pdf-lib.min.js (yalnızca gerektiğinde yüklenir).
+  const BULK_CHUNK = 10;
+  const bulk = { items: new Map(), selected: new Set(), range: "", busy: false, cancel: false, progress: "", message: null };
+  const bulkEls = { rows: new Map() };   // { count, all, pdf, clear, cancel, msg, rows } — liste yeniden çizilince yenilenir
+
+  function refreshBulk() {
+    if (!bulkEls.count || !bulkEls.count.isConnected) return;
+    const total = bulk.items.size, n = bulk.selected.size;
+    bulkEls.count.textContent = n ? n + " fatura seçili" : "Toplu PDF için fatura seçin";
+    bulkEls.all.checked = total > 0 && n === total;
+    bulkEls.all.indeterminate = n > 0 && n < total;
+    bulkEls.all.disabled = bulk.busy;
+    bulkEls.pdf.disabled = bulk.busy || !n;
+    bulkEls.clear.hidden = !n || bulk.busy;
+    bulkEls.cancel.hidden = !bulk.busy;
+    bulkEls.cancel.disabled = bulk.cancel;
+    bulkEls.pdfText.textContent = bulk.busy ? "Hazırlanıyor… " + bulk.progress : "Seçilenleri tek PDF indir";
+    bulkEls.pdf.classList.toggle("busy", bulk.busy);
+    for (const [uuid, tr] of bulkEls.rows) {
+      const on = bulk.selected.has(uuid);
+      tr.classList.toggle("selected", on);
+      const cb = tr.querySelector("input.sel-box");
+      if (cb) { cb.checked = on; cb.disabled = bulk.busy; }
+    }
+    clear(bulkEls.msg);
+    if (bulk.message) bulkEls.msg.append(el("div", { class: "alert " + bulk.message.cls }, el("div", {}, bulk.message.text)));
+  }
+
+  function bulkSelectAll(on) {
+    bulk.selected = on ? new Set(bulk.items.keys()) : new Set();
+    refreshBulk();
+  }
+
+  function b64ToBytes(s) {
+    const bin = atob(s), out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  // PDF birleştirme kütüphanesi (pdf-lib 1.17.1, MIT; kaynak/sürüm: js/lib/pdf-lib-SOURCE.txt). Yalnızca ilk kullanımda yüklenir, SRI ile doğrulanır.
+  const PDFLIB_URL = "js/lib/pdf-lib.min.js";
+  const PDFLIB_SRI = "sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI";
+  function loadPdfLib() {
+    if (window.PDFLib) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = PDFLIB_URL; s.integrity = PDFLIB_SRI;
+      s.onload = () => (window.PDFLib ? resolve() : reject(new Error("PDF birleştirme bileşeni başlatılamadı.")));
+      s.onerror = () => reject(new Error("PDF birleştirme bileşeni yüklenemedi; sayfayı yenileyip tekrar deneyin."));
+      document.head.append(s);
+    });
+  }
+
+  /** files: [{ label, data: Uint8Array }] → { bytes, pages, bad: [label] }. Bozuk/okunamayan PDF atlanır, kalanı birleşir. */
+  async function mergePdfs(files) {
+    const { PDFDocument } = window.PDFLib;
+    const out = await PDFDocument.create();
+    const bad = [];
+    let pages = 0;
+    for (let i = 0; i < files.length; i++) {
+      try {
+        const src = await PDFDocument.load(files[i].data, { ignoreEncryption: true, updateMetadata: false });
+        const copied = await out.copyPages(src, src.getPageIndices());
+        copied.forEach((p) => out.addPage(p));
+        pages += copied.length;
+      } catch (e) { bad.push(files[i].label); }
+      if (i % 5 === 4) { bulk.progress = "birleştiriliyor " + (i + 1) + "/" + files.length; refreshBulk(); await new Promise((r) => setTimeout(r, 0)); }
+    }
+    if (!pages) return { bytes: null, pages: 0, bad };
+    out.setTitle("Gelen faturalar");
+    return { bytes: await out.save(), pages, bad };
+  }
+
+  async function downloadIncomingPdf() {
+    if (bulk.busy || !bulk.selected.size) return;
+    const picked = [...bulk.items.values()].filter((x) => bulk.selected.has(x.uuid));   // liste sırasıyla
+    const byUuid = new Map(picked.map((x) => [x.uuid.toUpperCase(), x]));
+    const range = bulk.range;
+    Object.assign(bulk, { busy: true, cancel: false, progress: "0/" + picked.length, message: null });
+    refreshBulk();
+    const files = [], failed = [];
+    let streak = 0, stopped = null;
+    const fail = (x, why) => failed.push((x.invoice_no || x.uuid) + (why ? " (" + why + ")" : ""));
+    try {
+      await loadPdfLib();   // önce bileşen: yüklenemezse faturalar boşuna çekilmez
+      for (let i = 0; i < picked.length && !bulk.cancel && !stopped; i += BULK_CHUNK) {
+        const part = picked.slice(i, i + BULK_CHUNK);
+        bulk.progress = i + "/" + picked.length; refreshBulk();
+        let r = null, err = null;
+        try { r = await api("/incoming/pdfs", { method: "POST", body: { uuids: part.map((x) => x.uuid) } }); }
+        catch (e) { err = e.message; }
+        if (!err && (r.error_code || !Array.isArray(r.items))) err = (r.errors && r.errors[0]) || "PDF'ler alınamadı.";
+        if (err) {   // parçanın tamamı alınamadı; üst üste iki parça başarısızsa dur (EDM kapalı / oturum bitti …)
+          part.forEach((x) => fail(x, null));
+          if (++streak >= 2) stopped = err;
+          continue;
+        }
+        streak = 0;
+        const got = new Set();
+        const byId = new Map(r.items.map((it) => [String(it.uuid).toUpperCase(), it]));
+        for (const x of part) {   // yanıt sırası değil LİSTE sırası: birleşik PDF'te faturalar listedeki sırayla gelir
+          const it = byId.get(x.uuid.toUpperCase());
+          if (!it) continue;
+          got.add(x.uuid);
+          if (it.pdf) files.push({ label: x.invoice_no || x.uuid, data: b64ToBytes(it.pdf) });
+          else fail(x, it.error);
+        }
+        part.filter((x) => !got.has(x.uuid)).forEach((x) => fail(x, "yanıtta yok"));
+      }
+      if (bulk.cancel) bulk.message = { cls: "alert-warn", text: "İptal edildi; PDF oluşturulmadı." };
+      else {
+        let merged = { bytes: null, pages: 0, bad: [] };
+        if (files.length) {
+          bulk.progress = "birleştiriliyor"; refreshBulk();
+          merged = await mergePdfs(files);
+          if (merged.bytes) saveBlob(new Blob([merged.bytes], { type: "application/pdf" }), "gelen-faturalar_" + range + ".pdf");
+        }
+        const okCount = files.length - merged.bad.length;
+        const left = picked.length - files.length - failed.length;   // durdurulunca hiç denenmeyenler
+        const notes = [];
+        if (failed.length) notes.push(failed.length + " fatura alınamadı: " + failed.slice(0, 15).join(", ") + (failed.length > 15 ? " …" : "") + ".");
+        if (merged.bad.length) notes.push(merged.bad.length + " fatura PDF'i okunamadığı için birleştirilemedi: " + merged.bad.slice(0, 15).join(", ") + (merged.bad.length > 15 ? " …" : "") + ".");
+        if (stopped) notes.push("Üst üste iki istek başarısız olduğu için durduruldu" + (left > 0 ? " (" + left + " fatura denenmedi)" : "") + ": " + stopped);
+        bulk.message = merged.bytes
+          ? { cls: notes.length ? "alert-warn" : "alert-ok", text: okCount + " fatura tek PDF olarak indirildi (" + merged.pages + " sayfa)." + (notes.length ? " " + notes.join(" ") : "") }
+          : { cls: "alert-error", text: "PDF indirilemedi. " + notes.join(" ") };
+      }
+    } catch (e) {
+      bulk.message = { cls: "alert-error", text: e.message || "PDF oluşturulamadı." };
+    } finally {
+      bulk.busy = false; bulk.cancel = false; bulk.progress = "";
+      refreshBulk();
+    }
+  }
+
+  function bulkBar() {
+    bulkEls.count = el("span", { class: "bulk-count", "aria-live": "polite" });
+    bulkEls.all = el("input", { type: "checkbox", "aria-label": "Tümünü seç", onchange: (ev) => bulkSelectAll(ev.currentTarget.checked) });
+    bulkEls.pdfText = el("span");
+    bulkEls.pdf = el("button", { class: "btn btn-primary btn-sm", type: "button", title: "Seçilen gelen faturaların EDM'deki PDF'lerini tek bir PDF dosyasında birleştirip indirir", onclick: downloadIncomingPdf },
+      icon("download"), bulkEls.pdfText);
+    bulkEls.clear = el("button", { class: "btn btn-ghost btn-sm", type: "button", onclick: () => bulkSelectAll(false) }, el("span", { text: "Seçimi temizle" }));
+    bulkEls.cancel = el("button", { class: "btn btn-ghost btn-sm", type: "button", hidden: true, onclick: () => { bulk.cancel = true; bulkEls.cancel.disabled = true; } }, el("span", { text: "İptal" }));
+    bulkEls.msg = el("div", { class: "bulk-msg", "aria-live": "polite" });
+    return el("div", { class: "bulk" },
+      el("div", { class: "bulk-bar" },
+        el("label", { class: "check-line" }, bulkEls.all, el("span", { text: "Tümünü seç (" + bulk.items.size + ")" })),
+        bulkEls.count, el("span", { class: "bulk-actions" }, bulkEls.clear, bulkEls.cancel, bulkEls.pdf)),
+      bulkEls.msg);
+  }
+
+  // ---- Liste: tarih aralığı, liste türü ve arama ----
+  // EDM sorgusu tek seferde en çok 93 gün okur; daha uzun aralık 62 günlük dilimlere bölünüp sırayla okunur (en çok 1 yıl) ve tek listede birleşir.
+  // Liste türü (Tümü / Alışa işlenecek / İşlenmiş) ve arama okunmuş listeyi tarayıcıda süzer; sunucuya gitmez.
+  const IN_SLICE_DAYS = 62, IN_MAX_DAYS = 366, IN_REUSE_MS = 120000;
+  const inc = { all: [], view: "all", loaded: false, from: "", to: "", key: "", loadedAt: 0 };
+  const incomingDone = (x) => !!(x.processed_wolvox_no || x.in_wolvox);
+  const incomingAmount = (x) => x.amount !== null && x.amount !== undefined
+    ? money.format(x.amount) + (x.currency && x.currency !== "TRY" ? " " + x.currency : " ₺") : "-";
+  const incomingHaystack = (x) => fold([x.invoice_no, x.sender_name, x.sender_tax_id, PROFILE[x.profile], INV_TYPE[x.invoice_type], incomingStatus(x)[0], x.status,
+    incomingAmount(x), x.issue_date ? shortDate(x.issue_date) : "", x.processed_wolvox_no].filter(Boolean).join(" "));
+
+  /** [başlangıç, bitiş] (yyyy-aa-gg) → en yeni dilim önde, her biri en çok IN_SLICE_DAYS günlük ve birbiriyle çakışmayan aralıklar. */
+  function incomingSlices(from, to) {
+    const first = new Date(from + "T00:00:00"), out = [];
+    let end = new Date(to + "T00:00:00");
+    while (end >= first) {
+      const start = new Date(end); start.setDate(start.getDate() - (IN_SLICE_DAYS - 1));
+      const s = start < first ? first : start;
+      out.push([isoDate(s), isoDate(end)]);
+      end = new Date(s); end.setDate(end.getDate() - 1);
+    }
+    return out;
+  }
+
+  function renderIncomingView() {
+    for (const b of document.querySelectorAll("#g-view button")) {
+      const on = b.dataset.v === inc.view;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+    }
+  }
+
+  function drawIncoming() {
+    const list = clear($("g-list")), head = clear($("g-summary"));
+    bulkEls.count = null; bulkEls.rows = new Map();
+    for (const id of ["g-count-all", "g-count-todo", "g-count-done"]) $(id).hidden = !inc.loaded;
+    if (!inc.loaded) return;
+    const qw = fold($("g-q").value).split(/\s+/).filter(Boolean);
+    const matched = qw.length ? inc.all.filter((x) => qw.every((w) => x._h.includes(w))) : inc.all;
+    const todo = matched.filter((x) => !incomingDone(x)), done = matched.filter(incomingDone);
+    $("g-count-all").textContent = matched.length; $("g-count-todo").textContent = todo.length; $("g-count-done").textContent = done.length;
+    const shown = inc.view === "todo" ? todo : inc.view === "done" ? done : matched;
+    const tl = round(shown.filter((x) => !x.currency || x.currency === "TRY").reduce((s, x) => s + (x.amount || 0), 0), 2);
+    const other = shown.filter((x) => x.currency && x.currency !== "TRY").length;
+    const filtered = shown.length !== inc.all.length;
     head.append(
-      el("div", {}, el("h2", { text: r.count + " gelen fatura" }),
-        el("span", { class: "muted", text: shortDate(r.from) + " – " + shortDate(r.to) + " · fatura tarihine göre" +
-          (r.other_currencies ? " · " + r.other_currencies + " tanesi dövizli (toplama girmez)" : "") })),
-      el("div", { class: "list-total", title: "TL faturaların ödenecek tutar toplamı", text: TL(r.total_tl || 0) }));
-    if (!r.items.length) { list.append(el("div", { class: "list-empty", text: "Bu aralıkta gelen e-fatura yok." })); return; }
-    list.append(el("div", { class: "table-wrap" }, el("table", { class: "table inv-table" },
+      el("div", {}, el("h2", { text: (filtered ? shown.length + " / " + inc.all.length : shown.length) + " gelen fatura" }),
+        el("span", { class: "muted", text: shortDate(inc.from) + " – " + shortDate(inc.to) + " · fatura tarihine göre" +
+          (other ? " · " + other + " tanesi dövizli (toplama girmez)" : "") })),
+      el("div", { class: "list-total", title: "TL faturaların ödenecek tutar toplamı", text: TL(tl) }));
+    if (!shown.length) {
+      list.append(el("div", { class: "list-empty", text: inc.all.length ? "Süzgece uyan gelen e-fatura yok." : "Bu aralıkta gelen e-fatura yok." }));
+      bulk.items = new Map(); bulk.selected = new Set();
+      return;
+    }
+    // Toplu PDF seçimi: yalnızca listede görünen ve PDF'i olan faturalar; süzgeç değişince görünmeyenler seçimden düşer
+    bulk.items = new Map(shown.filter((x) => x.has_pdf).map((x) => [x.uuid, x]));
+    bulk.selected = new Set([...bulk.selected].filter((u) => bulk.items.has(u)));
+    if (bulk.items.size) list.append(bulkBar());
+    list.append(el("div", { class: "table-wrap" }, el("table", { class: "table inv-table incoming-table" },
       el("thead", {}, el("tr", {},
-        el("th", { text: "Tarih" }), el("th", { text: "Fatura no" }), el("th", { text: "Gönderen" }),
+        el("th", { class: "sel" }), el("th", { text: "Tarih" }), el("th", { text: "Fatura no" }), el("th", { text: "Gönderen" }),
         el("th", { class: "num", text: "Tutar" }), el("th", { text: "Durum" }), el("th"))),
-      el("tbody", {}, r.items.map((x) => {
+      el("tbody", {}, shown.map((x) => {
         const [label, cls] = incomingStatus(x);
         const tags = [PROFILE[x.profile] || x.profile, INV_TYPE[x.invoice_type] || x.invoice_type].filter(Boolean).join(" · ");
-        return el("tr", {},
+        const tr = el("tr", {},
+          el("td", { class: "sel" }, x.has_pdf
+            ? el("input", { type: "checkbox", class: "sel-box", "aria-label": (x.invoice_no || "Fatura") + " seç",
+                onchange: (ev) => { if (ev.currentTarget.checked) bulk.selected.add(x.uuid); else bulk.selected.delete(x.uuid); refreshBulk(); } })
+            : null),
           el("td", { class: "date" }, el("strong", { text: x.issue_date ? shortDate(x.issue_date) : "-" }),
             x.received_at ? el("small", { text: "Alındı " + shortTime(x.received_at), title: "EDM'ye geliş zamanı" }) : null,
             x.processed_wolvox_no
@@ -2289,8 +2483,7 @@
           el("td", { class: "no" }, el("strong", { text: x.invoice_no || "-" }), tags ? el("small", { text: tags }) : null),
           el("td", { class: "cust" }, el("strong", { text: x.sender_name || x.sender_tax_id || "-" }),
             x.sender_name && x.sender_tax_id ? el("small", { text: x.sender_tax_id }) : null),
-          el("td", { class: "num amount" }, el("strong", { text: x.amount !== null && x.amount !== undefined
-            ? money.format(x.amount) + (x.currency && x.currency !== "TRY" ? " " + x.currency : " ₺") : "-" })),
+          el("td", { class: "num amount" }, el("strong", { text: incomingAmount(x) })),
           el("td", { class: "status" }, badge(label, cls), x.status ? el("small", { class: "status-desc", text: x.status }) : null),
           el("td", { class: "actions" }, x.has_pdf
             ? el("button", { class: "btn btn-ghost btn-sm", type: "button", "aria-label": "PDF", title: "EDM'deki PDF görüntüsü (önizle / indir)",
@@ -2301,7 +2494,65 @@
             ? el("button", { class: "btn btn-success btn-sm", type: "button", "aria-label": "Alışa işle", title: "WOLVOX'ta alış faturası olarak işleme önizlemesi",
                 onclick: () => openPurchase(x) }, icon("check"), el("span", { text: "Alışa işle" }))
             : null));
+        if (x.has_pdf) bulkEls.rows.set(x.uuid, tr);
+        return tr;
       })))));
+    refreshBulk();
+  }
+
+  let incomingSeq = 0;
+  /** opts.reuse: uzun aralıkta (çok dilimli) az önce okunan aynı aralık yeniden okunmaz (Cari ekle gibi sayfalardan dönüşte EDM'yi yormamak için). */
+  async function loadIncoming(opts) {
+    const from = $("g-from").value, to = $("g-to").value;
+    $("g-error").textContent = "";
+    if (!from || !to) { $("g-error").textContent = "Başlangıç ve bitiş tarihini seçin."; return; }
+    if (from > to) { $("g-error").textContent = "Başlangıç tarihi bitiş tarihinden sonra olamaz."; return; }
+    const days = Math.round((new Date(to + "T00:00:00") - new Date(from + "T00:00:00")) / 86400000) + 1;
+    if (days > IN_MAX_DAYS) { $("g-error").textContent = "En fazla 1 yıllık (" + IN_MAX_DAYS + " günlük) aralık okunabilir; aralığı daraltın."; return; }
+    const key = from + "_" + to;
+    if (opts && opts.reuse && days > IN_SLICE_DAYS && inc.loaded && inc.key === key && Date.now() - inc.loadedAt < IN_REUSE_MS) return;
+    const slices = incomingSlices(from, to);
+    const seq = ++incomingSeq;
+    inc.loaded = false;
+    Object.assign(bulk, { items: new Map(), selected: new Set(), range: key, message: null });
+    const list = clear($("g-list")), head = clear($("g-summary")), warn = clear($("g-warnings"));
+    bulkEls.count = null;
+    for (const id of ["g-count-all", "g-count-todo", "g-count-done"]) $(id).hidden = true;
+    const msg = el("span", { text: "Gelen faturalar EDM'den okunuyor…" });
+    list.append(el("div", { class: "row muted" }, el("span", { class: "spinner" }), msg));
+    const found = new Map(), warnings = [], failed = [];
+    let streak = 0;
+    for (let i = 0; i < slices.length; i++) {
+      const [f, t] = slices[i];
+      if (slices.length > 1) msg.textContent = "Gelen faturalar EDM'den okunuyor… " + (i + 1) + "/" + slices.length + " (" + shortDate(f) + " – " + shortDate(t) + ")";
+      let r = null, err = null;
+      try { r = await api("/incoming?from=" + encodeURIComponent(f) + "&to=" + encodeURIComponent(t)); }
+      catch (e) { err = e.message; }
+      if (seq !== incomingSeq) return;   // başka bir aralık seçildi
+      if (!err && (r.error_code || !Array.isArray(r.items))) err = (r.errors && r.errors[0]) || "Gelen faturalar okunamadı.";
+      if (err) {
+        failed.push({ from: f, to: t, err });
+        if (++streak >= 2) { for (const [rf, rt] of slices.slice(i + 1)) failed.push({ from: rf, to: rt, err: null }); break; }   // üst üste iki dilim okunamadıysa dur (EDM kapalı, sınır …)
+        continue;
+      }
+      streak = 0;
+      for (const x of r.items) found.set(x.uuid || (x.invoice_no + "|" + x.sender_tax_id), x);
+      for (const w of r.warnings || []) if (!warnings.includes(w)) warnings.push(w);
+    }
+    clear(list);
+    if (failed.length === slices.length) { alerts(warn, [failed[0].err || "Gelen faturalar okunamadı."], "alert-error"); return; }
+    inc.all = [...found.values()].sort((a, b) => (b.issue_date || "").localeCompare(a.issue_date || "") || (b.received_at || "").localeCompare(a.received_at || ""));
+    for (const x of inc.all) x._h = incomingHaystack(x);
+    Object.assign(inc, { loaded: true, from, to, key, loadedAt: Date.now() });
+    alerts(warn, warnings, "alert-warn");
+    if (failed.length) {
+      const first = failed.find((x) => x.err);
+      alerts(warn, ["Şu aralıklar okunamadı, listede eksik olabilir: " + failed.map((x) => shortDate(x.from) + " – " + shortDate(x.to)).join(", ") +
+        (first ? " (" + first.err + ")" : "") + ". Aralığı yeniden seçerek tekrar deneyin."], "alert-warn");
+      inc.loadedAt = 0;   // eksik liste "yeni okundu" sayılmasın
+    }
+    renderIncomingView();
+    drawIncoming();
   }
 
   // ---------- Gelen e-fatura → alış faturası önizlemesi (yazım yok; "İşle" yazım kararına kadar kapalı) ----------
@@ -7108,7 +7359,7 @@
     }
     if (view === "incoming-view") {
       if (!$("g-from").value || !$("g-to").value) setIncomingRange("30");
-      else loadIncoming();   // her gelişte güncel liste
+      else loadIncoming({ reuse: true });   // her gelişte güncel liste (uzun aralıkta 2 dk içinde yeniden okunmaz)
       if (purchase.uuid) loadPurchase(false);   // Cari ekle / Stok ekle'den dönünce yeni kart eşlemeye girsin
     }
     $("nav-customer").classList.toggle("active", view === "customer-card-view");
@@ -7221,7 +7472,13 @@
   });
   $("g-filter").addEventListener("submit", (e) => { e.preventDefault(); markIncomingPreset(); loadIncoming(); });
   for (const b of document.querySelectorAll("#g-presets button")) b.addEventListener("click", () => setIncomingRange(b.dataset.range));
-  for (const id of ["g-from", "g-to"]) $(id).addEventListener("change", markIncomingPreset);
+  for (const id of ["g-from", "g-to"]) $(id).addEventListener("change", () => { markIncomingPreset(); loadIncoming(); });   // Listele düğmesi yok: tarih değişince liste yenilenir
+  let incomingSearchTimer = null;
+  $("g-q").addEventListener("input", () => {   // arama: sunucuya gitmez, okunmuş listeyi süzer
+    clearTimeout(incomingSearchTimer);
+    incomingSearchTimer = setTimeout(drawIncoming, 150);
+  });
+  for (const b of document.querySelectorAll("#g-view button")) b.addEventListener("click", () => { inc.view = b.dataset.v; renderIncomingView(); drawIncoming(); });
   $("gp-close").addEventListener("click", closePurchase);
   $("r-filter").addEventListener("submit", (e) => { e.preventDefault(); markReportPreset(); loadReport(); });
   for (const b of document.querySelectorAll("#r-presets button")) b.addEventListener("click", () => setReportRange(b.dataset.range));

@@ -1,0 +1,2 @@
+# SRI ile dogrulanan ucuncu taraf betikler: satir sonlari degistirilmez (yoksa tarayici yuklemeyi reddeder)
+src/Wolvox.Invoice.Api/wwwroot/js/lib/*.min.js -text

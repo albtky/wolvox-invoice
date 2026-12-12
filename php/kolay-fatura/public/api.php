@@ -9,7 +9,7 @@ declare(strict_types=1);
  *                     · GET /invoices?from=&to=[&include=wolvox] (faturalar sayfası; include=wolvox WOLVOX'tan gönderilenler)
  *                     · GET /invoices/WEB-<id>/pdf ya da WX-<BLKODU>/pdf (EDM'deki PDF, ikili içerik)
  *                     · GET /incoming?from=&to= (gelen faturalar, EDM) · GET /incoming/<UUID>/pdf
- *                     · POST /incoming/purchase-preview (gelen e-fatura → alış önizlemesi) · POST /incoming/purchase (alışa işle)
+ *                     · POST /incoming/pdfs (toplu PDF, ≤10) · POST /incoming/purchase-preview (gelen e-fatura → alış önizlemesi) · POST /incoming/purchase (alışa işle)
  *                     · GET /reports/invoices?from=&to=&kind= (rapor) · GET /reports/invoices/zirve?… (Zirve Excel, ikili içerik)
  *                     · GET/POST /drafts · POST /drafts/<id>/delete (kayıtlı fatura taslakları; yalnızca PHP sitesi, geçide gitmez)
  *                     · GET /recurring · GET /recurring/summary · POST /recurring · POST /recurring/<id>[/delete|/skip] (periyodik faturalar)
@@ -865,6 +865,13 @@ switch ("$method $route") {
 
     case 'POST /parse':
         limit('ai:' . strtolower($username), 20, 60);
+        [, $raw] = body();
+        forward($gateway, 'POST', $route, $username, $ip, null, $raw);
+
+    case 'POST /incoming/pdfs':
+        // Toplu PDF: seçilen gelen faturaların PDF'leri (istek başına en çok 10; tarayıcı parçalara bölüp tek ZIP yapar; yalnızca okuma).
+        // Tek PDF ucundan (dakikada 20) ayrı sınır: 143 fatura ≈ 15 istek. Gövde (kimlik listesi) .NET'te doğrulanır.
+        limit('pdfbatch:' . strtolower($username), 40, 60);
         [, $raw] = body();
         forward($gateway, 'POST', $route, $username, $ip, null, $raw);
 
