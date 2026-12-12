@@ -54,6 +54,7 @@ public class ModuleTests
     [InlineData("/preview", "fatura")]
     [InlineData("/parse", "fatura")]
     [InlineData("/incoming/purchase", "gelen-faturalar")]
+    [InlineData("/incoming/pdfs", "gelen-faturalar")]          // toplu PDF: modül pasifse 423
     [InlineData("/recurring/summary", "periyodik")]
     [InlineData("/collections", "tahsilat")]
     [InlineData("/bank/accounts", "banka")]

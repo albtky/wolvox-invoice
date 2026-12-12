@@ -1107,6 +1107,27 @@ ul.pd-list { margin: .4rem 0 0; padding-left: 1.2rem; display: flex; flex-direct
 .gp-outcome { margin-top: .6rem; }
 .inv-table td small.processed-tag { color: var(--success-2); font-weight: 650; }
 
+/* Gelen faturalar: filtre çubuğunda arama, hazır aralıklar yer kaplayınca alt satırda tam genişlikte durur (yanda yer varsa yanında) */
+#g-filter .f-search { flex: 1 1 280px; max-width: none; margin-left: 0; }
+/* Gelen faturalar: toplu PDF seçimi */
+.bulk { margin-bottom: .8rem; }
+.bulk-bar { display: flex; align-items: center; gap: .6rem 1rem; flex-wrap: wrap; padding: .55rem .8rem; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-2); }
+.bulk-bar .check-line { font-size: .88rem; }
+.bulk-count { color: var(--muted); font-size: .88rem; }
+.bulk-actions { margin-left: auto; display: flex; gap: .5rem; flex-wrap: wrap; }
+.bulk-msg:empty { display: none; }
+.incoming-table input.sel-box, .bulk-bar input[type=checkbox] { width: 17px; height: 17px; flex: none; cursor: pointer; }
+.incoming-table th.sel, .incoming-table td.sel { width: 1%; padding-right: 0; }
+.incoming-table tr.selected td { background: var(--primary-50); }
+@media (max-width: 820px) {
+  .incoming-table tr { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "sel date amount" "no no no" "cust cust status" "act act act"; }
+  .incoming-table td.sel { grid-area: sel; width: auto; align-self: center; }
+  .incoming-table td.sel:empty { display: none; }
+  .incoming-table tr.selected { background: var(--primary-50); }
+  .incoming-table tr.selected td { background: transparent; }
+  .bulk-actions { margin-left: 0; width: 100%; }
+}
+
 /* ---------- Rapor ---------- */
 .r-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: .7rem; margin-bottom: .9rem; }
 .r-cards:empty { display: none; }

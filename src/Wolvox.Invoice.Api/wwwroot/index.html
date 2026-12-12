@@ -827,12 +827,30 @@
     </div>
 
     <section class="card filter-card">
-      <form id="g-filter" class="filter-form" novalidate>
-        <label>Başlangıç<input id="g-from" type="date" required></label>
-        <label>Bitiş<input id="g-to" type="date" required></label>
-        <button class="btn btn-primary" type="submit"><svg class="i"><use href="#i-search"/></svg><span>Listele</span></button>
-        <div class="seg seg-sm presets" id="g-presets" role="group" aria-label="Hazır aralıklar">
-          <button type="button" data-range="today">Bugün</button><button type="button" data-range="week">Bu hafta</button><button type="button" data-range="month">Bu ay</button><button type="button" data-range="last-month">Geçen ay</button><button type="button" data-range="30">Son 30 gün</button>
+      <form id="g-filter" class="filter-form fbar" novalidate>
+        <!-- Liste türü: okunmuş listeyi tarayıcıda süzer (sunucuya gitmez); sayılar aramaya göredir -->
+        <div class="seg fbar-view" id="g-view" role="group" aria-label="Liste türü">
+          <button type="button" data-v="all" class="active" aria-pressed="true"
+            title="Seçili aralıktaki tüm gelen faturalar"><svg class="i"><use href="#i-list"/></svg><span>Tümü</span><span class="sayi" id="g-count-all" hidden>0</span></button>
+          <button type="button" data-v="todo" aria-pressed="false"
+            title="WOLVOX'a alış faturası olarak henüz işlenmemiş (ve WOLVOX'ta aynı numarayla bulunmayan) faturalar"><svg class="i"><use href="#i-clock"/></svg><span>Alışa işlenecek</span><span class="sayi" id="g-count-todo" hidden>0</span></button>
+          <button type="button" data-v="done" aria-pressed="false"
+            title="Kolay Fatura'dan WOLVOX'a işlenmiş ya da WOLVOX'ta aynı numarayla bulunan faturalar"><svg class="i"><use href="#i-check"/></svg><span>İşlenmiş</span><span class="sayi" id="g-count-done" hidden>0</span></button>
+        </div>
+        <div class="fbar-row">
+          <div class="fbar-range" id="g-range">
+            <div class="date-pill" title="Fatura tarihine göre aralık (en fazla 1 yıl); değiştirince liste kendiliğinden yenilenir">
+              <svg class="i"><use href="#i-calendar"/></svg>
+              <input id="g-from" type="date" required aria-label="Başlangıç tarihi">
+              <span aria-hidden="true">–</span>
+              <input id="g-to" type="date" required aria-label="Bitiş tarihi">
+            </div>
+            <div class="seg seg-sm presets" id="g-presets" role="group" aria-label="Hazır aralıklar">
+              <button type="button" data-range="today">Bugün</button><button type="button" data-range="week">Bu hafta</button><button type="button" data-range="month">Bu ay</button><button type="button" data-range="last-month">Geçen ay</button><button type="button" data-range="30">Son 30 gün</button><button type="button" data-range="90">Son 90 gün</button><button type="button" data-range="year">Bu yıl</button>
+            </div>
+          </div>
+          <label class="f-search"><span class="sr-only">Ara</span><input id="g-q" type="search" placeholder="Gönderen, fatura no, VKN, tutar…" autocomplete="off" maxlength="80"
+            title="Listelenen gelen faturaları süzer (Türkçe harf farkı gözetilmez)"></label>
         </div>
       </form>
       <span id="g-error" class="error-text" role="alert"></span>
@@ -1555,7 +1573,7 @@
   <script src="js/lib/qrcode.js"></script>
   <script src="js/lib/xls.js"></script>
   <script src="js/lib/bankstatement.js"></script>
-  <script src="js/app.js?v=14"></script>
+  <script src="js/app.js?v=16"></script>
   <script src="js/pos.js?v=18"></script>
 </body>
 </html>

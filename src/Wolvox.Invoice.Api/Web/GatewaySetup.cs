@@ -135,6 +135,9 @@ public static class GatewaySetup
             await WebSetup.IncomingList(from, to, AuditUser(ctx), ClientIp(ctx), svc, ct)).RequireRateLimiting("gateway-ai");
         g.MapGet("/incoming/{uuid}/pdf", async (string uuid, HttpContext ctx, WebInvoiceService svc, CancellationToken ct) =>
             WebSetup.PdfResponse(await svc.IncomingPdfAsync(uuid, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
+        // Toplu PDF: seçilen gelen faturaların PDF'leri (en çok 10; tarayıcı parçalara bölüp tek ZIP yapar; yalnızca okuma)
+        g.MapPost("/incoming/pdfs", async (WebInvoiceService.IncomingPdfBatchRequest req, HttpContext ctx, WebInvoiceService svc, CancellationToken ct) =>
+            Results.Json(await svc.IncomingPdfBatchAsync(req, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-pdf-batch");
         g.MapPost("/incoming/purchase-preview", async (IncomingPurchaseDraft d, HttpContext ctx, IncomingPurchaseService svc, CancellationToken ct) =>
             Results.Json(await svc.PreviewAsync(d, AuditUser(ctx), ClientIp(ctx), ct))).RequireRateLimiting("gateway-ai");
         g.MapPost("/incoming/purchase", async (IncomingPurchaseDraft d, HttpContext ctx, IncomingPurchaseService svc, CancellationToken ct) =>

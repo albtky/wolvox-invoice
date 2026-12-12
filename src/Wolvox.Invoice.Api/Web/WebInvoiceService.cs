@@ -699,6 +699,69 @@ public sealed class WebInvoiceService(
         }
     }
 
+    /// <summary>Toplu PDF isteğinde tek seferde en fazla bu kadar gelen fatura (tek EDM oturumu + PHP geçidi 120 sn zaman aşımı).</summary>
+    public const int MaxIncomingPdfBatch = 10;
+
+    public sealed record IncomingPdfBatchRequest(List<string>? Uuids);
+
+    /// <summary>Toplu PDF yanıtında bir fatura: Pdf (base64) ya da Error. Tek faturanın hatası diğerlerini düşürmez.</summary>
+    public sealed record IncomingPdfBatchItem(string Uuid, string? FileName, string? Pdf, string? Error);
+
+    /// <summary>
+    /// Gelen faturaların PDF'leri (en fazla <see cref="MaxIncomingPdfBatch"/>): tek EDM oturumu, her fatura için yalnızca okuma (GetInvoice IN, PDF;
+    /// okundu bilgisi değişmez). Tarayıcı büyük seçimi parçalara bölüp sonuçları tek ZIP'te toplar.
+    /// </summary>
+    public async Task<object> IncomingPdfBatchAsync(IncomingPdfBatchRequest? req, string user, string? ip, CancellationToken ct)
+    {
+        var raw = req?.Uuids;
+        if (raw is not { Count: > 0 })
+            return new InvoiceResponse { ErrorCode = "VALIDATION_ERROR", Errors = { "PDF için en az bir gelen fatura seçin." } };
+        if (raw.Count > MaxIncomingPdfBatch)
+            return new InvoiceResponse { ErrorCode = "VALIDATION_ERROR", Errors = { $"Tek seferde en fazla {MaxIncomingPdfBatch} fatura istenebilir." } };
+        var ids = new List<Guid>();
+        foreach (var s in raw)
+        {
+            if (!Guid.TryParse(s, out var g))
+                return new InvoiceResponse { ErrorCode = "VALIDATION_ERROR", Errors = { "Geçersiz fatura kimliği." } };
+            if (!ids.Contains(g)) ids.Add(g);
+        }
+        Wolvox.Invoice.Edm.EdmOptions o;
+        try { o = Wolvox.Invoice.Edm.EdmOptions.FromEnv(env); }
+        catch (InvalidOperationException) { return new InvoiceResponse { ErrorCode = "EDM_NOT_CONFIGURED", Errors = { "EDM bağlantısı yapılandırılmamış." } }; }
+
+        var items = new List<IncomingPdfBatchItem>();
+        try
+        {
+            await using var edm = await Wolvox.Invoice.Edm.EdmReadClient.LoginAsync(o);
+            foreach (var g in ids)
+            {
+                ct.ThrowIfCancellationRequested();
+                var uuid = g.ToString().ToUpperInvariant();
+                try
+                {
+                    var inv = (await edm.GetIncomingInvoiceAsync(null, uuid, Wolvox.Invoice.Edm.Generated.INVOICE_CONTENT_TYPE.PDF)).FirstOrDefault();
+                    var pdf = ExtractPdf(inv?.CONTENT?.Value);
+                    items.Add(pdf is null
+                        ? new IncomingPdfBatchItem(uuid, null, null, "EDM'de bu faturanın PDF'i bulunamadı.")
+                        : new IncomingPdfBatchItem(uuid, $"{inv?.ID ?? uuid}.pdf", Convert.ToBase64String(pdf), null));
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    log.LogWarning("Gelen fatura PDF'i okunamadı (toplu; {Error}: {Message})", ex.GetType().Name, ex.GetBaseException().Message.Split('\n')[0]);
+                    items.Add(new IncomingPdfBatchItem(uuid, null, null, "PDF EDM'den okunamadı."));
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log.LogWarning("Gelen fatura PDF'leri okunamadı (toplu; {Error}: {Message}) zincir: {Chain}", ex.GetType().Name, ex.GetBaseException().Message.Split('\n')[0], ErrorText.Chain(ex));
+            users.Audit(user, "incoming_pdf_batch", "EDM_ERROR", ip: ip);
+            return new InvoiceResponse { ErrorCode = "EDM_ERROR", Errors = { "EDM'ye ulaşılamadı; biraz sonra tekrar deneyin." } };
+        }
+        users.Audit(user, "incoming_pdf_batch", "OK", ip: ip, detail: $"{items.Count(i => i.Pdf is not null)}/{items.Count} PDF");
+        return new { Items = items };
+    }
+
     // ---------- kesilen faturalar ----------
 
     public const string WebPrefix = "WEB-";

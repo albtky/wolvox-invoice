@@ -80,6 +80,11 @@ public static class WebSetup
                 _ => new FixedWindowRateLimiterOptions { PermitLimit = 1200, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
             o.AddPolicy("gateway-ai", ctx => RateLimitPartition.GetFixedWindowLimiter(GatewaySetup.WebUser(ctx) ?? "?",
                 _ => new FixedWindowRateLimiterOptions { PermitLimit = 20, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+            // Toplu gelen fatura PDF'i: istek başına en çok 10 PDF (tek EDM oturumu); dakikada 40 istek ≈ 400 PDF → 143 fatura ~15 istek
+            o.AddPolicy("pdf-batch", ctx => RateLimitPartition.GetFixedWindowLimiter(ctx.User.Identity?.Name ?? Ip(ctx) ?? "?",
+                _ => new FixedWindowRateLimiterOptions { PermitLimit = 40, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+            o.AddPolicy("gateway-pdf-batch", ctx => RateLimitPartition.GetFixedWindowLimiter(GatewaySetup.WebUser(ctx) ?? "?",
+                _ => new FixedWindowRateLimiterOptions { PermitLimit = 40, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
         });
 
         WebCertificate.Loaded? tls = null;
@@ -427,6 +432,9 @@ public static class WebSetup
             await IncomingList(from, to, ctx.User.Identity!.Name!, Ip(ctx), svc, ct)).RequireRateLimiting("ai");
         auth.MapGet("/incoming/{uuid}/pdf", async (string uuid, HttpContext ctx, WebInvoiceService svc, CancellationToken ct) =>
             PdfResponse(await svc.IncomingPdfAsync(uuid, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai");
+        // Toplu PDF: seçilen gelen faturaların PDF'leri (en çok 10; tarayıcı parçalara bölüp tek ZIP yapar; yalnızca okuma)
+        auth.MapPost("/incoming/pdfs", async (WebInvoiceService.IncomingPdfBatchRequest req, HttpContext ctx, WebInvoiceService svc, CancellationToken ct) =>
+            Results.Json(await svc.IncomingPdfBatchAsync(req, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("pdf-batch").AddEndpointFilter(Csrf);
         // Gelen e-fatura → alış faturası: önizleme (EDM'den UBL + WOLVOX salt okunur + DRY_RUN plan; yazım yok)
         auth.MapPost("/incoming/purchase-preview", async (IncomingPurchaseDraft d, HttpContext ctx, IncomingPurchaseService svc, CancellationToken ct) =>
             Results.Json(await svc.PreviewAsync(d, ctx.User.Identity!.Name!, Ip(ctx), ct))).RequireRateLimiting("ai").AddEndpointFilter(Csrf);
