@@ -457,6 +457,9 @@ public sealed class InvoiceApiService(
     /// <summary>Panel kaydının (Uzaktan Destek) liste bilgisi: cari ve tutar istekte yok, panel kaydından.</summary>
     public Wolvox.Invoice.Core.Partner.UzdRecord? PartnerRecord(string externalId) => store.UzdGet(externalId);
 
+    /// <summary>Satış kapısı kaydı (API-SAT-…); yoksa null.</summary>
+    public SaleRecord? SaleRecord(string externalId) => store.SatGet(externalId);
+
     /// <summary>Kullanıcı EDM'ye yüklemeyi kapattı: e-belge WOLVOX'ta "gönderilecek" durumda kalır.</summary>
     private (InvoiceStatus, object?, List<string>) SkippedEInvoice(string externalId, string requestId)
     {

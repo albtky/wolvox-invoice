@@ -176,6 +176,7 @@ public static class WebSetup
         var panel = partner ?? Partner.PartnerOptions.Disabled;
         var partnerPorts = panel.Enabled ? panel.Ports.ToHashSet() : new HashSet<int>();
         var partnerLimit = new Partner.PartnerRateLimit(Partner.PartnerOptions.RequestsPerMinute);
+        var salesLimit = new Partner.PartnerRateLimit(Partner.PartnerOptions.RequestsPerMinute);   // satış kapısı ayrı sayılır
         if (web.Enabled && web.BehindProxy)
         {
             // Vekil aynı makinede (localhost); yalnızca ondan gelen X-Forwarded-* başlıklarına güvenilir (varsayılan KnownProxies: loopback)
@@ -193,7 +194,7 @@ public static class WebSetup
             if (partnerPorts.Contains(port))
             {
                 // Panel kapısı: anahtar + hız sınırı; uç noktalara ulaşmadan
-                if (!await Partner.PartnerSetup.AuthorizeAsync(ctx, panel, partnerLimit)) return;
+                if (!await Partner.PartnerSetup.AuthorizeAsync(ctx, panel, partnerLimit, salesLimit)) return;
                 ctx.Response.OnStarting(() =>
                 {
                     ctx.Response.Headers["Cache-Control"] = "no-store";
@@ -261,13 +262,14 @@ public static class WebSetup
 
     /// <summary>Arayüzün ihtiyaç duyduğu çalışma ayarları (web /me ve geçit /config ortak).</summary>
     public static object ClientConfig(IntegrationOptions o, IReadOnlyDictionary<string, string> env, WebInvoiceService svc, WebCardService cards, ModuleService modules,
-        Partner.UzdService uzd) => new
+        Partner.UzdService uzd, Partner.SaleService sale) => new
     {
         target = env.GetValueOrDefault("WOLVOX_API_TARGET", "test"),
         company = new { code = env.GetValueOrDefault("COMPANY_CODE", ""), name = env.GetValueOrDefault("COMPANY_NAME", "") },
         dry_run = o.DryRun, write_allowed = o.AllowDirectDbWrite, e_belge = o.EBelge, ai = svc.AiConfigured,
         edm_upload = EdmUploadEnabled(o, env),
         uzd = uzd.PanelConnected,   // Uzaktan Destek sayfası yalnız panelin bağlı olduğu şirkette
+        sales = sale.Enabled,       // Satış kapısı sayfası yalnız satış alan şirkette
         card_write = cards.WriteEnabled, card_write_flag = cards.CardWriteFlagOn,   // Cari ekle / Stok ekle
         stock_update = cards.StockUpdateEnabled, stock_update_flag = cards.StockUpdateFlagOn,   // Stok sayımından mevcut stok kartını düzenleme
         vat_rates = o.AllowedVatRates, max_backdate_days = WebInvoiceService.MaxBackdateDays,
@@ -319,7 +321,8 @@ public static class WebSetup
         }).AddEndpointFilter(Csrf);
 
         auth.MapGet("/me", (HttpContext ctx, WebUserStore users, WebInvoiceService svc, WebCardService cards, IntegrationOptions o,
-            IReadOnlyDictionary<string, string> env, WebTls tls, ModuleService modules, Partner.UzdService uzd) =>
+            IReadOnlyDictionary<string, string> env, WebTls tls, ModuleService modules, Partner.UzdService uzd,
+            Partner.SaleService sale) =>
         {
             var user = users.Find(ctx.User.Identity!.Name!);
             var days = tls.Certificate?.DaysLeft(DateTime.Now);
@@ -331,6 +334,7 @@ public static class WebSetup
                 dry_run = o.DryRun, write_allowed = o.AllowDirectDbWrite, e_belge = o.EBelge, ai = svc.AiConfigured,
                 edm_upload = EdmUploadEnabled(o, env),
                 uzd = uzd.PanelConnected,   // Uzaktan Destek sayfası yalnız panelin bağlı olduğu şirkette
+                sales = sale.Enabled,       // Satış kapısı sayfası yalnız satış alan şirkette
                 card_write = cards.WriteEnabled, card_write_flag = cards.CardWriteFlagOn,
                 vat_rates = o.AllowedVatRates, max_backdate_days = WebInvoiceService.MaxBackdateDays,
                 today = DateOnly.FromDateTime(DateTime.Now),
@@ -406,6 +410,9 @@ public static class WebSetup
 
         // Uzaktan Destek: panelden gelen taslakların listesi, ayrıntı, onay, ret
         Partner.PartnerSetup.MapUzdStaff(auth, ctx => ctx.User.Identity!.Name!, ctx => ctx.User.Identity!.Name!, ctx => Ip(ctx),
+            r => r.AddEndpointFilter(Csrf));
+        // Satış kapısı: ürünlerden gelen satış kayıtları, onay, ret, cari, ürün eşlemesi
+        Partner.SaleSetup.MapSaleStaff(auth, ctx => ctx.User.Identity!.Name!, ctx => ctx.User.Identity!.Name!, ctx => Ip(ctx),
             r => r.AddEndpointFilter(Csrf));
 
         auth.MapGet("/invoices/recent", async (WebInvoiceService svc, CancellationToken ct) =>

@@ -89,6 +89,7 @@
         <a id="nav-invoices" class="nav-btn" data-module="fatura" href="#faturalar" title="Kesilen faturalar"><svg class="i"><use href="#i-list"/></svg><span>Faturalar</span></a>
         <a id="nav-despatches" class="nav-btn" data-module="irsaliye" href="#irsaliyeler" title="e-İrsaliye: sevk irsaliyesi kes, giden / gelen irsaliyeler, faturaya aktar"><svg class="i"><use href="#i-truck"/></svg><span>İrsaliye</span></a>
         <a id="nav-uzd" class="nav-btn" data-module="uzaktan-destek" href="#uzaktan-destek" title="Uzaktan Destek: panelden gelen fatura taslaklarını incele ve onayla" hidden><svg class="i"><use href="#i-headset"/></svg><span>Uzaktan Destek</span><b id="nav-uzd-count" class="nav-count" hidden></b></a>
+        <a id="nav-sales" class="nav-btn" data-module="satis-kapisi" href="#satis-kapisi" title="Satış kapısı: yönetim panelinden gelen satışları incele, onayla ve faturaya dönüştür" hidden><svg class="i"><use href="#i-cart"/></svg><span>Satış kapısı</span><b id="nav-sales-count" class="nav-count" hidden></b></a>
         <a id="nav-incoming" class="nav-btn" data-module="gelen-faturalar" href="#gelen-faturalar" title="EDM'ye gelen e-faturalar"><svg class="i"><use href="#i-arrow-down"/></svg><span>Gelen Faturalar</span></a>
         <a id="nav-portal" class="nav-btn" href="https://portal2.edmbilisim.com.tr/EFaturaUI/Login.aspx" target="_blank" rel="noopener noreferrer" title="EDM e-Fatura Portalı (Yeni sekmede aç)"><svg class="i"><use href="#i-globe"/></svg><span>Portal</span></a>
         <a id="nav-recurring" class="nav-btn" data-module="periyodik" href="#periyodik" title="Periyodik faturalar: aylık bakım, yıllık hosting, VDS kirası ve hatırlatmalar"><svg class="i"><use href="#i-calendar"/></svg><span>Periyodik</span><b id="nav-recurring-count" class="nav-count" hidden></b></a>
@@ -425,6 +426,31 @@
     </section>
 
     <section class="card uz-detail" id="uz-detail" hidden></section>
+   </div>
+
+   <!-- Satış kapısı: yönetim panelinden (YP) gelen satışlar. Personel onaylamadan WOLVOX'a ve EDM'ye hiçbir şey gitmez -->
+   <div id="sales-view" hidden>
+    <div class="page-head">
+      <div>
+        <h1>Satış kapısı</h1>
+        <p>Yönetim panelinden gelen satışlar. Fiyatlar KDV hariç gelir; siz onaylamadan WOLVOX'a ve EDM'ye hiçbir şey gitmez.</p>
+      </div>
+      <button id="sk-refresh" class="btn btn-ghost btn-lg" type="button"><svg class="i"><use href="#i-refresh"/></svg><span>Yenile</span></button>
+    </div>
+
+    <section class="card filter-card">
+      <div class="seg seg-sm" id="sk-filter" role="group" aria-label="Satışları süz">
+        <button type="button" data-v="pending" class="active">İşlem bekleyen</button><button type="button" data-v="attention">Dikkat gerektiren</button><button type="button" data-v="all">Tümü</button><button type="button" data-v="products">Ürün eşlemesi</button>
+      </div>
+    </section>
+
+    <section class="card list-card" id="sk-list-card">
+      <div class="list-head" id="sk-summary"></div>
+      <div id="sk-warnings"></div>
+      <div id="sk-list"></div>
+    </section>
+
+    <section class="card uz-detail" id="sk-detail" hidden></section>
    </div>
 
    <!-- Ayarlar (PHP sürümü): hesabım; yönetici için e-posta ile giriş kodunun posta sunucusu ve kullanıcılar -->
@@ -1655,8 +1681,9 @@
   <script src="js/lib/qrcode.js"></script>
   <script src="js/lib/xls.js"></script>
   <script src="js/lib/bankstatement.js"></script>
-  <script src="js/app.js?v=17"></script>
+  <script src="js/app.js?v=18"></script>
   <script src="js/despatch.js?v=1"></script>
+  <script src="js/sales.js?v=1"></script>
   <script src="js/pos.js?v=18"></script>
 </body>
 </html>

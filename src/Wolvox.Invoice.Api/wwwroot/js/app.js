@@ -449,6 +449,9 @@
     // Uzaktan Destek: yalnız panel bağlantısı olan şirkette görünür (eski sunucu uzd göndermez)
     $("nav-uzd").hidden = $("f-uzd").hidden = !state.me.uzd;
     if (state.me.uzd && moduleOn("uzaktan-destek")) refreshUzdBadge();
+    // Satış kapısı: yalnız satış kapısı açık şirkette görünür (eski sunucu sales göndermez)
+    $("nav-sales").hidden = !state.me.sales;
+    if (state.me.sales && moduleOn("satis-kapisi")) window.__kfSales?.refreshBadge();
     route();
   }
 
@@ -1369,7 +1372,8 @@
   // ---------- kesilen faturalar (yan panel + Faturalar sayfası) ----------
   /** Faturanın durumu: WOLVOX'taki güncel hal (silinmiş / WOLVOX'tan gönderilmiş) entegrasyon durumundan önce gelir. */
   // Uzaktan Destek kaynağı: rozet metin + simge taşır (renk tek gösterge değil)
-  const uzdTag = (x) => x.source === "UZAKTAN_DESTEK" ? badge(x.source_label || "Uzaktan Destek", "badge-info src-uzd", "headset") : null;
+  const uzdTag = (x) => x.source === "UZAKTAN_DESTEK" ? badge(x.source_label || "Uzaktan Destek", "badge-info src-uzd", "headset")
+    : x.source === "SATIS_KAPISI" ? badge(x.source_label || "Satış kapısı", "badge-info src-uzd", "cart") : null;
 
   function invoiceStatus(x) {
     if (x.in_wolvox === false) return ["WOLVOX'ta silinmiş", "badge-danger"];
@@ -7303,7 +7307,7 @@
   initPrice();
 
   // ---------- görünüm: sihirbaz / Faturalar / Cari ekle / Stok ekle ----------
-  const VIEWS = { "#fiyat": "price-view", "#hizli-satis": "pos-view", "#tahsilat": "collection-view", "#banka": "bank-view","#faturalar": "invoices-view", "#uzaktan-destek": "uzd-view", "#gelen-faturalar": "incoming-view", "#periyodik": "recurring-view", "#ayarlar": "settings-view", "#rapor": "report-view", "#cari-ekle": "customer-card-view", "#cari-listesi": "customer-list-view", "#teklifler": "dc-view", "#uretim": "pd-view", "#siparisler": "dc-view", "#stok-listesi": "stock-list-view", "#stok-ekle": "stock-card-view", "#irsaliye": "despatch-view", "#irsaliyeler": "despatches-view", "#sayim": "count-view", "#sayim-silinenler": "count-deleted-view" };
+  const VIEWS = { "#fiyat": "price-view", "#hizli-satis": "pos-view", "#tahsilat": "collection-view", "#banka": "bank-view","#faturalar": "invoices-view", "#uzaktan-destek": "uzd-view", "#satis-kapisi": "sales-view", "#gelen-faturalar": "incoming-view", "#periyodik": "recurring-view", "#ayarlar": "settings-view", "#rapor": "report-view", "#cari-ekle": "customer-card-view", "#cari-listesi": "customer-list-view", "#teklifler": "dc-view", "#uretim": "pd-view", "#siparisler": "dc-view", "#stok-listesi": "stock-list-view", "#stok-ekle": "stock-card-view", "#irsaliye": "despatch-view", "#irsaliyeler": "despatches-view", "#sayim": "count-view", "#sayim-silinenler": "count-deleted-view" };
   /** Geçerli adresin modül rotası: kayıtlı görünüm adresi ya da (bilinmeyen adreste sihirbaz açıldığından) ana sayfa (""). */
   const routeKey = () => (VIEWS[location.hash] ? location.hash : "");
 
@@ -7333,6 +7337,8 @@
     $("nav-invoices").classList.toggle("active", view === "invoices-view");
     $("nav-incoming").classList.toggle("active", view === "incoming-view");
     $("nav-uzd").classList.toggle("active", view === "uzd-view");
+    $("nav-sales").classList.toggle("active", view === "sales-view");
+    if (view === "sales-view") window.__kfSales?.enter();
     if (view === "uzd-view") { uz.open = null; uz.sig = null; uz.dirty = false; $("uz-detail").hidden = true; loadUzd(); }   // her gelişte güncel liste
     $("nav-report").classList.toggle("active", view === "report-view");
     $("nav-recurring").classList.toggle("active", view === "recurring-view");

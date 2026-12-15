@@ -7,7 +7,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HERE="$ROOT/tests/real-stack"
 WORK="${KF_WORK:-$(mktemp -d "${TMPDIR:-/tmp}/kf-real-XXXXXX")}"
-API_PORT="${KF_PORT_API:-5191}"; GW_PORT="${KF_PORT_GATEWAY:-9291}"; WEB_PORT="${KF_PORT_WEB:-8091}"; PHP_PORT="${KF_PORT_PHP:-8081}"
+API_PORT="${KF_PORT_API:-5191}"; GW_PORT="${KF_PORT_GATEWAY:-9291}"; WEB_PORT="${KF_PORT_WEB:-8091}"; PHP_PORT="${KF_PORT_PHP:-8081}"; PARTNER_PORT="${KF_PORT_PARTNER:-9391}"
 
 for c in dotnet php node python3 pdftotext pdfimages curl; do
   command -v "$c" >/dev/null || { echo "Gerekli araç yok: $c" >&2; exit 2; }
@@ -22,6 +22,7 @@ trap cleanup EXIT
 
 rand() { python3 -c "import secrets,sys;print(secrets.token_hex(int(sys.argv[1])))" "$1"; }
 API_KEY="$(rand 16)"; GW_KEY="$(rand 24)"; APP_SECRET="$(rand 24)"
+export KF_SALES_KEY="$(rand 24)"   # satış kapısı (MYP) anahtarı; yalnızca bu koşuda geçerli
 export KF_PW="Kf-$(rand 8)-Aa1!"   # kullanıcı şifresi (en az 12 karakter); yalnızca bu koşuda geçerli
 
 mkdir -p "$WORK/api" "$WORK/php" "$WORK/out"
@@ -69,6 +70,11 @@ GATEWAY_URLS=http://127.0.0.1:$GW_PORT
 GATEWAY_API_KEY=$GW_KEY
 SUBMISSION_DB_PATH=data/submissions.db
 WEB_USERS_DB=data/web.db
+PARTNER_ENABLED=true
+PARTNER_URLS=http://127.0.0.1:$PARTNER_PORT
+PARTNER_SALES_KEY_MYP=$KF_SALES_KEY
+PARTNER_SALES_COMPANIES=001,007
+SALES_ADMINS=admin1
 EOF
 chmod 600 "$WORK/api/.env"
 
@@ -110,5 +116,5 @@ PIDS+=($!)
 for i in $(seq 1 30); do curl -fs -o /dev/null "http://127.0.0.1:$PHP_PORT/login.php" && break; sleep 1; done
 
 echo "== e2e"
-export KF_PHP="http://127.0.0.1:$PHP_PORT" KF_WEB="http://127.0.0.1:$WEB_PORT" KF_OUT="$WORK/out" KF_API_LOG="$WORK/api.log"
+export KF_PHP="http://127.0.0.1:$PHP_PORT" KF_WEB="http://127.0.0.1:$WEB_PORT" KF_PARTNER="http://127.0.0.1:$PARTNER_PORT" KF_OUT="$WORK/out" KF_API_LOG="$WORK/api.log"
 cd "$ROOT" && node "$HERE/e2e.js"

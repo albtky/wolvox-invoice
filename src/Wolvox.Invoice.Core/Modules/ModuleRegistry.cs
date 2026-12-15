@@ -37,7 +37,7 @@ public static class ModuleRegistry
 {
     public const string Fatura = "fatura", GelenFaturalar = "gelen-faturalar", Periyodik = "periyodik", Teklifler = "teklifler", Siparisler = "siparisler",
         Uretim = "uretim", Cari = "cari", Stok = "stok", Fiyat = "fiyat", Sayim = "sayim", Tahsilat = "tahsilat", Banka = "banka", Rapor = "rapor",
-        UzaktanDestek = "uzaktan-destek", Irsaliye = "irsaliye", Ayarlar = "ayarlar", ModulAyarlari = "modul-ayarlari";
+        UzaktanDestek = "uzaktan-destek", SatisKapisi = "satis-kapisi", Irsaliye = "irsaliye", Ayarlar = "ayarlar", ModulAyarlari = "modul-ayarlari";
 
     public static readonly IReadOnlyList<ModuleDefinition> All =
     [
@@ -69,6 +69,8 @@ public static class ModuleRegistry
             [ "#rapor" ], [ "/reports" ]),
         new(UzaktanDestek, "Uzaktan Destek", "Destek panelinden gelen fatura taslaklarını inceleme, onaylama ve reddetme.", "headset",
             [ "#uzaktan-destek" ], [ "/uzd" ], DependsOn: [ Fatura ]),
+        new(SatisKapisi, "Satış Kapısı", "Prodos ürünlerinden (ör. Mila yönetim paneli) gelen satış kayıtlarını inceleme, onaylama ve ürün eşlemesi.", "cart",
+            [ "#satis-kapisi" ], [ "/sales" ], DependsOn: [ Fatura ]),
         new(Irsaliye, "e-İrsaliye", "Sevk irsaliyesi kesme, EDM'ye taslak yükleme, gelen / giden irsaliyeler ve faturaya aktarma.", "truck",
             [ "#irsaliye", "#irsaliyeler" ], [ "/despatches" ]),
         // Çekirdek: pasife alınamaz

@@ -509,6 +509,34 @@ if (preg_match('#^/uzd/invoices(?:/(API-UZD-[0-9A-Za-z-]{1,56})(?:/(approve|reje
     }
 }
 
+// Satış kapısı (yönetim panelinden gelen satışlar): liste, ayrıntı, onay / ret, cari seçimi / açma ve ürün eşlemesi (CSRF yukarıda POST için zorunlu).
+// Gövde olduğu gibi aktarılır; .NET doğrular (ürün eşlemesinde yetki SALES_ADMINS ile .NET'te). Kimlik: API-SAT-<KAYNAK>-...-R<revizyon>.
+if ($method === 'GET' && $route === '/sales/summary') {
+    forward($gateway, 'GET', $route, $username, $ip);
+}
+if (preg_match('#^/sales/records(?:/(API-SAT-[A-Z]{3}-[A-Z0-9-]{1,48}-R[1-9][0-9]{0,3})(?:/(approve|reject|recheck|choose-customer|customer))?)?$#D', $route, $m)) {
+    $action = $m[2] ?? null;
+    if ($method === 'GET' && $action === null) {
+        limit('sales:' . strtolower($username), 600, 3600);
+        forward($gateway, 'GET', '/sales/records' . (isset($m[1]) ? '/' . $m[1] : ''), $username, $ip);
+    }
+    if ($method === 'POST' && $action !== null && isset($m[1])) {
+        limit('ai:' . strtolower($username), 20, 60);
+        [, $raw] = body(MAX_BODY_BYTES);
+        forward($gateway, 'POST', '/sales/records/' . $m[1] . '/' . $action, $username, $ip, null, $raw);
+    }
+}
+if ($route === '/sales/products' || $route === '/sales/products/remove') {
+    if ($method === 'GET' && $route === '/sales/products') {
+        forward($gateway, 'GET', $route, $username, $ip);
+    }
+    if ($method === 'POST') {
+        limit('salesmap:' . strtolower($username), 120, 3600);
+        [, $raw] = body(MAX_BODY_BYTES);
+        forward($gateway, 'POST', $route, $username, $ip, null, $raw);
+    }
+}
+
 // e-İrsaliye: dosya uçları (PDF / XML / Excel) ikili aktarılır; diğerleri JSON (CSRF yukarıda POST için zorunlu). Doğrulama .NET'te; WOLVOX'a yazılmaz.
 if ($method === 'GET' && preg_match('#^/despatches/([DE]\d{1,9})/(pdf|xml|xlsx)$#D', $route, $m)) {
     limit('despatchfile:' . strtolower($username), 600, 3600);

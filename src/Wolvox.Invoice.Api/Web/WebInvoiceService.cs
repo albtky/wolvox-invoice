@@ -195,7 +195,8 @@ public sealed class WebInvoiceService(
         }
         else
         {
-            var panelId = Wolvox.Invoice.Core.Partner.UzdContract.IsReserved(externalId) && externalId.Length <= 64;   // Uzaktan Destek
+            var panelId = (Wolvox.Invoice.Core.Partner.UzdContract.IsReserved(externalId) || Wolvox.Invoice.Core.Partner.SaleContract.IsReserved(externalId))
+                && externalId.Length <= 64;   // Uzaktan Destek / satış kapısı
             if (!panelId && (!externalId.StartsWith("WEB-", StringComparison.Ordinal) || !WebInvoiceMapper.IsValidClientId(externalId[4..])))
                 return new PdfResult(null, "", "VALIDATION_ERROR", "Geçersiz fatura kimliği.", 400);
             var rec = api.Get(externalId);
@@ -796,6 +797,7 @@ public sealed class WebInvoiceService(
     public const string SourceKolayFatura = "KOLAY_FATURA";
     /// <summary>Uzaktan Destek panelinden gelip Mila'da onaylanmış fatura (kaynak, panel anahtarıyla açılan kayıttan).</summary>
     public const string SourceUzaktanDestek = "UZAKTAN_DESTEK";
+    public const string SourceSatisKapisi = "SATIS_KAPISI";
     public const string SourceWolvox = "WOLVOX";
 
     /// <summary>WOLVOX'ta elle kesilmiş, EDM'ye HENÜZ gönderilmemiş fatura ("EDM'ye taslak gönder" düğmesi çıkar).</summary>
@@ -956,13 +958,14 @@ public sealed class WebInvoiceService(
         (await RowsAsync(ListOwn(DateTimeOffset.MinValue, DateTimeOffset.MinValue, DateTimeOffset.MaxValue, limit).Take(limit).ToList(), ct)).Items;
 
     /// <summary>
-    /// Arayüzde listelenen kayıtlar: Kolay Fatura (WEB-…) ve Uzaktan Destek paneli (API-UZD-…), yeniden eskiye. Panel kaydı onaydan
+    /// Arayüzde listelenen kayıtlar: Kolay Fatura (WEB-…), Uzaktan Destek paneli (API-UZD-…) ve satış kapısı (API-SAT-…), yeniden eskiye. Panel kaydı onaydan
     /// günler önce açılmış olabildiği (fatura tarihi = onay günü) için alt sınırı ayrıdır. En fazla limit + limit kayıt döner.
     /// </summary>
     private IReadOnlyList<(Wolvox.Invoice.Core.Idempotency.SubmissionRecord Record, string? RequestJson)> ListOwn(
         DateTimeOffset from, DateTimeOffset panelFrom, DateTimeOffset to, int limit) =>
         api.ListWritten(WebPrefix, from, to, limit)
             .Concat(api.ListWritten(Wolvox.Invoice.Core.Partner.UzdContract.Prefix, panelFrom, to, limit))
+            .Concat(api.ListWritten(Wolvox.Invoice.Core.Partner.SaleContract.Prefix, panelFrom, to, limit))
             .OrderByDescending(r => r.Record.CreatedAt).ToList();
 
     /// <summary>
@@ -1054,7 +1057,8 @@ public sealed class WebInvoiceService(
             var code = req?.Customer?.Code;
             var customer = string.IsNullOrWhiteSpace(code) ? null : await directory.CustomerByCodeAsync(code, ct);
             var st = states is null ? null : states.GetValueOrDefault(rec.WolvoxInvoiceId!.Value);
-            var panel = Wolvox.Invoice.Core.Partner.UzdContract.IsReserved(rec.ExternalId) ? api.PartnerRecord(rec.ExternalId) : null;
+            var sale = Wolvox.Invoice.Core.Partner.SaleContract.IsReserved(rec.ExternalId) ? api.SaleRecord(rec.ExternalId) : null;
+            var panel = Wolvox.Invoice.Core.Partner.UzdContract.IsReserved(rec.ExternalId) ? api.PartnerRecord(rec.ExternalId) : sale?.Core;
             if (panel is not null) cutAt = author?.At ?? rec.UpdatedAt;
             items.Add(new InvoiceListItem(
                 rec.ExternalId,
@@ -1066,8 +1070,9 @@ public sealed class WebInvoiceService(
                 rec.EdmInvoiceNo ?? st?.InvoiceNo ?? rec.WolvoxInvoiceNo,   // WOLVOX'tan gönderilince FATURA_NO = EDM no
                 rec.WolvoxInvoiceNo, rec.EdmInvoiceNo, PdfKey(rec, st) is not (null, null),   // WOLVOX'tan gönderilmişse de PDF var
                 states is null ? null : st is not null && !st.Deleted,                        // kayıt yok ya da SILINDI=1 → WOLVOX'ta silinmiş
-                st?.EInvoiceStatus, panel is null ? SourceKolayFatura : SourceUzaktanDestek, st?.Cancelled == true,
-                SourceLabel: panel is null ? null
+                st?.EInvoiceStatus, sale is not null ? SourceSatisKapisi : panel is null ? SourceKolayFatura : SourceUzaktanDestek, st?.Cancelled == true,
+                SourceLabel: sale is not null ? $"{Wolvox.Invoice.Core.Partner.SaleContract.Label} · {sale.Source}"
+                    : panel is null ? null
                     : $"{Wolvox.Invoice.Core.Partner.UzdContract.Label} · {Wolvox.Invoice.Core.Partner.UzdContract.PeriodName(panel.Period)}"));
         }
         return (items, warnings);

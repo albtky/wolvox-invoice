@@ -60,8 +60,8 @@ public static class GatewaySetup
         var g = app.MapGroup("/gateway/v1").RequireRateLimiting("gateway").AddEndpointFilter(RequireUser).AddEndpointFilter(ModuleGuard.Filter);   // pasif modülün uçları 423 MODULE_INACTIVE
 
         g.MapGet("/config", (IntegrationOptions o, IReadOnlyDictionary<string, string> env, WebInvoiceService svc, WebCardService cards, ModuleService modules,
-                Partner.UzdService uzd) =>
-            Results.Json(WebSetup.ClientConfig(o, env, svc, cards, modules, uzd)));
+                Partner.UzdService uzd, Partner.SaleService sale) =>
+            Results.Json(WebSetup.ClientConfig(o, env, svc, cards, modules, uzd, sale)));
 
         // Şirket listesi (şirket seçici); şirketten bağımsız
         g.MapGet("/companies", (CompanyRuntime rt) => Results.Json(CompanySetup.List(rt)));
@@ -107,6 +107,7 @@ public static class GatewaySetup
 
         // Uzaktan Destek: panelden gelen taslakların listesi, ayrıntı, onay, ret
         Partner.PartnerSetup.MapUzdStaff(g, ctx => WebUser(ctx)!, AuditUser, ClientIp, r => r.RequireRateLimiting("gateway-ai"));
+        Partner.SaleSetup.MapSaleStaff(g, ctx => WebUser(ctx)!, AuditUser, ClientIp, r => r.RequireRateLimiting("gateway-ai"));
 
         g.MapGet("/invoices/recent", async (WebInvoiceService svc, CancellationToken ct) =>
             Results.Json(await svc.RecentAsync(WebInvoiceService.RecentCount, ct)));

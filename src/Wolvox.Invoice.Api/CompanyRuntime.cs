@@ -143,6 +143,14 @@ public sealed class CompanyRuntime : IDisposable
             PanelConnected = partner.Allows(company.Code, Catalog.Default.Code),
             CompanyCode = company.Code,
         });
+        // Satış kapısı (şirket başına tek örnek) — hem Program.cs hem CompanyRuntime'a kayıtlı olmalı
+        s.AddSingleton(sp => new Partner.SaleService(sp.GetRequiredService<SubmissionStore>(), sp.GetRequiredService<Partner.IUzdBackend>(),
+            options, sp.GetRequiredService<ILogger<Partner.SaleService>>())
+        {
+            Enabled = partner.AllowsSales(company.Code),
+            CompanyCode = company.Code,
+            Admins = Partner.SaleSetup.Admins(Catalog.Default.Env),
+        });
         // Ortak (şirketten bağımsız) servisler ana DI'dan
         s.AddSingleton(_ => _root.GetRequiredService<ILoggerFactory>());
         s.AddSingleton(typeof(ILogger<>), typeof(Logger<>));
@@ -242,6 +250,24 @@ public static class CompanySetup
         foreach (var code in partner.Companies.Where(code => rt.Catalog.Find(code) is null))
             log.LogWarning("PARTNER_COMPANIES: bilinmeyen şirket kodu yok sayıldı: {Code}", code);
         return new Partner.UzdHub(companies, partner.Companies.Count > 0, log);
+    }
+
+    /// <summary>Satış kapısının şirket koordinatörü: katalogdaki her şirket, izin (PARTNER_SALES_COMPANIES) ve şirket servisi.</summary>
+    public static Partner.SaleHub SalesHub(IServiceProvider root, Partner.PartnerOptions partner)
+    {
+        var rt = root.GetRequiredService<CompanyRuntime>();
+        var log = root.GetRequiredService<ILoggerFactory>().CreateLogger("Partner");
+        var companies = rt.Catalog.Companies.Select(c => new Partner.SaleCompany(c.Code, partner.AllowsSales(c.Code),
+            rt.Catalog.IsMulti ? c.Code : null, () =>
+            {
+                try { return (rt.ProviderOf(c) ?? root).GetRequiredService<Partner.SaleService>(); }
+                catch (CompanyUnavailableException ex)
+                {
+                    log.LogError("Satış kapısı: şirket {Company} kullanılamıyor: {Reason}", c.Code, ex.Message);
+                    return null;
+                }
+            })).ToList();
+        return new Partner.SaleHub(companies, log);
     }
 
     /// <summary>Panel kapısının cari eşitleme servisi: şirket başına WOLVOX salt okunur bağlantısı.</summary>

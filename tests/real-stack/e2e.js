@@ -9,6 +9,8 @@ const path = require("path");
 const PHP = process.env.KF_PHP || "http://127.0.0.1:8081";
 const WEB = process.env.KF_WEB || "http://127.0.0.1:8091";
 const PW = process.env.KF_PW;
+const PARTNER = process.env.KF_PARTNER || "http://127.0.0.1:9391";
+const SALES_KEY = process.env.KF_SALES_KEY;
 const OUT = process.env.KF_OUT || "/tmp/kf-real-out";
 if (!PW) { console.error("KF_PW gerekli (run.sh verir)."); process.exit(2); }
 fs.mkdirSync(OUT, { recursive: true });
@@ -70,7 +72,7 @@ async function loginPhp(browser, user, company) {
   // ===== 1) PHP: yönetici girişi, açılış modül durumu =====
   {
     const { ctx, page, errors } = await loginPhp(browser, "admin1", "");
-    ok("PHP girişi sonrası uygulama açıldı; menü tam (15 bağlantı)", (await page.locator("a.nav-btn[data-module]").count()) === 15 && (await page.locator("a.nav-btn.module-off").count()) === 0);
+    ok("PHP girişi sonrası uygulama açıldı; menü tam (16 bağlantı)", (await page.locator("a.nav-btn[data-module]").count()) === 16 && (await page.locator("a.nav-btn.module-off").count()) === 0);
     ok("şirket seçici iki şirketi listeler", (await page.locator("#company-select option").count()) === 2);
 
     // ===== 2) 001: Yazdır + PDF İndir (PHP aktarımı) =====
@@ -256,6 +258,62 @@ async function loginPhp(browser, user, company) {
     ok("Atölye: 007'de Üretim pasif → atölye uçları da 423 MODULE_INACTIVE (modül koruması /production/shop'u kapsar; veri yalıtımı birim testte)", other.status === 423 && other.json.error_code === "MODULE_INACTIVE", JSON.stringify(other));
     ok("Atölye: sayfa hatası yok", errs.length === 0, errs.join(" | "));
     await adm.ctx.close();
+  }
+
+  // ===== Satış kapısı: yönetim panelinin (MYP) satış bırakması → personel ekranı (WOLVOX yok: eşlenmemiş ürün açık hatayla döner) =====
+  if (SALES_KEY) {
+    const sale = (company, product) => ({ external_id: "MYP-ABN-000123-R1", source: "MYP", company,
+      customer: { tax_id: "1234567890", name: "Deneme Müşteri A.Ş.", musteri_no: "PRD-00042" },
+      lines: [{ product_code: product, description: "Mila aylık abonelik", quantity: 2, unit_price_kurus: 150000, period: "2026-12-01/2026-12-31" }],
+      net_total_kurus: 300000, currency: "TRY" });
+    const call = async (p, body, headers) => {
+      const r = await fetch(PARTNER + p, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
+      return { status: r.status, json: await r.json().catch(() => null) };
+    };
+    const auth = () => ({ "X-Partner-Key": SALES_KEY, "X-Sent-At": new Date().toISOString() });
+    const noKey = await call("/partner/v1/sales", sale("001", "ABN-AYLIK"), { "X-Sent-At": new Date().toISOString() });
+    ok("Satış kapısı: anahtarsız istek 401 (hata gövdesi error.code)", noKey.status === 401 && noKey.json?.error?.code === "UNAUTHORIZED", JSON.stringify(noKey));
+    const late = await call("/partner/v1/sales", sale("001", "ABN-AYLIK"), { "X-Partner-Key": SALES_KEY });
+    ok("Satış kapısı: X-Sent-At olmadan 400", late.status === 400, JSON.stringify(late));
+    const noCompany = await call("/partner/v1/sales", sale("002", "ABN-AYLIK"), auth());
+    ok("Satış kapısı: listede olmayan şirket 422 COMPANY_NOT_ALLOWED", noCompany.status === 422 && noCompany.json?.error?.code === "COMPANY_NOT_ALLOWED", JSON.stringify(noCompany));
+    const unknown = await call("/partner/v1/sales", sale("001", "ABN-AYLIK"), auth());
+    ok("Satış kapısı: eşlenmemiş ürün 422 UNKNOWN_PRODUCT (WOLVOX'a gitmeden)", unknown.status === 422 && unknown.json?.error?.code === "UNKNOWN_PRODUCT", JSON.stringify(unknown));
+    const st = await call("/partner/v1/sales/status", { external_ids: ["MYP-ABN-000123-R1", "MYP-YOK-000001-R1"] }, auth());
+    const item = st.json?.items?.[0];
+    ok("Satış kapısı: durum sorgusu kaydı 001'de failed + releasable döner, bilinmeyen kimlik yer almaz",
+      st.status === 200 && st.json.items.length === 1 && item.status === "failed" && item.releasable === true && item.company === "001", JSON.stringify(st));
+    const otherSource = await call("/partner/v1/sales/status", { external_ids: ["UZD-ABN-000123-R1"] }, auth());
+    ok("Satış kapısı: başka kaynağın kimliği sorgulanamaz (boş liste)", otherSource.status === 200 && otherSource.json.items.length === 0, JSON.stringify(otherSource));
+    const anon = await fetch(PHP + "/api.php?r=" + encodeURIComponent("/sales/records/API-SAT-MYP-ABN-000123-R1/approve"), { method: "POST" });
+    ok("Satış kapısı: PHP'de oturumsuz onay isteği reddedilir", anon.status === 401 || anon.status === 403, String(anon.status));
+
+    const adm = await loginPhp(browser, "admin1", "");
+    const pg = adm.page, errs = adm.errors;
+    ok("Satış kapısı: menüde görünür (bu şirkette açık)", await visible(pg, "#nav-sales"));
+    await goHash(pg, "#satis-kapisi"); await pg.waitForSelector("#sales-view:not([hidden])");
+    await pg.locator("#sk-filter button[data-v='all']").click();
+    ok("Satış kapısı: kayıt personel listesinde (PHP → geçit → servis)", await waitText(pg, "#sk-list", "MYP-ABN-000123-R1"), await pg.locator("#sk-list").innerText());
+    await pg.locator("#sk-list button", { hasText: /Ayrıntı|İncele/ }).first().click();
+    ok("Satış kapısı: ayrıntıda durum ve ürün eşlemesi hatası gösterilir", await waitText(pg, "#sk-detail", "Alınamadı") && await waitText(pg, "#sk-detail", "eşlenmemiş"),
+      await pg.locator("#sk-detail").innerText());
+    await pg.locator("#sk-filter button[data-v='products']").click();
+    ok("Satış kapısı: yetkili kullanıcı ürün eşlemesi formunu görür", await waitText(pg, "#sk-list", "Henüz eşleme yok") && (await pg.locator("#sk-list input").count()) === 2);
+    await pg.locator("#sk-list input").nth(0).fill("ABN-AYLIK"); await pg.locator("#sk-list input").nth(1).fill("ST1");
+    await pg.locator("#sk-list button", { hasText: "Eşle" }).click();
+    ok("Satış kapısı: WOLVOX erişilemezken eşleme kaydedilmez, açık hata gösterilir", await waitText(pg, "#sk-list", "erişilemiyor"), await pg.locator("#sk-list").innerText());
+    const user = await loginPhp(browser, "user1", "");
+    const products = await getPhp(user.page, "/sales/products");
+    ok("Satış kapısı: yetkisiz kullanıcı eşlemeyi değiştiremez (can_edit=false)", products.status === 200 && products.json.can_edit === false, JSON.stringify(products));
+    const asUser = await user.page.evaluate(async () => {
+      const t = await (await fetch("/api.php?r=" + encodeURIComponent("/csrf"), { credentials: "same-origin" })).json();
+      const r = await fetch("/api.php?r=" + encodeURIComponent("/sales/products"), { method: "POST", credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "X-CSRF-TOKEN": t.token }, body: JSON.stringify({ product_code: "ABN-AYLIK", stock_code: "ST1" }) });
+      return { status: r.status, json: await r.json().catch(() => null) };
+    });
+    ok("Satış kapısı: yetkisiz kullanıcının eşleme isteği 403", asUser.status === 403 && asUser.json?.error_code === "FORBIDDEN", JSON.stringify(asUser));
+    ok("Satış kapısı: sayfa hatası yok", errs.length === 0 && user.errors.length === 0, errs.concat(user.errors).join(" | "));
+    await adm.ctx.close(); await user.ctx.close();
   }
 
   await browser.close();

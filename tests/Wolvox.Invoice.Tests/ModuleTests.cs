@@ -162,7 +162,8 @@ public class ModuleTests
         // doğru sıra (tek istekte tüm zincir)
         Assert.Equal("MODULE_DEPENDENCY", Code(svc.Save(Toggle(("uretim", false), ("teklifler", false), ("siparisler", false), ("fatura", false)), "a", null)));   // Periyodik de Fatura'ya bağlı
         Assert.Equal("MODULE_DEPENDENCY", Code(svc.Save(Toggle(("uretim", false), ("teklifler", false), ("siparisler", false), ("periyodik", false), ("fatura", false)), "a", null)));   // Uzaktan Destek de Fatura'ya bağlı
-        Assert.Null(Code(svc.Save(Toggle(("uretim", false), ("teklifler", false), ("siparisler", false), ("periyodik", false), ("uzaktan-destek", false), ("fatura", false)), "a", null)));
+        Assert.Equal("MODULE_DEPENDENCY", Code(svc.Save(Toggle(("uretim", false), ("teklifler", false), ("siparisler", false), ("periyodik", false), ("uzaktan-destek", false), ("fatura", false)), "a", null)));   // Satış kapısı da Fatura'ya bağlı
+        Assert.Null(Code(svc.Save(Toggle(("uretim", false), ("teklifler", false), ("siparisler", false), ("periyodik", false), ("uzaktan-destek", false), ("satis-kapisi", false), ("fatura", false)), "a", null)));
         Assert.False(svc.IsActive("fatura"));
         Assert.True(svc.IsActive("cari"));                                                                                 // ilgisiz modül etkilenmez
         // ana modül kapalıyken bağımlıyı açmak

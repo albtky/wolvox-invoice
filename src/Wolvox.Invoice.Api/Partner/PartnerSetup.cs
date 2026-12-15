@@ -14,6 +14,8 @@ namespace Wolvox.Invoice.Api.Partner;
 ///   - PARTNER_API_KEY: en az 32 karakter, API_KEY ve GATEWAY_API_KEY'den farklı,
 ///   - PARTNER_COMPANY: panelin varsayılan şirketi (boşsa servisin varsayılan şirketi),
 ///   - PARTNER_COMPANIES: panelin gönderimde seçebileceği şirketler (ör. 001,007). Boşsa panel şirket seçemez.
+///   - Satış kapısı (/partner/v1/sales, docs/satis-kapisi.md): PARTNER_SALES_KEY_&lt;KAYNAK&gt; (kaynak başına ayrı anahtar, ör.
+///     PARTNER_SALES_KEY_MYP) ve PARTNER_SALES_COMPANIES (satış alan şirketler). Yalnız satış anahtarı varsa PARTNER_API_KEY gerekmez.
 /// Bu porttan yalnızca /partner/* hizmet verir; panel onaylayamaz, silemez.
 /// </summary>
 public sealed record PartnerOptions(bool Enabled, IReadOnlyList<string> Urls, string? Key, string? Company)
@@ -37,7 +39,25 @@ public sealed record PartnerOptions(bool Enabled, IReadOnlyList<string> Urls, st
         CariLookupCompanies = Codes(env, "PARTNER_CARI_LOOKUP_COMPANIES"),
         CariLookupDailyLimit = int.TryParse(env.GetValueOrDefault("PARTNER_CARI_LOOKUP_DAILY_LIMIT"), out var daily) && daily > 0
             ? daily : CariLookupQuota.DefaultLimit,
+        SalesKeys = SaleContract.Sources
+            .Select(src => (src, key: env.GetValueOrDefault(SalesKeyPrefix + src)))
+            .Where(x => !string.IsNullOrEmpty(x.key))
+            .ToDictionary(x => x.src, x => x.key!, StringComparer.Ordinal),
+        SalesCompanies = Codes(env, "PARTNER_SALES_COMPANIES"),
     };
+
+    public const string SalesKeyPrefix = "PARTNER_SALES_KEY_";
+
+    /// <summary>Satış kapısı anahtarları (kaynak → anahtar). Anahtar kaynağı belirler: MYP anahtarı yalnız MYP kaydı bırakabilir.</summary>
+    public IReadOnlyDictionary<string, string> SalesKeys { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>PARTNER_SALES_COMPANIES: satış kaydı alan şirketler.</summary>
+    public IReadOnlyList<string> SalesCompanies { get; init; } = Array.Empty<string>();
+
+    public bool SalesEnabled => Enabled && SalesKeys.Count > 0 && SalesCompanies.Count > 0;
+
+    /// <summary>Bu şirket satış kapısına açık mı.</summary>
+    public bool AllowsSales(string code) => SalesEnabled && SalesCompanies.Contains(code, StringComparer.OrdinalIgnoreCase);
 
     private static IReadOnlyList<string> Codes(IReadOnlyDictionary<string, string> env, string key) =>
         (env.GetValueOrDefault(key) ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
@@ -78,10 +98,24 @@ public sealed record PartnerOptions(bool Enabled, IReadOnlyList<string> Urls, st
     {
         if (!Enabled) return;
         if (Urls.Count == 0) throw new InvalidOperationException("PARTNER_URLS boş.");
-        if (Key is null || Key.Length < MinKeyLength)
+        // Yalnız satış kapısı kullanılıyorsa PARTNER_API_KEY gerekmez (o zaman /partner/v1/uzd ve /cari uçları 401 döner)
+        if ((Key is null && SalesKeys.Count == 0) || (Key is not null && Key.Length < MinKeyLength))
             throw new InvalidOperationException($"PARTNER_API_KEY tanımlı değil veya çok kısa (en az {MinKeyLength} karakter).");
-        if (Key == apiKey || Key == gateway.Key)
+        if (Key is not null && (Key == apiKey || Key == gateway.Key))
             throw new InvalidOperationException("PARTNER_API_KEY, API_KEY ve GATEWAY_API_KEY'den farklı olmalı.");
+        foreach (var (source, key) in SalesKeys)
+        {
+            if (key.Length < MinKeyLength)
+                throw new InvalidOperationException($"{SalesKeyPrefix}{source} çok kısa (en az {MinKeyLength} karakter).");
+            if (key == apiKey || key == gateway.Key || key == Key || SalesKeys.Any(o => o.Key != source && o.Value == key))
+                throw new InvalidOperationException($"{SalesKeyPrefix}{source} diğer tüm anahtarlardan farklı olmalı.");
+        }
+        if (SalesKeys.Count > 0 && SalesCompanies.Count == 0)
+            throw new InvalidOperationException("Satış kapısı anahtarı var ama PARTNER_SALES_COMPANIES boş.");
+        if (SalesKeys.Count == 0 && SalesCompanies.Count > 0)
+            throw new InvalidOperationException($"PARTNER_SALES_COMPANIES tanımlı ama {SalesKeyPrefix}<KAYNAK> anahtarı yok.");
+        foreach (var code in SalesCompanies.Where(code => !companies.Exists(code)))
+            throw new InvalidOperationException($"PARTNER_SALES_COMPANIES bilinmeyen şirket: {code}");
         var taken = apiUrls.Select(u => WebOptions.ParseUrl(u).Port).ToHashSet();
         if (web.Enabled) taken.UnionWith(web.Ports);
         if (gateway.Enabled) taken.UnionWith(gateway.Ports);
@@ -100,7 +134,8 @@ public sealed record PartnerOptions(bool Enabled, IReadOnlyList<string> Urls, st
     public override string ToString() => !Enabled ? "kapalı"
         : $"{string.Join(";", Urls)}, şirket: {Company ?? "varsayılan"}, seçilebilir: {(Companies.Count == 0 ? "yok" : string.Join(",", Companies))}, "
           + $"cari eşitleme: {(CariCompanies.Count == 0 ? "kapalı" : string.Join(",", CariCompanies))}, "
-          + $"cari sorgu: {(CariLookupCompanies.Count == 0 ? "kapalı" : $"{string.Join(",", CariLookupCompanies)} (günde {CariLookupDailyLimit} numara)")}";
+          + $"cari sorgu: {(CariLookupCompanies.Count == 0 ? "kapalı" : $"{string.Join(",", CariLookupCompanies)} (günde {CariLookupDailyLimit} numara)")}, "
+          + $"satış kapısı: {(SalesEnabled ? $"{string.Join(",", SalesKeys.Keys)} → {string.Join(",", SalesCompanies)}" : "kapalı")}";
 }
 
 /// <summary>Yapılandırma denetimi için şirket kodu sorgusu.</summary>
@@ -176,8 +211,10 @@ public sealed class UzdLinesRequest
 public static class PartnerSetup
 {
     /// <summary>Panel portunda kimlik: anahtar (sabit zamanlı) ve hız sınırı. Reddedilirse yanıt yazılmıştır.</summary>
-    public static async Task<bool> AuthorizeAsync(HttpContext ctx, PartnerOptions partner, PartnerRateLimit limit)
+    public static async Task<bool> AuthorizeAsync(HttpContext ctx, PartnerOptions partner, PartnerRateLimit limit, PartnerRateLimit? salesLimit = null)
     {
+        if (ctx.Request.Path.StartsWithSegments(SaleSetup.PartnerPrefix))
+            return await SaleSetup.AuthorizeAsync(ctx, partner, salesLimit ?? limit);
         var given = Encoding.UTF8.GetBytes(ctx.Request.Headers[PartnerOptions.KeyHeader].ToString());
         if (given.Length == 0 || !CryptographicOperations.FixedTimeEquals(given, Encoding.UTF8.GetBytes(partner.Key ?? "")))
         {

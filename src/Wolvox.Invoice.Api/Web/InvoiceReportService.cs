@@ -193,6 +193,7 @@ public sealed class InvoiceReportService(InvoiceApiService api, WolvoxReadOnlyDb
                 var e when e.StartsWith("WEB-", StringComparison.Ordinal) => "Kolay Fatura",
                 var e when e.StartsWith(IncomingPurchaseMapper.ExternalPrefix, StringComparison.Ordinal) => "Kolay Fatura (alış)",
                 var e when Wolvox.Invoice.Core.Partner.UzdContract.IsReserved(e) => Wolvox.Invoice.Core.Partner.UzdContract.Label,
+                var e when Wolvox.Invoice.Core.Partner.SaleContract.IsReserved(e) => Wolvox.Invoice.Core.Partner.SaleContract.Label,
                 _ => "API",
             });
         var vatBy = vat.GroupBy(v => v.InvoiceId).ToDictionary(g => g.Key, g => (IReadOnlyList<InvoiceReportReader.VatLine>)g.ToList());

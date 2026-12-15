@@ -74,6 +74,15 @@ builder.Services.AddSingleton(sp => new UzdService(sp.GetRequiredService<Submiss
     PanelConnected = partner.Allows(companies.Default.Code, companies.Default.Code),
     CompanyCode = companies.Default.Code,
 });
+// Satış kapısı (CompanyRuntime'da da kayıtlı): şirket başına tek örnek
+builder.Services.AddSingleton(sp => new SaleService(sp.GetRequiredService<SubmissionStore>(), sp.GetRequiredService<IUzdBackend>(), options,
+    sp.GetRequiredService<ILogger<SaleService>>())
+{
+    Enabled = partner.AllowsSales(companies.Default.Code),
+    CompanyCode = companies.Default.Code,
+    Admins = SaleSetup.Admins(env),
+});
+builder.Services.AddSingleton(sp => CompanySetup.SalesHub(sp, partner));   // satış kapısı: şirket seçimi + şirketler arası koruma
 builder.Services.AddSingleton(sp => CompanySetup.PartnerHub(sp, partner));   // panel istekleri: şirket seçimi + şirketler arası koruma
 builder.Services.AddSingleton(sp => CompanySetup.PartnerCari(sp, partner));   // panel cari eşitlemesi (salt okunur)
 builder.Services.AddSingleton(sp => CompanySetup.PartnerCariLookup(sp, partner));   // panel numarayla cari sorgusu (salt okunur)
@@ -115,15 +124,15 @@ app.Use(async (ctx, next) =>
 // ---- Şirket seçimi (X-Company; yoksa varsayılan şirket) ----
 app.UseCompany();
 
-// "API-UZD-" kimlikleri yalnız panel kapısına ayrılmıştır: /api/v1 bu kayıtları açamaz, değiştiremez, onaylayamaz
+// "API-UZD-" ve "API-SAT-" kimlikleri yalnız panel / satış kapısına ayrılmıştır: /api/v1 bu kayıtları açamaz, değiştiremez, onaylayamaz
 app.Use(async (ctx, next) =>
 {
     var path = ctx.Request.Path.Value ?? "";
     if (!HttpMethods.IsGet(ctx.Request.Method) && path.StartsWith("/api/v1/invoices/", StringComparison.OrdinalIgnoreCase)
-        && UzdContract.IsReserved(path["/api/v1/invoices/".Length..]))
+        && (UzdContract.IsReserved(path["/api/v1/invoices/".Length..]) || SaleContract.IsReserved(path["/api/v1/invoices/".Length..])))
     {
         ctx.Response.StatusCode = StatusCodes.Status409Conflict;
-        await ctx.Response.WriteAsJsonAsync(new { error_code = ErrorCodes.RevisionNotAllowed, errors = new[] { "Bu kimlik Uzaktan Destek paneline ayrılmıştır." } });
+        await ctx.Response.WriteAsJsonAsync(new { error_code = ErrorCodes.RevisionNotAllowed, errors = new[] { "Bu kimlik Uzaktan Destek paneline ya da satış kapısına ayrılmıştır." } });
         return;
     }
     await next();
@@ -178,6 +187,8 @@ v1.MapPost("/invoices", async (HttpRequest http, InvoiceApiService svc, Cancella
     if (error is not null) return error;
     if (UzdContract.IsReserved(req!.ExternalId))
         return Results.BadRequest(new { error_code = ErrorCodes.ValidationError, errors = new[] { $"external_id: \"{UzdContract.Prefix}\" öneki Uzaktan Destek paneline ayrılmıştır." } });
+    if (SaleContract.IsReserved(req!.ExternalId))
+        return Results.BadRequest(new { error_code = ErrorCodes.ValidationError, errors = new[] { $"external_id: \"{SaleContract.Prefix}\" öneki satış kapısına ayrılmıştır." } });
     var r = await svc.SubmitAsync(req!, ct);
     return Results.Json(InvoiceResponse.From(r), statusCode: StatusFor(r));
 });
@@ -270,5 +281,6 @@ v1.MapGet("/stocks/search", async (string code, WolvoxReadOnlyDb wdb, Cancellati
 app.MapWolvoxWeb(web);
 app.MapWolvoxGateway(gateway);
 app.MapPartner(partner);
+app.MapSales(partner);
 
 app.Run();
